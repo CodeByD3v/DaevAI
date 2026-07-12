@@ -1,0 +1,174 @@
+# DaevAI — Roadmap
+
+Infrastructure before intelligence. Each phase should be genuinely working and tested
+before the next one starts — resist the urge to jump ahead to AI.
+
+---
+
+## Phase 0 — Platform Runtime
+**Goal:** Build the operating system DaevAI runs on. No Binance, no AI, no market
+data — just the foundation every later phase assumes exists.
+
+- [ ] Config loading + validation (pydantic-settings, layered base → env → secrets)
+- [ ] Structured logging (structlog, JSON output, correlation IDs)
+- [ ] Event bus: typed, async, in-process pub/sub (`core/events.py`)
+- [ ] Database connection + first Alembic migration
+- [ ] Domain models (`shared/`): `Symbol`, `Candle`, `Trade`, `Position`, `Portfolio`,
+      `Signal`, `Prediction`, `RiskDecision`, `Order`, `Execution`, `FeatureVector`
+- [ ] Service lifecycle protocol (`start`/`stop`/`health`/`ready`) — see
+      `ARCHITECTURE.md` §2.2
+- [ ] `main.py` composition root: boot config → DB → event bus → (nothing else yet) →
+      clean shutdown
+- [ ] Basic health check
+
+**Exit criteria:** `main.py` boots, connects to Postgres, starts the event bus, and
+shuts down cleanly with zero unhandled errors — before a single line of Binance code
+exists. Explicitly *not* in scope for Phase 0: a CLI, telemetry/tracing, a dependency
+container, HTTP health endpoints — add these only when a later phase actually needs
+them (see `ARCHITECTURE.md` §10 and §2.3).
+
+## Phase 1 — Market Scanner
+**Goal:** Stream and normalize data from every Binance USDT-M Futures symbol.
+
+- [ ] REST client with rate-limit awareness, retry, circuit breaker
+- [ ] WebSocket manager with reconnect/heartbeat, multiplexed across all symbols
+- [ ] Symbol registry (active/delisted pairs, contract specs), periodically refreshed
+- [ ] Normalize raw payloads into internal event schema
+- [ ] Publish `MarketTickEvent`, `CandleClosedEvent`, `FundingRateEvent`, `OpenInterestEvent`
+
+**Exit criteria:** can run for 24h unattended against Binance Testnet without a dropped
+symbol stream or unhandled disconnect.
+
+## Phase 2 — Historical Data Store
+**Goal:** Persist everything needed for research, so nothing has to be re-collected later.
+
+- [ ] Postgres schema: `candles`, `trades`, `funding_rates`, `open_interest`
+- [ ] Alembic migrations from the first table onward
+- [ ] Backfill job for historical klines from Binance
+- [ ] Partitioning strategy for high-volume tables (by symbol/date)
+
+**Exit criteria:** can reconstruct the full market state for any symbol at any past
+timestamp from the DB alone.
+
+## Phase 3 — Backtesting Engine
+**Goal:** Replay historical data and evaluate strategies realistically.
+
+- [ ] Deterministic replay of stored events through the pipeline
+- [ ] Strategy interface (common contract so strategies are pluggable)
+- [ ] Performance metrics: PnL, Sharpe ratio, max drawdown, win rate, profit factor
+- [ ] Account for fees, funding payments, and slippage assumptions
+
+**Exit criteria:** a trivial baseline strategy (e.g. EMA crossover) runs end-to-end
+through backtest and produces a metrics report.
+
+## Phase 4 — Paper Trading Engine
+**Goal:** Simulate live trading through the exact same interfaces used for real execution.
+
+- [ ] Fake exchange implementing the same interface as the real Execution Service
+- [ ] Realistic order handling (partial fills, latency simulation)
+- [ ] Portfolio tracking (balance, equity, margin, PnL) identical to live path
+
+**Exit criteria:** the Strategy → Risk → Execution chain runs unmodified against the
+paper exchange instead of Binance.
+
+## Phase 5 — Risk & Portfolio Engine
+**Goal:** The gatekeeper that makes autonomous trading survivable.
+
+- [ ] Position sizing (e.g. Kelly-inspired or fixed-fractional, configurable)
+- [ ] Leverage limits, per-symbol and per-correlated-group exposure limits
+- [ ] Max daily loss / circuit breaker
+- [ ] Stop-loss / take-profit / trailing-stop calculation
+- [ ] Portfolio state: balance, equity, margin, open positions
+
+**Exit criteria:** a deliberately bad strategy cannot blow past the configured max
+daily loss in either backtest or paper trading.
+
+## Phase 6 — Execution Engine
+**Goal:** Place real orders reliably, starting on testnet.
+
+- [ ] Binance Futures **Testnet** integration first
+- [ ] Idempotency keys, retry logic, order state reconciliation
+- [ ] Fill tracking, partial fill handling
+- [ ] Global kill switch (flatten all positions, stop trading) independent of normal flow
+- [ ] Only after testnet is proven stable: production API integration, small size
+
+**Exit criteria:** a week of unattended testnet trading with zero unhandled execution
+errors and an audit trail that fully explains every order.
+
+## Phase 7 — AI Layer
+**Goal:** Train and integrate models using the data collected by every earlier phase.
+
+- [ ] Feature Service (trend, momentum, volatility, volume anomaly, liquidity,
+      funding, OI change, order book imbalance)
+- [ ] Regime classifier
+- [ ] Opportunity ranking model
+- [ ] Direction/probability prediction model
+- [ ] Risk/volatility sizing model
+- [ ] Model registry + versioning (`models/` — track what's deployed, when, and why)
+- [ ] Shadow mode: new models score alongside the live one before replacing it
+
+**Exit criteria:** a model beats the Phase 3 baseline strategy on the same backtest
+period, and continues to hold up in paper trading (not just backtest).
+
+## Phase 8 — Learning Loop (later)
+**Goal:** Close the loop — the system improves from its own trade history.
+
+- [ ] Decision-audit trail is the training set (see `DESIGN.md` §2.5)
+- [ ] Strategy/model performance tracking and ensemble re-weighting
+- [ ] Scheduled retraining pipeline
+- [ ] (Only after the above is trusted) explore RL for sizing/strategy selection
+
+## Phase 9 — Dashboard & Monitoring
+Can start in parallel once Phase 2–3 exist, since it's mostly read-only.
+
+- [ ] FastAPI backend exposing positions, PnL, signals, risk state
+- [ ] React dashboard: balance, open positions, PnL, current strategy, last trade
+- [ ] Alerting via Telegram/Discord for execution errors, risk breaches, disconnects
+
+---
+
+## Sequencing Rule
+
+Don't start a phase's "fun" parts (e.g. training a prediction model) until the
+previous phase's exit criteria are actually met. Skipping ahead here is the single
+most common reason these projects fail — a great model trained on an unproven data
+pipeline is not actually great, it's untested.
+
+---
+
+## Definition of Done (v1)
+
+DaevAI v1 is complete when all of the following are true simultaneously — not when
+Phase 9's checkboxes are ticked in isolation:
+
+- [ ] Running against Binance (testnet or live, small size) **unattended** for at
+      least 7 consecutive days without an unhandled execution error.
+- [ ] Every trade has a complete decision-audit record (features → prediction →
+      risk → result) queryable after the fact — no gaps.
+- [ ] The kill switch has been manually tested and verified to flatten positions and
+      halt trading even with another service degraded.
+- [ ] Realized risk limits (max daily loss, max concurrent positions) have never been
+      exceeded, including during the worst drawdown observed in testing.
+- [ ] At least one AI model in the live path has been validated to outperform the
+      Phase 3 baseline strategy in both backtest and paper trading, not backtest alone.
+- [ ] The dashboard (Phase 9) is the only touchpoint needed to answer "what is DaevAI
+      doing right now and why" — no need to read logs or query the DB directly.
+
+If any of these isn't true, the system isn't done — it's a phase further along, which
+is fine, but it should be described that way rather than as "finished."
+
+## Future Directions (post-v1, explicitly out of scope for now)
+
+Recorded so they're considered-and-deferred rather than forgotten. None of these
+block v1, and starting them early is the most likely way to never reach v1:
+
+- **Multi-agent coordination** — replacing the event-bus topology with agents
+  negotiating through a Coordinator (Market/Strategy/News/Risk/Portfolio/Execution/
+  Learning Agents). See `ARCHITECTURE.md` §11.
+- **Standalone News/Sentiment Service** — promoting sentiment from "one feature" to
+  its own first-class service, once the feature is proven to help.
+- **Multi-exchange support** beyond Binance.
+- **Market making / arbitrage** strategies (different latency and infra needs).
+- **Reinforcement learning** in the live trading path.
+- Kubernetes, Kafka/NATS, Redis, a dependency-injection container — add only when a
+  concrete, observed bottleneck justifies the operational cost.

@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: daevai-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: daevai
+      POSTGRES_USER: daevai
+      POSTGRES_PASSWORD: changeme
+    ports:
+      - "5432:5432"
+    volumes:
+      - daevai_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U daevai -d daevai"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+# Notes:
+# - Redis, Kafka/NATS, and TimescaleDB are intentionally omitted for now.
+#   See docs/ARCHITECTURE.md §8 for why. Add them here only when a real
+#   bottleneck justifies the added operational complexity.
+# - This is for local development only. Live/testnet environments should
+#   run Postgres as a managed service, not this compose file.
+
+volumes:
+  daevai_pgdata:
