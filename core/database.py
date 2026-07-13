@@ -1,4 +1,97 @@
 """
 SQLAlchemy async engine/session management. One Postgres database,
 no connection pooling exotica until there's a proven need.
+See docs/ARCHITECTURE.md §2, §7.
+
+Usage:
+    db = Database(config.resolved_database_url)
+    await db.start()
+    async with db.session() as session:
+        ...
+    await db.stop()
 """
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
+
+from core.exceptions import DaevAIError
+from core.health import HealthStatus
+
+
+class Base(DeclarativeBase):
+    """Base class for all SQLAlchemy ORM models (storage/ layer)."""
+
+
+class DatabaseError(DaevAIError):
+    """Connection or session-level database failure."""
+
+
+class Database:
+    """Implements the Service lifecycle protocol (start/stop/health/ready)
+    so it can be booted and shut down by the runtime like any other
+    platform component. See core/lifecycle.py."""
+
+    def __init__(self, database_url: str, *, echo: bool = False) -> None:
+        self._url = database_url
+        self._echo = echo
+        self._engine: AsyncEngine | None = None
+        self._session_factory: async_sessionmaker[AsyncSession] | None = None
+
+    async def start(self) -> None:
+        self._engine = create_async_engine(self._url, echo=self._echo, future=True)
+        self._session_factory = async_sessionmaker(
+            self._engine, expire_on_commit=False, class_=AsyncSession
+        )
+        # Fail fast if the DB is unreachable, rather than on the first query.
+        async with self._engine.connect() as conn:
+            await conn.run_sync(lambda _: None)
+
+    async def stop(self) -> None:
+        if self._engine is not None:
+            await self._engine.dispose()
+            self._engine = None
+            self._session_factory = None
+
+    async def health(self) -> HealthStatus:
+        if self._engine is None:
+            return HealthStatus(name="database", healthy=False, detail="not started")
+        try:
+            async with self._engine.connect() as conn:
+                await conn.run_sync(lambda _: None)
+            return HealthStatus(name="database", healthy=True)
+        except Exception as exc:  # pragma: no cover - defensive
+            return HealthStatus(name="database", healthy=False, detail=str(exc))
+
+    async def ready(self) -> bool:
+        status = await self.health()
+        return status.healthy
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[AsyncSession]:
+        if self._session_factory is None:
+            raise DatabaseError("Database.start() must be called before session()")
+        async with self._session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def create_all(self) -> None:
+        """Dev/test convenience only -- real schema changes go through
+        Alembic migrations, not this. See docs/ROADMAP.md Phase 2."""
+        if self._engine is None:
+            raise DatabaseError("Database.start() must be called before create_all()")
+        async with self._engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)

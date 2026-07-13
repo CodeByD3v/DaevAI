@@ -2,6 +2,59 @@
 Composition root (Phase 0). Wires the platform layer explicitly --
 no dependency-injection container, see docs/ARCHITECTURE.md §2.1.
 
-Boot sequence: config -> database -> event bus -> (application
+Boot sequence: config -> logging -> database -> event bus -> (application
 services, added from Phase 1 onward) -> clean shutdown in reverse.
+
+Run:
+    python main.py
 """
+
+from __future__ import annotations
+
+import asyncio
+import signal
+
+from core.config import get_config
+from core.database import Database
+from core.events import EventBus
+from core.lifecycle import Runtime
+from core.logging import configure_logging, get_logger
+
+log = get_logger(__name__)
+
+
+async def run() -> None:
+    config = get_config()
+    configure_logging(config)
+    log.info("daevai.boot", environment=config.environment.value)
+
+    database = Database(config.resolved_database_url)
+    event_bus = EventBus()
+
+    runtime = Runtime()
+    runtime.register(database)
+    runtime.register(event_bus)
+    # Phase 1+: runtime.register(market_service), etc. -- in dependency order.
+
+    await runtime.start_all()
+    log.info("daevai.ready", health=(await runtime.health()).summary())
+
+    stop_event = asyncio.Event()
+
+    def _request_shutdown(*_: object) -> None:
+        log.info("daevai.shutdown_requested")
+        stop_event.set()
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, _request_shutdown)
+
+    await stop_event.wait()
+
+    await runtime.stop_all()
+    log.info("daevai.shutdown_complete")
+
+
+if __name__ == "__main__":
+    asyncio.run(run())
+    

@@ -9,23 +9,32 @@ before the next one starts — resist the urge to jump ahead to AI.
 **Goal:** Build the operating system DaevAI runs on. No Binance, no AI, no market
 data — just the foundation every later phase assumes exists.
 
-- [ ] Config loading + validation (pydantic-settings, layered base → env → secrets)
-- [ ] Structured logging (structlog, JSON output, correlation IDs)
-- [ ] Event bus: typed, async, in-process pub/sub (`core/events.py`)
-- [ ] Database connection + first Alembic migration
-- [ ] Domain models (`shared/`): `Symbol`, `Candle`, `Trade`, `Position`, `Portfolio`,
+- [x] Config loading + validation (pydantic-settings, layered base → env → secrets)
+- [x] Structured logging (structlog, JSON output, correlation IDs)
+- [x] Event bus: typed, async, in-process pub/sub (`core/events.py`)
+- [x] Database connection + first Alembic migration (baseline revision in
+      `storage/migrations/versions/`; real tables land in Phase 2)
+- [x] Domain models (`shared/`): `Symbol`, `Candle`, `Trade`, `Position`, `Portfolio`,
       `Signal`, `Prediction`, `RiskDecision`, `Order`, `Execution`, `FeatureVector`
-- [ ] Service lifecycle protocol (`start`/`stop`/`health`/`ready`) — see
+- [x] Service lifecycle protocol (`start`/`stop`/`health`/`ready`) — see
       `ARCHITECTURE.md` §2.2
-- [ ] `main.py` composition root: boot config → DB → event bus → (nothing else yet) →
+- [x] `main.py` composition root: boot config → DB → event bus → (nothing else yet) →
       clean shutdown
-- [ ] Basic health check
+- [x] Basic health check
 
 **Exit criteria:** `main.py` boots, connects to Postgres, starts the event bus, and
 shuts down cleanly with zero unhandled errors — before a single line of Binance code
 exists. Explicitly *not* in scope for Phase 0: a CLI, telemetry/tracing, a dependency
 container, HTTP health endpoints — add these only when a later phase actually needs
 them (see `ARCHITECTURE.md` §10 and §2.3).
+
+**Verified:** ran `main.py` end to end (config → logging → DB → event bus → SIGTERM →
+reverse-order clean shutdown, exit code 0) and unit-tested each piece individually,
+including the failure-unwind path (one service failing to start correctly rolls back
+services already started). Tested against SQLite locally since this environment has
+no Postgres; the code path is DB-agnostic through SQLAlchemy, but **run it once
+against real Postgres via `docker compose up`** before treating Phase 0 as fully
+closed.
 
 ## Phase 1 — Market Scanner
 **Goal:** Stream and normalize data from every Binance USDT-M Futures symbol.
