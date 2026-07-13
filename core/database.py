@@ -16,6 +16,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -53,8 +54,11 @@ class Database:
             self._engine, expire_on_commit=False, class_=AsyncSession
         )
         # Fail fast if the DB is unreachable, rather than on the first query.
+        # A real SELECT roundtrips to the server -- conn.run_sync(lambda _: None)
+        # only proves the local DBAPI proxy can invoke a callable, not that
+        # Postgres actually responded.
         async with self._engine.connect() as conn:
-            await conn.run_sync(lambda _: None)
+            await conn.execute(text("SELECT 1"))
 
     async def stop(self) -> None:
         if self._engine is not None:
@@ -67,7 +71,7 @@ class Database:
             return HealthStatus(name="database", healthy=False, detail="not started")
         try:
             async with self._engine.connect() as conn:
-                await conn.run_sync(lambda _: None)
+                await conn.execute(text("SELECT 1"))
             return HealthStatus(name="database", healthy=True)
         except Exception as exc:  # pragma: no cover - defensive
             return HealthStatus(name="database", healthy=False, detail=str(exc))

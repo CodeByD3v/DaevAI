@@ -53,9 +53,12 @@ async def run() -> None:
             loop.add_signal_handler(sig, _request_shutdown)
     except NotImplementedError:
         # Windows: ProactorEventLoop doesn't support add_signal_handler.
-        # signal.signal() still works for SIGINT (Ctrl+C); SIGTERM has no
-        # real equivalent on Windows so it's skipped rather than raising.
-        signal.signal(signal.SIGINT, lambda *_: _request_shutdown())
+        # signal.signal() still works for SIGINT (Ctrl+C), but its handler
+        # runs outside the event loop's context -- calling stop_event.set()
+        # (an asyncio.Event) directly from there isn't thread-safe and can
+        # corrupt the loop's internal state. call_soon_threadsafe() schedules
+        # the actual state change back onto the loop correctly.
+        signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(_request_shutdown))
 
     await stop_event.wait()
 
