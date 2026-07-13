@@ -27,6 +27,7 @@ async def run() -> None:
     config = get_config()
     configure_logging(config)
     log.info("daevai.boot", environment=config.environment.value)
+    log.info("daevai.config_loaded", **config.loaded_summary())
 
     database = Database(config.resolved_database_url)
     event_bus = EventBus()
@@ -46,8 +47,15 @@ async def run() -> None:
         stop_event.set()
 
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, _request_shutdown)
+    try:
+        # Unix: proper asyncio-integrated signal handling.
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, _request_shutdown)
+    except NotImplementedError:
+        # Windows: ProactorEventLoop doesn't support add_signal_handler.
+        # signal.signal() still works for SIGINT (Ctrl+C); SIGTERM has no
+        # real equivalent on Windows so it's skipped rather than raising.
+        signal.signal(signal.SIGINT, lambda *_: _request_shutdown())
 
     await stop_event.wait()
 
@@ -57,4 +65,3 @@ async def run() -> None:
 
 if __name__ == "__main__":
     asyncio.run(run())
-    

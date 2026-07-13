@@ -3,9 +3,21 @@ Layered application configuration (base -> environment -> secrets).
 Built on pydantic-settings; validated at import/startup so a bad config
 fails fast instead of surfacing mid-trade. See docs/ARCHITECTURE.md §2.
 
+Two things this module enforces on top of plain pydantic-settings:
+
+1. REQUIRED fields have no default. If they're missing from .env, get_config()
+   raises a single clear ConfigError naming exactly which .env keys are
+   missing, instead of either silently running with an empty/insecure
+   default or a verbose raw pydantic ValidationError.
+2. PROTECTED (secret) fields use pydantic's SecretStr. Their raw value
+   never appears in a repr(), str(), log line, or traceback -- it prints
+   as `SecretStr('**********')` everywhere except the one call site that
+   explicitly does `.get_secret_value()` to actually use it.
+
 Usage:
     from core.config import get_config
     config = get_config()
+    config.postgres_password.get_secret_value()   # only when actually needed
 """
 
 from __future__ import annotations
@@ -13,8 +25,9 @@ from __future__ import annotations
 from decimal import Decimal
 from enum import Enum
 from functools import lru_cache
+from urllib.parse import quote_plus
 
-from pydantic import field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.exceptions import ConfigError
@@ -29,7 +42,7 @@ class Environment(str, Enum):
 
 class Settings(BaseSettings):
     """All configuration is read from environment variables / .env.
-    Field names match .env.example exactly."""
+    Field names match .env.example exactly (case-insensitive)."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -41,20 +54,31 @@ class Settings(BaseSettings):
     # -- Environment --
     environment: Environment = Environment.LOCAL
 
-    # -- Binance --
-    binance_api_key: str = ""
-    binance_api_secret: str = ""
-    binance_execution_api_key: str = ""
-    binance_execution_api_secret: str = ""
+    # -- Binance (REQUIRED, PROTECTED) --
+    # Read-only market-data key. Required from Phase 1 onward -- there is
+    # no safe default for an API credential, so this must come from .env.
+    binance_api_key: SecretStr = Field(...)
+    binance_api_secret: SecretStr = Field(...)
+
+    # Trading-enabled key. Deliberately NOT required here -- Phases 0-5
+    # never touch it. Enforced separately by require_execution_keys()
+    # right before the Execution Service starts (Phase 6+), so a paper/
+    # backtest run never needs a live-trading credential to boot at all.
+    binance_execution_api_key: SecretStr = SecretStr("")
+    binance_execution_api_secret: SecretStr = SecretStr("")
+
     binance_testnet: bool = True
 
-    # -- Database --
+    # -- Database (user/password REQUIRED + PROTECTED; host/port/db/name
+    # have sane structural defaults since they're not secrets) --
     postgres_host: str = "localhost"
     postgres_port: int = 5432
     postgres_db: str = "daevai"
-    postgres_user: str = "daevai"
-    postgres_password: str = "changeme"
-    database_url: str = ""
+    postgres_user: SecretStr = Field(...)
+    postgres_password: SecretStr = Field(...)
+
+    # Optional full override -- if set, wins over the postgres_* fields above.
+    database_url: SecretStr = SecretStr("")
 
     # -- Logging --
     log_level: str = "INFO"
@@ -66,15 +90,15 @@ class Settings(BaseSettings):
     max_concurrent_positions: int = 5
     max_leverage: int = 5
 
-    # -- Alerts (optional) --
-    telegram_bot_token: str = ""
+    # -- Alerts (optional, PROTECTED where secret) --
+    telegram_bot_token: SecretStr = SecretStr("")
     telegram_chat_id: str = ""
-    discord_webhook_url: str = ""
+    discord_webhook_url: SecretStr = SecretStr("")
 
-    # -- Optional sentiment sources --
-    cryptopanic_api_key: str = ""
+    # -- Optional sentiment sources (optional, PROTECTED where secret) --
+    cryptopanic_api_key: SecretStr = SecretStr("")
     reddit_client_id: str = ""
-    reddit_client_secret: str = ""
+    reddit_client_secret: SecretStr = SecretStr("")
 
     @field_validator("max_risk_per_trade_pct", "max_daily_loss_pct")
     @classmethod
@@ -93,23 +117,53 @@ class Settings(BaseSettings):
     @property
     def resolved_database_url(self) -> str:
         """Explicit DATABASE_URL wins; otherwise built from the individual
-        postgres_* fields so either style of .env works."""
-        if self.database_url:
-            return self.database_url
+        postgres_* fields so either style of .env works.
+
+        A plain `postgres://` or `postgresql://` URL (no driver suffix) is
+        auto-corrected to `postgresql+asyncpg://` -- SQLAlchemy's async
+        engine otherwise silently falls back to the sync `psycopg2` driver
+        if one happens to be installed, and fails with a confusing error
+        ("The asyncio extension requires an async driver") instead of a
+        clear one.
+        """
+        url = self.database_url.get_secret_value()
+        if url:
+            if url.startswith("postgres://"):
+                return "postgresql+asyncpg://" + url[len("postgres://"):]
+            if url.startswith("postgresql://"):
+                return "postgresql+asyncpg://" + url[len("postgresql://"):]
+            return url
+        user = self.postgres_user.get_secret_value()
+        password = self.postgres_password.get_secret_value()
         return (
-            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
+            f"postgresql+asyncpg://{user}:{quote_plus(password)}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 
     def require_execution_keys(self) -> None:
         """Call this before the Execution Service starts (Phase 6+). Keeping
-        this check out of __init__ means Phases 0-5 can run with empty
-        execution keys without failing config validation."""
-        if not (self.binance_execution_api_key and self.binance_execution_api_secret):
+        this check out of __init__ means Phases 0-5 can run without an
+        execution key without failing config validation."""
+        if not (
+            self.binance_execution_api_key.get_secret_value()
+            and self.binance_execution_api_secret.get_secret_value()
+        ):
             raise ConfigError(
                 "BINANCE_EXECUTION_API_KEY / BINANCE_EXECUTION_API_SECRET are "
                 "required before the Execution Service can start."
             )
+
+    def loaded_summary(self) -> dict[str, str]:
+        """Which config groups are present, without ever revealing a
+        secret value -- safe to log at boot. See main.py."""
+        return {
+            "environment": self.environment.value,
+            "binance_market_data_key": "set" if self.binance_api_key.get_secret_value() else "MISSING",
+            "binance_execution_key": "set" if self.binance_execution_api_key.get_secret_value() else "not set (ok before Phase 6)",
+            "database": "set" if (self.postgres_password.get_secret_value() or self.database_url.get_secret_value()) else "MISSING",
+            "telegram_alerts": "set" if self.telegram_bot_token.get_secret_value() else "not set (optional)",
+            "discord_alerts": "set" if self.discord_webhook_url.get_secret_value() else "not set (optional)",
+        }
 
 
 @lru_cache
@@ -117,5 +171,15 @@ def get_config() -> Settings:
     """Cached singleton -- config is loaded and validated once per process."""
     try:
         return Settings()
-    except Exception as exc:  # pydantic ValidationError, mainly
+    except ValidationError as exc:
+        missing = [
+            str(err["loc"][0]).upper()
+            for err in exc.errors()
+            if err["type"] == "missing"
+        ]
+        if missing:
+            raise ConfigError(
+                "Missing required .env values: " + ", ".join(missing) +
+                ". Copy .env.example to .env and fill these in."
+            ) from exc
         raise ConfigError(f"Invalid configuration: {exc}") from exc
