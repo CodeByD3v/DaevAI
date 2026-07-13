@@ -4,7 +4,8 @@ pydantic-settings>=2.3
 structlog>=24.1
 
 # ── Async / networking ───────────────────────────────────────
-aiohttp>=3.9
+aiohttp>=3.9,<3.11    # pinned upper bound: tested against 3.10.11; 3.14 changed
+                       # internals in ways that broke aioresponses-based testing
 websockets>=12.0
 python-binance>=1.0.19
 
@@ -37,3 +38,4 @@ pytest>=8.2
 pytest-asyncio>=0.23
 mypy>=1.10
 ruff>=0.4
+aioresponses>=0.7   # mocks aiohttp for offline REST client tests
