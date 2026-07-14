@@ -113,13 +113,26 @@ async def test_subscribe_deduplicates(manager: WebSocketManager) -> None:
 
 
 @pytest.mark.asyncio
-async def test_health_before_start(manager: WebSocketManager) -> None:
-    """health() returns 0 groups before start() is called."""
-    h = await manager.health()
+async def test_connection_details_before_start(manager: WebSocketManager) -> None:
+    """connection_details() returns 0 groups before start() is called."""
+    h = await manager.connection_details()
     assert isinstance(h, dict)
     assert h["total_groups"] == 0
     assert h["connected_groups"] == 0
     assert h["status"] == "healthy"  # not running, no groups → healthy
+
+
+@pytest.mark.asyncio
+async def test_health_returns_health_status_before_start(manager: WebSocketManager) -> None:
+    """health() must satisfy the Service lifecycle protocol -- HealthStatus,
+    not the rich diagnostic dict -- so it composes with core.lifecycle.Runtime
+    and MarketService's aggregation the same way every other component does."""
+    from core.health import HealthStatus
+
+    h = await manager.health()
+    assert isinstance(h, HealthStatus)
+    assert h.name == "websocket_manager"
+    assert h.healthy is True  # no groups yet, not running -> healthy per connection_details()
 
 
 # ── _ConnectionGroup parsing tests ───────────────────────────────────────────

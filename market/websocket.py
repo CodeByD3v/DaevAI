@@ -29,6 +29,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from core.events import EventBus
+from core.health import HealthStatus
 from core.logging import get_logger
 from market.events import CandleClosedEvent, CandleUpdateEvent, MarketTickEvent
 
@@ -435,10 +436,11 @@ class WebSocketManager:
 
         logger.info("websocket_manager.stopped")
 
-    async def health(self) -> dict[str, Any]:
-        """Return health information about all connections.
-
-        Returns a dict with connection status details::
+    async def connection_details(self) -> dict[str, Any]:
+        """Rich per-connection-group diagnostics -- useful for a future
+        dashboard, but NOT what the Service lifecycle protocol expects
+        from health(). See health() below for the protocol-compliant
+        version; this method exists so that detail isn't lost.
 
             {
                 "status": "healthy" | "degraded" | "unhealthy",
@@ -495,6 +497,21 @@ class WebSocketManager:
             "total_streams": sum(g.stream_count for g in groups),
             "details": details,
         }
+
+    async def health(self) -> HealthStatus:
+        """Service lifecycle protocol -- see core/lifecycle.py. Every other
+        component (Database, EventBus, SymbolRegistry, Scheduler, ...)
+        returns HealthStatus from health(); this now does too, instead of
+        requiring every caller to special-case a dict return."""
+        detail = await self.connection_details()
+        healthy = detail["status"] in ("healthy",) or (
+            detail["status"] == "degraded" and detail["connected_groups"] > 0
+        )
+        return HealthStatus(
+            name="websocket_manager",
+            healthy=healthy,
+            detail=f"{detail['status']}: {detail['connected_groups']}/{detail['total_groups']} groups connected",
+        )
 
     async def ready(self) -> bool:
         """Return True if at least one connection group is connected."""

@@ -212,6 +212,7 @@ class MarketService:
         sub_healths = await asyncio.gather(
             self._rest_client.health(),
             self._symbol_registry.health(),
+            self._ws_manager.health(),
             return_exceptions=True,
         )
 
@@ -225,17 +226,6 @@ class MarketService:
                 unhealthy.append(result.name)
                 if result.detail:
                     details.append(f"{result.name}: {result.detail}")
-
-        # WebSocketManager.health() returns a dict, not HealthStatus
-        try:
-            ws_health = await self._ws_manager.health()
-            ws_ready = await self._ws_manager.ready()
-            if not ws_ready:
-                unhealthy.append("ws_manager")
-                status = ws_health.get("status", "unknown") if isinstance(ws_health, dict) else "unknown"
-                details.append(f"ws_manager: {status}")
-        except Exception as exc:
-            unhealthy.append(f"ws_manager: <exception: {exc!r}>")
 
         if unhealthy:
             detail = "; ".join(details) if details else ", ".join(unhealthy)
@@ -291,6 +281,14 @@ class MarketService:
             log.exception("market_service.funding_rate_poll_failed")
             return
 
+        if not isinstance(records, list):
+            # Binance returns a plain error object (e.g. {"code": -1121,
+            # "msg": "..."}) on some failure modes instead of raising an
+            # HTTP error status -- treat that the same as a failed poll
+            # rather than iterating over its keys as if they were records.
+            log.warning("market_service.funding_rate_poll_unexpected_shape", response=str(records)[:200])
+            return
+
         now_ms = int(time.time() * 1000)
         published = 0
 
@@ -311,9 +309,16 @@ class MarketService:
                 await self._event_bus.publish(event)
                 published += 1
             except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+                # `record` is exactly the thing that just failed to behave
+                # like a dict -- don't assume it still is one here. If
+                # Binance ever returns an error object instead of the
+                # expected array (e.g. {"code": -1121, "msg": "..."}),
+                # `records` becomes iterable-over-string-keys and this
+                # fallback log line itself must not crash on that.
+                symbol_hint = record.get("symbol", "<unknown>") if isinstance(record, dict) else "<malformed_record>"
                 log.debug(
                     "market_service.funding_rate_skip",
-                    symbol=record.get("symbol", "<unknown>"),
+                    symbol=symbol_hint,
                     error=str(exc),
                 )
 
