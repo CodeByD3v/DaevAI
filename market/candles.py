@@ -15,6 +15,11 @@ Usage (wired by MarketService)::
     aggregator = CandleAggregator(event_bus)
     event_bus.subscribe(CandleClosedEvent, aggregator.on_candle_closed)
     # No start/stop needed -- it's purely event-driven.
+    #
+    # Wire evict_stale() into the Scheduler for a periodic sweep (every
+    # few minutes) so a bar that never completes -- e.g. because a
+    # WebSocket reconnect dropped one of its constituent 1m candles --
+    # doesn't sit in memory forever. See MarketService.start().
 """
 
 from __future__ import annotations
@@ -45,6 +50,13 @@ AGGREGATE_TIMEFRAMES: list[tuple[str, int]] = [
 # Duration of one minute in milliseconds -- used to align bar open times
 # to exact boundaries (e.g. a 5m bar starting at a multiple of 300_000 ms).
 _ONE_MINUTE_MS = 60_000
+
+# How long past a bar's expected close time to wait before giving up on
+# it and evicting it from memory. A WebSocket reconnect (with backoff up
+# to ~60s, see market/websocket.py) can legitimately delay a candle by
+# up to roughly a minute -- 5 minutes gives real reconnect gaps room to
+# recover on their own before we conclude the bar is permanently stuck.
+_DEFAULT_STALE_GRACE_MS = 5 * 60_000
 
 
 class _BarKey(NamedTuple):
@@ -126,6 +138,15 @@ class _FormingBar:
     def is_complete(self) -> bool:
         return self.received >= self.expected_count
 
+    @property
+    def expected_close_ms(self) -> int:
+        """Wall-clock time this bar should have completed by, assuming no
+        missed candles. Used by CandleAggregator.evict_stale() to detect
+        bars that got stuck (e.g. a WebSocket reconnect dropped one of
+        their constituent 1m candles) rather than measuring anything
+        about received candles themselves."""
+        return self.open_time_ms + self.expected_count * _ONE_MINUTE_MS
+
 
 def _align_open_time(candle_open_ms: int, bar_minutes: int) -> int:
     """Round a 1m candle's open time down to the nearest higher-timeframe
@@ -159,12 +180,17 @@ class CandleAggregator:
         self,
         event_bus: EventBus,
         timeframes: list[tuple[str, int]] | None = None,
+        stale_grace_ms: int = _DEFAULT_STALE_GRACE_MS,
     ) -> None:
         self._event_bus = event_bus
         self._timeframes = timeframes or AGGREGATE_TIMEFRAMES
+        self._stale_grace_ms = stale_grace_ms
 
         # Map of bar key -> forming bar.  Completed bars are removed
         # immediately after publishing to avoid unbounded memory growth.
+        # Bars that never complete (a missed 1m candle from a WebSocket
+        # reconnect gap) are instead caught by evict_stale(), called
+        # periodically by MarketService via the Scheduler.
         self._bars: dict[_BarKey, _FormingBar] = {}
 
         log.info(
@@ -225,3 +251,48 @@ class CandleAggregator:
     def forming_bar_count(self) -> int:
         """Number of bars currently being accumulated (diagnostic)."""
         return len(self._bars)
+
+    def evict_stale(self, now_ms: int | None = None) -> int:
+        """Drop forming bars that are well past their expected close time
+        without ever completing.
+
+        This happens when a WebSocket reconnect (see market/websocket.py)
+        drops one of a bar's constituent 1m candles -- the bar then never
+        reaches expected_count and, without this, would sit in
+        self._bars forever, growing unbounded over a long-running process.
+
+        Called periodically by MarketService via the Scheduler (a coarse
+        sweep every few minutes), not on every candle -- an O(n) scan on
+        every single 1m tick across hundreds of symbols would be
+        wasteful, and staleness here is measured in minutes, not
+        seconds, so a periodic sweep loses nothing.
+
+        Returns the number of bars evicted (0 in the healthy case, which
+        is the expected/common return value).
+        """
+        now = now_ms if now_ms is not None else int(time.time() * 1000)
+        stale_keys = [
+            key
+            for key, bar in self._bars.items()
+            if now - bar.expected_close_ms > self._stale_grace_ms
+        ]
+
+        for key in stale_keys:
+            bar = self._bars.pop(key)
+            log.warning(
+                "candle_aggregator.stale_bar_evicted",
+                symbol=key.symbol,
+                timeframe=key.timeframe,
+                received=bar.received,
+                expected=bar.expected_count,
+                overdue_ms=now - bar.expected_close_ms,
+            )
+
+        if stale_keys:
+            log.info(
+                "candle_aggregator.eviction_swept",
+                evicted=len(stale_keys),
+                remaining=len(self._bars),
+            )
+
+        return len(stale_keys)

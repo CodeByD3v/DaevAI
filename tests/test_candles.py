@@ -242,3 +242,86 @@ class TestCandleAggregator:
 
         # Bar should be removed from memory
         assert agg.forming_bar_count == 0
+
+
+class TestEvictStale:
+    """The bug this fixes: a WebSocket reconnect can drop one of a bar's
+    constituent 1m candles, so it never reaches expected_count and would
+    otherwise sit in memory forever. evict_stale() is the periodic sweep
+    (wired via MarketService's Scheduler) that catches this."""
+
+    @pytest.mark.asyncio
+    async def test_healthy_bar_within_grace_period_is_not_evicted(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)], stale_grace_ms=5 * 60_000)
+
+        # Only 3 of 5 constituent candles received -- still legitimately forming.
+        for i in range(3):
+            await agg.on_candle_closed(_make_1m_candle(open_time_ms=i * 60_000))
+        assert agg.forming_bar_count == 1
+
+        # "Now" is only a few minutes past the bar's expected close --
+        # well within the grace period, e.g. mid-reconnect-backoff.
+        expected_close_ms = 0 + 5 * 60_000
+        now_ms = expected_close_ms + 60_000  # 1 minute overdue, grace is 5
+        evicted = agg.evict_stale(now_ms=now_ms)
+
+        assert evicted == 0
+        assert agg.forming_bar_count == 1  # still there, correctly not evicted
+
+    @pytest.mark.asyncio
+    async def test_stuck_bar_past_grace_period_is_evicted(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)], stale_grace_ms=5 * 60_000)
+
+        # Only 3 of 5 candles ever arrive -- a reconnect permanently
+        # dropped the other 2, so this bar can never complete.
+        for i in range(3):
+            await agg.on_candle_closed(_make_1m_candle(open_time_ms=i * 60_000))
+        assert agg.forming_bar_count == 1
+
+        expected_close_ms = 0 + 5 * 60_000
+        now_ms = expected_close_ms + 6 * 60_000  # 6 minutes overdue, grace is 5
+        evicted = agg.evict_stale(now_ms=now_ms)
+
+        assert evicted == 1
+        assert agg.forming_bar_count == 0  # gone -- doesn't leak forever
+
+    @pytest.mark.asyncio
+    async def test_completed_bars_are_never_candidates_for_eviction(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # Bar completes normally and is already removed by on_candle_closed.
+        for i in range(5):
+            await agg.on_candle_closed(_make_1m_candle(open_time_ms=i * 60_000))
+        assert agg.forming_bar_count == 0
+
+        # A sweep long after should find nothing to evict -- there's
+        # nothing left in _bars for a completed bar to leak from.
+        evicted = agg.evict_stale(now_ms=10**12)
+        assert evicted == 0
+
+    @pytest.mark.asyncio
+    async def test_only_stale_bars_are_evicted_others_survive(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)], stale_grace_ms=5 * 60_000)
+
+        # BTC: stuck at 3/5, way overdue -- should be evicted.
+        for i in range(3):
+            await agg.on_candle_closed(
+                _make_1m_candle(symbol="BTCUSDT", open_time_ms=i * 60_000)
+            )
+        # ETH: only just started forming at a much later open_time -- not overdue yet.
+        recent_open_ms = 10 * 60_000
+        await agg.on_candle_closed(
+            _make_1m_candle(symbol="ETHUSDT", open_time_ms=recent_open_ms)
+        )
+        assert agg.forming_bar_count == 2
+
+        now_ms = recent_open_ms + 60_000  # only 1 min past ETH's bar start,
+        # but BTC's bar (open_time 0, expected close 300_000) is ~9.7 min overdue at this point
+        evicted = agg.evict_stale(now_ms=now_ms)
+
+        assert evicted == 1
+        assert agg.forming_bar_count == 1  # ETH's bar survives, still legitimately forming

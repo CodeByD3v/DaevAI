@@ -8,7 +8,7 @@ Responsibilities:
   * WebSocket manager (real-time aggTrade + kline streams)
   * Candle aggregator (1m → 5m/15m/1h/4h OHLCV aggregation)
   * Scheduler (periodic jobs: symbol refresh, funding rate poll,
-    open-interest poll)
+    open-interest poll, stale candle-bar eviction)
 
 Boot order (see start()):
   REST client → symbol registry → candle aggregator (subscribe) →
@@ -52,6 +52,7 @@ _OPEN_INTEREST_WEIGHT = 1  # per-symbol call
 _SYMBOL_REFRESH_INTERVAL_S = 15 * 60  # 15 minutes
 _FUNDING_RATE_POLL_INTERVAL_S = 60  # 1 minute
 _OI_POLL_INTERVAL_S = 60  # 1 minute
+_CANDLE_EVICTION_INTERVAL_S = 5 * 60  # 5 minutes -- see CandleAggregator.evict_stale()
 
 # ── Open-interest polling budget ─────────────────────────────────────────────
 # Querying OI is one REST call per symbol (weight=1 each). To stay well
@@ -175,6 +176,11 @@ class MarketService:
             name="open_interest_poll",
             coro_factory=self._poll_open_interest,
             interval_seconds=_OI_POLL_INTERVAL_S,
+        )
+        self._scheduler.add_job(
+            name="candle_bar_eviction",
+            coro_factory=self._evict_stale_candle_bars,
+            interval_seconds=_CANDLE_EVICTION_INTERVAL_S,
         )
         await self._scheduler.start()
         log.info("market_service.scheduler_started")
@@ -388,6 +394,23 @@ class MarketService:
             errors=errors,
             total=len(targets),
         )
+
+    async def _evict_stale_candle_bars(self) -> None:
+        """Periodic sweep for CandleAggregator bars that never completed
+        (a WebSocket reconnect gap dropped one of their constituent 1m
+        candles). Without this, such bars accumulate in memory
+        indefinitely over a long-running process. See
+        CandleAggregator.evict_stale() for the actual staleness logic --
+        this is just the Scheduler-facing wrapper, since evict_stale()
+        itself is synchronous (pure dict bookkeeping, no I/O).
+        """
+        evicted = self._candle_aggregator.evict_stale()
+        if evicted:
+            log.info(
+                "market_service.stale_candle_bars_evicted",
+                count=evicted,
+                remaining=self._candle_aggregator.forming_bar_count,
+            )
 
     # ── internal helpers ─────────────────────────────────────────────────
 
