@@ -8,6 +8,11 @@ market service -> clean shutdown in reverse.
 
 Run:
     python main.py
+
+For an unattended long-running check (e.g. the Phase 1 24h exit
+criterion, see docs/ROADMAP.md), pair this with tools/monitor_run.py,
+which tails this process's log output and periodically samples memory
+into a CSV -- see that script's docstring for usage.
 """
 
 from __future__ import annotations
@@ -23,6 +28,28 @@ from core.logging import configure_logging, get_logger
 from market.market_service import MarketService
 
 log = get_logger(__name__)
+
+# How often to log a health snapshot while running. This is the signal
+# tools/monitor_run.py greps for during a long unattended run -- without
+# it, health() is only ever logged once, at boot, which isn't useful for
+# verifying "was this actually healthy most of the 24 hours."
+_HEALTH_LOG_INTERVAL_S = 5 * 60  # 5 minutes
+
+
+async def _periodic_health_logger(runtime: Runtime) -> None:
+    while True:
+        await asyncio.sleep(_HEALTH_LOG_INTERVAL_S)
+        try:
+            health = await runtime.health()
+            log.info(
+                "daevai.health_check",
+                healthy=health.healthy,
+                summary=health.summary(),
+            )
+        except Exception:
+            # A failure to even *check* health shouldn't take the process
+            # down -- log it and keep trying on the next interval.
+            log.exception("daevai.health_check_failed")
 
 
 async def run() -> None:
@@ -42,6 +69,8 @@ async def run() -> None:
 
     await runtime.start_all()
     log.info("daevai.ready", health=(await runtime.health()).summary())
+
+    health_logger_task = asyncio.create_task(_periodic_health_logger(runtime))
 
     stop_event = asyncio.Event()
 
@@ -64,6 +93,12 @@ async def run() -> None:
         signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(_request_shutdown))
 
     await stop_event.wait()
+
+    health_logger_task.cancel()
+    try:
+        await health_logger_task
+    except asyncio.CancelledError:
+        pass
 
     await runtime.stop_all()
     log.info("daevai.shutdown_complete")
