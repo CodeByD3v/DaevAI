@@ -1,0 +1,541 @@
+"""
+WebSocket manager for Binance USDT-M Futures market data streams.
+
+Implements auto-reconnecting, multiplexed WebSocket connections per
+ARCHITECTURE.md §5.1. Handles stream subscription, message parsing,
+and event publishing through the EventBus.
+
+Binance limits:
+  - Max 200 streams per single WebSocket connection
+  - We use a conservative batch size of 60 streams per connection
+    to leave headroom for dynamic subscriptions
+
+Combined stream URL format:
+  wss://{base}/stream?streams={stream1}/{stream2}/...
+
+Message envelope (combined streams):
+  {"stream": "btcusdt@aggTrade", "data": {...}}
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import time
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+import websockets
+from websockets.exceptions import ConnectionClosed
+
+from core.events import EventBus
+from core.logging import get_logger
+from market.events import CandleClosedEvent, CandleUpdateEvent, MarketTickEvent
+
+logger = get_logger(__name__)
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+_BASE_URL_TESTNET = "wss://stream.binancefuture.com"
+_BASE_URL_MAINNET = "wss://fstream.binance.com"
+
+# Binance allows up to 200 streams per connection.  We use 60 as a
+# conservative default so that dynamic subscribes rarely require a new
+# connection.
+_MAX_STREAMS_PER_CONNECTION = 60
+
+# Reconnection back-off parameters
+_BACKOFF_BASE_S = 1.0
+_BACKOFF_MAX_S = 60.0
+_BACKOFF_MULTIPLIER = 2.0
+_JITTER_FACTOR = 0.5  # ±50 % jitter
+
+
+def _backoff_delay(attempt: int) -> float:
+    """Compute exponential back-off delay with jitter."""
+    delay = min(_BACKOFF_BASE_S * (_BACKOFF_MULTIPLIER ** attempt), _BACKOFF_MAX_S)
+    jitter = delay * _JITTER_FACTOR * (2 * random.random() - 1)
+    return max(0.1, delay + jitter)
+
+
+# ---------------------------------------------------------------------------
+# Connection group – one per WebSocket connection
+# ---------------------------------------------------------------------------
+
+class _ConnectionGroup:
+    """Manages a single WebSocket connection serving a batch of streams."""
+
+    __slots__ = (
+        "_group_id",
+        "_base_url",
+        "_streams",
+        "_event_bus",
+        "_task",
+        "_connected",
+        "_consecutive_failures",
+        "_stop_event",
+        "_last_message_ts",
+    )
+
+    def __init__(
+        self,
+        group_id: int,
+        base_url: str,
+        streams: list[str],
+        event_bus: EventBus,
+    ) -> None:
+        self._group_id = group_id
+        self._base_url = base_url
+        self._streams = list(streams)
+        self._event_bus = event_bus
+        self._task: asyncio.Task[None] | None = None
+        self._connected = False
+        self._consecutive_failures = 0
+        self._stop_event = asyncio.Event()
+        self._last_message_ts: float = 0.0
+
+    # -- lifecycle -----------------------------------------------------------
+
+    def start(self) -> None:
+        """Spawn the connection task."""
+        self._stop_event.clear()
+        self._task = asyncio.create_task(
+            self._run_loop(), name=f"ws-group-{self._group_id}"
+        )
+        logger.info(
+            "connection_group.started",
+            group_id=self._group_id,
+            stream_count=len(self._streams),
+        )
+
+    async def stop(self) -> None:
+        """Signal the loop to stop and wait for the task to finish."""
+        self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        self._connected = False
+        logger.info("connection_group.stopped", group_id=self._group_id)
+
+    # -- properties ----------------------------------------------------------
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    @property
+    def consecutive_failures(self) -> int:
+        return self._consecutive_failures
+
+    @property
+    def stream_count(self) -> int:
+        return len(self._streams)
+
+    @property
+    def last_message_ts(self) -> float:
+        return self._last_message_ts
+
+    # -- internal ------------------------------------------------------------
+
+    def _build_url(self) -> str:
+        joined = "/".join(self._streams)
+        return f"{self._base_url}/stream?streams={joined}"
+
+    async def _run_loop(self) -> None:
+        """Reconnecting event loop for this connection group."""
+        attempt = 0
+        while not self._stop_event.is_set():
+            url = self._build_url()
+            try:
+                logger.info(
+                    "ws.connecting",
+                    group_id=self._group_id,
+                    attempt=attempt,
+                    url_length=len(url),
+                    stream_count=len(self._streams),
+                )
+                async with websockets.connect(
+                    url,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=10,
+                    max_size=2**22,  # 4 MiB – generous for market data
+                ) as ws:
+                    self._connected = True
+                    self._consecutive_failures = 0
+                    attempt = 0
+                    logger.info(
+                        "ws.connected",
+                        group_id=self._group_id,
+                        stream_count=len(self._streams),
+                    )
+                    await self._read_loop(ws)
+
+            except asyncio.CancelledError:
+                logger.debug("ws.cancelled", group_id=self._group_id)
+                raise
+
+            except (ConnectionClosed, ConnectionError, asyncio.TimeoutError) as exc:
+                self._connected = False
+                self._consecutive_failures += 1
+                delay = _backoff_delay(attempt)
+                logger.warning(
+                    "ws.disconnected",
+                    group_id=self._group_id,
+                    error=str(exc),
+                    consecutive_failures=self._consecutive_failures,
+                    reconnect_delay_s=round(delay, 2),
+                )
+                attempt += 1
+                try:
+                    await asyncio.wait_for(
+                        self._stop_event.wait(), timeout=delay
+                    )
+                    # stop_event was set during wait → exit
+                    break
+                except asyncio.TimeoutError:
+                    # Delay elapsed, retry
+                    continue
+
+            except Exception:
+                self._connected = False
+                self._consecutive_failures += 1
+                delay = _backoff_delay(attempt)
+                logger.exception(
+                    "ws.unexpected_error",
+                    group_id=self._group_id,
+                    consecutive_failures=self._consecutive_failures,
+                    reconnect_delay_s=round(delay, 2),
+                )
+                attempt += 1
+                try:
+                    await asyncio.wait_for(
+                        self._stop_event.wait(), timeout=delay
+                    )
+                    break
+                except asyncio.TimeoutError:
+                    continue
+
+        self._connected = False
+
+    async def _read_loop(self, ws: websockets.WebSocketClientProtocol) -> None:
+        """Read messages until the connection drops or stop is signalled."""
+        async for raw_msg in ws:
+            if self._stop_event.is_set():
+                break
+            self._last_message_ts = time.monotonic()
+            try:
+                await self._handle_message(raw_msg)
+            except Exception:
+                # Never let a single bad message kill the connection
+                logger.exception(
+                    "ws.message_handler_error",
+                    group_id=self._group_id,
+                    raw_message=raw_msg[:500] if isinstance(raw_msg, str) else "<bytes>",
+                )
+
+    async def _handle_message(self, raw: str | bytes) -> None:
+        """Parse the combined-stream envelope and dispatch."""
+        import json
+
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+
+        envelope: dict[str, Any] = json.loads(raw)
+        stream_name: str | None = envelope.get("stream")
+        data: dict[str, Any] | None = envelope.get("data")
+
+        if stream_name is None or data is None:
+            logger.debug("ws.unknown_envelope", keys=list(envelope.keys()))
+            return
+
+        if "@aggTrade" in stream_name:
+            await self._parse_agg_trade(data)
+        elif "@kline_" in stream_name:
+            await self._parse_kline(data, stream_name)
+        else:
+            logger.debug("ws.unhandled_stream", stream=stream_name)
+
+    # -- parsers -------------------------------------------------------------
+
+    async def _parse_agg_trade(self, data: dict[str, Any]) -> None:
+        """Parse aggTrade payload into a MarketTickEvent."""
+        try:
+            event = MarketTickEvent(
+                symbol=str(data["s"]),
+                price=Decimal(str(data["p"])),
+                quantity=Decimal(str(data["q"])),
+                is_buyer_maker=bool(data["m"]),
+                trade_id=int(data["a"]),
+                timestamp_ms=int(data["T"]),
+            )
+        except (KeyError, InvalidOperation, ValueError, TypeError) as exc:
+            logger.warning(
+                "ws.agg_trade_parse_error",
+                error=str(exc),
+                data_keys=list(data.keys()),
+            )
+            return
+        await self._event_bus.publish(event)
+
+    async def _parse_kline(self, data: dict[str, Any], stream_name: str) -> None:
+        """Parse kline payload into CandleUpdateEvent or CandleClosedEvent."""
+        try:
+            k: dict[str, Any] = data["k"]
+            is_closed = bool(k["x"])
+            cls = CandleClosedEvent if is_closed else CandleUpdateEvent
+            event = cls(
+                symbol=str(data["s"]),
+                timeframe=str(k["i"]),
+                open_time_ms=int(k["t"]),
+                open=Decimal(str(k["o"])),
+                high=Decimal(str(k["h"])),
+                low=Decimal(str(k["l"])),
+                close=Decimal(str(k["c"])),
+                volume=Decimal(str(k["v"])),
+                quote_volume=Decimal(str(k["q"])),
+                trade_count=int(k["n"]),
+                timestamp_ms=int(data["E"]),
+            )
+        except (KeyError, InvalidOperation, ValueError, TypeError) as exc:
+            logger.warning(
+                "ws.kline_parse_error",
+                error=str(exc),
+                stream=stream_name,
+                data_keys=list(data.keys()),
+            )
+            return
+        await self._event_bus.publish(event)
+
+
+# ---------------------------------------------------------------------------
+# WebSocketManager — public API
+# ---------------------------------------------------------------------------
+
+class WebSocketManager:
+    """Auto-reconnecting WebSocket manager for Binance Futures streams.
+
+    Implements the Service lifecycle protocol (``start``, ``stop``,
+    ``health``, ``ready``).
+
+    Usage::
+
+        mgr = WebSocketManager(event_bus, testnet=True)
+        mgr.subscribe(["BTCUSDT", "ETHUSDT"], ["aggTrade", "kline_1m"])
+        await mgr.start()
+        ...
+        await mgr.stop()
+    """
+
+    def __init__(self, event_bus: EventBus, testnet: bool = True) -> None:
+        self._event_bus = event_bus
+        self._testnet = testnet
+        self._base_url = _BASE_URL_TESTNET if testnet else _BASE_URL_MAINNET
+
+        # Pending stream names awaiting connection (set for dedup)
+        self._pending_streams: set[str] = set()
+
+        # Active connection groups
+        self._groups: list[_ConnectionGroup] = []
+
+        # Guards mutation of _pending_streams and _groups
+        self._lock = asyncio.Lock()
+
+        self._running = False
+
+        logger.info(
+            "websocket_manager.init",
+            testnet=testnet,
+            base_url=self._base_url,
+        )
+
+    # -- subscription --------------------------------------------------------
+
+    async def subscribe(
+        self,
+        symbols: list[str],
+        streams: list[str],
+    ) -> None:
+        """Register symbol streams.
+
+        Parameters
+        ----------
+        symbols:
+            List of trading pair symbols (e.g. ``["BTCUSDT", "ETHUSDT"]``).
+        streams:
+            List of stream suffixes (e.g. ``["aggTrade", "kline_1m"]``).
+
+        Can be called before ``start()`` or dynamically while running.
+        Dynamic calls will spawn additional connection groups as needed.
+        """
+        new_stream_names: list[str] = []
+        async with self._lock:
+            for sym in symbols:
+                sym_lower = sym.lower()
+                for suffix in streams:
+                    stream_name = f"{sym_lower}@{suffix}"
+                    if stream_name not in self._pending_streams:
+                        self._pending_streams.add(stream_name)
+                        new_stream_names.append(stream_name)
+
+        logger.info(
+            "websocket_manager.subscribe",
+            new_streams=len(new_stream_names),
+            total_pending=len(self._pending_streams),
+            symbols=symbols,
+            suffixes=streams,
+        )
+
+        # If already running, immediately spin up groups for the new streams
+        if self._running and new_stream_names:
+            await self._spawn_groups(new_stream_names)
+
+    # -- service lifecycle ---------------------------------------------------
+
+    async def start(self) -> None:
+        """Start all WebSocket connection groups."""
+        if self._running:
+            logger.warning("websocket_manager.already_running")
+            return
+
+        self._running = True
+        async with self._lock:
+            all_streams = list(self._pending_streams)
+
+        if not all_streams:
+            logger.warning("websocket_manager.start_no_streams")
+            return
+
+        await self._spawn_groups(all_streams)
+        logger.info(
+            "websocket_manager.started",
+            total_streams=len(all_streams),
+            connection_groups=len(self._groups),
+        )
+
+    async def stop(self) -> None:
+        """Gracefully shut down all connection groups."""
+        self._running = False
+        async with self._lock:
+            groups = list(self._groups)
+
+        # Stop all groups concurrently
+        await asyncio.gather(
+            *(g.stop() for g in groups), return_exceptions=True
+        )
+
+        async with self._lock:
+            self._groups.clear()
+
+        logger.info("websocket_manager.stopped")
+
+    async def health(self) -> dict[str, Any]:
+        """Return health information about all connections.
+
+        Returns a dict with connection status details::
+
+            {
+                "status": "healthy" | "degraded" | "unhealthy",
+                "total_groups": int,
+                "connected_groups": int,
+                "disconnected_groups": int,
+                "total_streams": int,
+                "details": [...]
+            }
+        """
+        async with self._lock:
+            groups = list(self._groups)
+
+        if not groups:
+            return {
+                "status": "unhealthy" if self._running else "healthy",
+                "total_groups": 0,
+                "connected_groups": 0,
+                "disconnected_groups": 0,
+                "total_streams": 0,
+                "details": [],
+            }
+
+        connected = sum(1 for g in groups if g.is_connected)
+        disconnected = len(groups) - connected
+
+        if disconnected == 0:
+            status = "healthy"
+        elif connected > 0:
+            status = "degraded"
+        else:
+            status = "unhealthy"
+
+        details = [
+            {
+                "group_id": idx,
+                "connected": g.is_connected,
+                "streams": g.stream_count,
+                "consecutive_failures": g.consecutive_failures,
+                "last_message_age_s": (
+                    round(time.monotonic() - g.last_message_ts, 1)
+                    if g.last_message_ts > 0
+                    else None
+                ),
+            }
+            for idx, g in enumerate(groups)
+        ]
+
+        return {
+            "status": status,
+            "total_groups": len(groups),
+            "connected_groups": connected,
+            "disconnected_groups": disconnected,
+            "total_streams": sum(g.stream_count for g in groups),
+            "details": details,
+        }
+
+    async def ready(self) -> bool:
+        """Return True if at least one connection group is connected."""
+        async with self._lock:
+            groups = list(self._groups)
+        return any(g.is_connected for g in groups)
+
+    # -- internals -----------------------------------------------------------
+
+    async def _spawn_groups(self, stream_names: list[str]) -> None:
+        """Partition *stream_names* into batches and create connection groups."""
+        batches = [
+            stream_names[i : i + _MAX_STREAMS_PER_CONNECTION]
+            for i in range(0, len(stream_names), _MAX_STREAMS_PER_CONNECTION)
+        ]
+
+        async with self._lock:
+            start_id = len(self._groups)
+            for idx, batch in enumerate(batches):
+                group = _ConnectionGroup(
+                    group_id=start_id + idx,
+                    base_url=self._base_url,
+                    streams=batch,
+                    event_bus=self._event_bus,
+                )
+                group.start()
+                self._groups.append(group)
+
+        logger.info(
+            "websocket_manager.groups_spawned",
+            new_groups=len(batches),
+            total_groups=start_id + len(batches),
+        )
+
+    # -- convenience ---------------------------------------------------------
+
+    def __repr__(self) -> str:
+        net = "testnet" if self._testnet else "mainnet"
+        return (
+            f"<WebSocketManager {net} "
+            f"groups={len(self._groups)} "
+            f"pending_streams={len(self._pending_streams)} "
+            f"running={self._running}>"
+        )

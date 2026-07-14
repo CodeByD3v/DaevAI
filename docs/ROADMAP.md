@@ -39,11 +39,11 @@ closed.
 ## Phase 1 — Market Scanner
 **Goal:** Stream and normalize data from every Binance USDT-M Futures symbol.
 
-- [ ] REST client with rate-limit awareness, retry, circuit breaker
-- [ ] WebSocket manager with reconnect/heartbeat, multiplexed across all symbols
-- [ ] Symbol registry (active/delisted pairs, contract specs), periodically refreshed
-- [ ] Normalize raw payloads into internal event schema
-- [ ] Publish `MarketTickEvent`, `CandleClosedEvent`, `FundingRateEvent`, `OpenInterestEvent`
+- [x] REST client with rate-limit awareness, retry, circuit breaker
+- [x] WebSocket manager with reconnect/heartbeat, multiplexed across all symbols
+- [x] Symbol registry (active/delisted pairs, contract specs), periodically refreshed
+- [x] Normalize raw payloads into internal event schema
+- [x] Publish `MarketTickEvent`, `CandleClosedEvent`, `FundingRateEvent`, `OpenInterestEvent`
 
 **Exit criteria:** can run for 24h unattended against Binance Testnet without a dropped
 symbol stream or unhandled disconnect.

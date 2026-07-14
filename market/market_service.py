@@ -1,0 +1,402 @@
+"""
+Market Service orchestrator -- the single entry-point registered with
+the Runtime that owns every market-data sub-component.
+
+Responsibilities:
+  * Binance REST client (rate-limited HTTP)
+  * Symbol registry (exchange-info cache, periodic refresh)
+  * WebSocket manager (real-time aggTrade + kline streams)
+  * Candle aggregator (1m → 5m/15m/1h/4h OHLCV aggregation)
+  * Scheduler (periodic jobs: symbol refresh, funding rate poll,
+    open-interest poll)
+
+Boot order (see start()):
+  REST client → symbol registry → candle aggregator (subscribe) →
+  WebSocket subscribe+start → scheduler (periodic jobs) → ready
+
+Shutdown (see stop()): strict reverse of boot.
+
+See docs/ARCHITECTURE.md §5.1 for placement in the platform layer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
+
+from core.config import Settings
+from core.events import EventBus
+from core.health import HealthStatus
+from core.logging import get_logger
+from market.candles import CandleAggregator
+from market.events import CandleClosedEvent, FundingRateEvent, OpenInterestEvent
+from market.rest_client import BinanceRestClient
+from market.symbols import SymbolRegistry
+
+if TYPE_CHECKING:
+    from core.scheduler import Scheduler
+    from market.websocket import WebSocketManager
+
+log = get_logger(__name__)
+
+# ── Binance REST endpoints ───────────────────────────────────────────────────
+_PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
+_PREMIUM_INDEX_WEIGHT = 10  # weight for all-symbol query
+
+_OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
+_OPEN_INTEREST_WEIGHT = 1  # per-symbol call
+
+# ── Scheduler intervals (seconds) ───────────────────────────────────────────
+_SYMBOL_REFRESH_INTERVAL_S = 15 * 60  # 15 minutes
+_FUNDING_RATE_POLL_INTERVAL_S = 60  # 1 minute
+_OI_POLL_INTERVAL_S = 60  # 1 minute
+
+# ── Open-interest polling budget ─────────────────────────────────────────────
+# Querying OI is one REST call per symbol (weight=1 each). To stay well
+# within Binance's per-minute weight budget we cap the number of symbols
+# we poll per cycle.  50 symbols × 1 weight = 50 out of ~1200 budget.
+_MAX_OI_SYMBOLS = 50
+
+
+class MarketService:
+    """Top-level market-data orchestrator implementing the Service protocol.
+
+    The Runtime treats this as a single opaque service.  Internally it
+    composes *BinanceRestClient*, *SymbolRegistry*, *WebSocketManager*,
+    and *Scheduler* — none of which appear in main.py or the Runtime's
+    service list.
+
+    Lifecycle contract
+    ------------------
+    * ``start()`` is called exactly once by the Runtime after the EventBus
+      and Database are already started.
+    * ``stop()`` is called once, in reverse registration order, during
+      graceful shutdown.
+    * ``health()`` / ``ready()`` are polled freely after start.
+    """
+
+    # ── construction ─────────────────────────────────────────────────────
+
+    def __init__(self, event_bus: EventBus, config: Settings) -> None:
+        self._event_bus = event_bus
+        self._config = config
+
+        # Sub-components -- created eagerly so health() works even before
+        # start(), but none of them hold network resources until started.
+        self._rest_client = BinanceRestClient(
+            api_key=config.binance_api_key.get_secret_value(),
+            testnet=config.binance_testnet,
+        )
+        self._symbol_registry = SymbolRegistry(self._rest_client)
+        self._candle_aggregator = CandleAggregator(event_bus)
+
+        # WebSocketManager and Scheduler use lazy imports so this file
+        # stays importable even if those modules haven't been installed yet.
+        self._ws_manager: WebSocketManager = self._create_ws_manager(
+            event_bus, config.binance_testnet,
+        )
+        self._scheduler: Scheduler = self._create_scheduler()
+
+        self._started = False
+
+    # ── lazy sub-component factories ─────────────────────────────────────
+
+    @staticmethod
+    def _create_ws_manager(
+        event_bus: EventBus, testnet: bool,
+    ) -> WebSocketManager:
+        from market.websocket import WebSocketManager  # noqa: WPS433
+
+        return WebSocketManager(event_bus=event_bus, testnet=testnet)
+
+    @staticmethod
+    def _create_scheduler() -> Scheduler:
+        from core.scheduler import Scheduler  # noqa: WPS433
+
+        return Scheduler()
+
+    # ── Service lifecycle protocol ───────────────────────────────────────
+
+    async def start(self) -> None:
+        """Boot every sub-component in dependency order.
+
+        1. REST client   — open aiohttp session
+        2. Symbol registry — fetch exchangeInfo (needs REST)
+        3. WebSocket      — subscribe + connect (needs symbols)
+        4. Scheduler      — register & start periodic jobs
+        """
+        log.info("market_service.starting")
+
+        # 1. REST client
+        await self._rest_client.start()
+        log.info("market_service.rest_client_started")
+
+        # 2. Symbol registry (first fetch of exchange info)
+        await self._symbol_registry.start()
+        active_symbols = self._symbol_registry.active()
+        log.info(
+            "market_service.symbol_registry_started",
+            active_count=len(active_symbols),
+        )
+
+        # 3. Candle aggregator -- subscribe to 1m candle events so it can
+        #    build higher-timeframe bars (5m, 15m, 1h, 4h).  Purely
+        #    event-driven, no start/stop needed.
+        self._event_bus.subscribe(
+            CandleClosedEvent, self._candle_aggregator.on_candle_closed,
+        )
+        log.info("market_service.candle_aggregator_subscribed")
+
+        # 4. WebSocket -- subscribe to aggTrade + kline_1m for every
+        #    active symbol, then connect.
+        if active_symbols:
+            symbol_names = [s.name for s in active_symbols]
+            await self._ws_manager.subscribe(
+                symbols=symbol_names,
+                streams=["aggTrade", "kline_1m"],
+            )
+        await self._ws_manager.start()
+        log.info("market_service.ws_manager_started")
+
+        # 4. Scheduler -- periodic maintenance jobs.
+        self._scheduler.add_job(
+            name="symbol_refresh",
+            coro_factory=self._refresh_symbols,
+            interval_seconds=_SYMBOL_REFRESH_INTERVAL_S,
+        )
+        self._scheduler.add_job(
+            name="funding_rate_poll",
+            coro_factory=self._poll_funding_rates,
+            interval_seconds=_FUNDING_RATE_POLL_INTERVAL_S,
+        )
+        self._scheduler.add_job(
+            name="open_interest_poll",
+            coro_factory=self._poll_open_interest,
+            interval_seconds=_OI_POLL_INTERVAL_S,
+        )
+        await self._scheduler.start()
+        log.info("market_service.scheduler_started")
+
+        self._started = True
+        log.info("market_service.started")
+
+    async def stop(self) -> None:
+        """Shutdown in strict reverse of start() order."""
+        log.info("market_service.stopping")
+
+        # 1. Scheduler first -- stops firing new jobs while the rest shuts down.
+        await self._stop_component(self._scheduler, "scheduler")
+
+        # 2. WebSocket
+        await self._stop_component(self._ws_manager, "ws_manager")
+
+        # 3. Symbol registry
+        await self._stop_component(self._symbol_registry, "symbol_registry")
+
+        # 4. REST client last -- sub-components may have in-flight requests.
+        await self._stop_component(self._rest_client, "rest_client")
+
+        self._started = False
+        log.info("market_service.stopped")
+
+    async def health(self) -> HealthStatus:
+        """Aggregate health of all sub-components.
+
+        The MarketService is healthy only when *every* sub-component reports
+        healthy.  The ``detail`` field lists which, if any, are unhealthy so
+        operators can pinpoint the problem without grepping for four separate
+        health keys.
+        """
+        sub_healths = await asyncio.gather(
+            self._rest_client.health(),
+            self._symbol_registry.health(),
+            return_exceptions=True,
+        )
+
+        unhealthy: list[str] = []
+        details: list[str] = []
+
+        for result in sub_healths:
+            if isinstance(result, Exception):
+                unhealthy.append(f"<exception: {result!r}>")
+            elif not result.healthy:
+                unhealthy.append(result.name)
+                if result.detail:
+                    details.append(f"{result.name}: {result.detail}")
+
+        # WebSocketManager.health() returns a dict, not HealthStatus
+        try:
+            ws_health = await self._ws_manager.health()
+            ws_ready = await self._ws_manager.ready()
+            if not ws_ready:
+                unhealthy.append("ws_manager")
+                status = ws_health.get("status", "unknown") if isinstance(ws_health, dict) else "unknown"
+                details.append(f"ws_manager: {status}")
+        except Exception as exc:
+            unhealthy.append(f"ws_manager: <exception: {exc!r}>")
+
+        if unhealthy:
+            detail = "; ".join(details) if details else ", ".join(unhealthy)
+            return HealthStatus(
+                name="market_service",
+                healthy=False,
+                detail=f"unhealthy sub-components: {detail}",
+            )
+        return HealthStatus(name="market_service", healthy=True)
+
+    async def ready(self) -> bool:
+        """Ready when the service has been started and all sub-components
+        report healthy."""
+        if not self._started:
+            return False
+        health = await self.health()
+        return health.healthy
+
+    # ── periodic job callbacks ───────────────────────────────────────────
+
+    async def _refresh_symbols(self) -> None:
+        """Re-fetch exchange info and log the new active count.
+
+        Called by the Scheduler every ``_SYMBOL_REFRESH_INTERVAL_S``
+        seconds.  A failure here is logged but not propagated -- the old
+        symbol set remains valid until the next successful refresh.
+        """
+        try:
+            await self._symbol_registry.refresh()
+            active = self._symbol_registry.active()
+            log.info(
+                "market_service.symbols_refreshed",
+                active_count=len(active),
+            )
+        except Exception:
+            log.exception("market_service.symbol_refresh_failed")
+
+    async def _poll_funding_rates(self) -> None:
+        """Fetch premium-index data for all symbols and publish a
+        :class:`FundingRateEvent` for each.
+
+        Uses the ``/fapi/v1/premiumIndex`` endpoint (weight=10 for the
+        all-symbols variant).  Each entry in the response array contains
+        ``lastFundingRate``, ``nextFundingTime``, and ``time``; we
+        convert to Decimal and emit on the event bus for downstream
+        consumers (feature engineering, dashboard, etc.).
+        """
+        try:
+            records: list[dict] = await self._rest_client.get(
+                _PREMIUM_INDEX_PATH, weight=_PREMIUM_INDEX_WEIGHT,
+            )
+        except Exception:
+            log.exception("market_service.funding_rate_poll_failed")
+            return
+
+        now_ms = int(time.time() * 1000)
+        published = 0
+
+        for record in records:
+            try:
+                symbol = record["symbol"]
+                funding_rate = Decimal(record.get("lastFundingRate", "0"))
+                funding_time = int(record.get("time", now_ms))
+                next_funding_time = int(record.get("nextFundingTime", 0))
+
+                event = FundingRateEvent(
+                    symbol=symbol,
+                    funding_rate=funding_rate,
+                    funding_time_ms=funding_time,
+                    next_funding_time_ms=next_funding_time,
+                    timestamp_ms=now_ms,
+                )
+                await self._event_bus.publish(event)
+                published += 1
+            except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+                log.debug(
+                    "market_service.funding_rate_skip",
+                    symbol=record.get("symbol", "<unknown>"),
+                    error=str(exc),
+                )
+
+        log.debug(
+            "market_service.funding_rates_published",
+            count=published,
+            total=len(records),
+        )
+
+    async def _poll_open_interest(self) -> None:
+        """Fetch open interest for the top active symbols.
+
+        Uses ``/fapi/v1/openInterest?symbol=<sym>`` (weight=1 per call).
+        To conserve rate-limit budget we cap the number of symbols polled
+        per cycle to ``_MAX_OI_SYMBOLS``.  Symbols are selected from
+        :meth:`SymbolRegistry.active` which already filters to
+        ``status == TRADING``.
+
+        Each successful response publishes an :class:`OpenInterestEvent`
+        on the event bus.
+        """
+        active = self._symbol_registry.active()
+        targets = active[:_MAX_OI_SYMBOLS]
+
+        if not targets:
+            log.debug("market_service.oi_poll_no_symbols")
+            return
+
+        now_ms = int(time.time() * 1000)
+        published = 0
+        errors = 0
+
+        for sym in targets:
+            try:
+                data: dict = await self._rest_client.get(
+                    _OPEN_INTEREST_PATH,
+                    params={"symbol": sym.name},
+                    weight=_OPEN_INTEREST_WEIGHT,
+                )
+                oi = Decimal(data.get("openInterest", "0"))
+
+                # Binance's response includes only quantity, not notional.
+                # A rough notional estimate requires a price, which we may
+                # not have from this endpoint.  We default to 0 and let
+                # downstream consumers enrich if they have a price feed.
+                oi_value = Decimal("0")
+
+                event = OpenInterestEvent(
+                    symbol=sym.name,
+                    open_interest=oi,
+                    open_interest_value=oi_value,
+                    timestamp_ms=now_ms,
+                )
+                await self._event_bus.publish(event)
+                published += 1
+            except Exception:
+                errors += 1
+                log.debug(
+                    "market_service.oi_poll_error",
+                    symbol=sym.name,
+                    exc_info=True,
+                )
+
+        log.debug(
+            "market_service.oi_published",
+            published=published,
+            errors=errors,
+            total=len(targets),
+        )
+
+    # ── internal helpers ─────────────────────────────────────────────────
+
+    @staticmethod
+    async def _stop_component(component: object, label: str) -> None:
+        """Call ``stop()`` on *component*, swallowing exceptions so one
+        failing sub-component doesn't prevent the rest from shutting down.
+        """
+        try:
+            stop = getattr(component, "stop", None)
+            if stop is not None:
+                await stop()
+            log.info("market_service.component_stopped", component=label)
+        except Exception:
+            log.exception(
+                "market_service.component_stop_failed", component=label,
+            )

@@ -1,0 +1,244 @@
+"""Tests for market/candles.py — multi-timeframe OHLCV aggregation."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from market.candles import CandleAggregator, _FormingBar, _align_open_time
+from market.events import CandleClosedEvent
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+class MockEventBus:
+    """Minimal event-bus spy that records published events."""
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    async def publish(self, event: object) -> None:
+        self.events.append(event)
+
+    def subscribe(self, event_type, handler):
+        pass
+
+
+def _make_1m_candle(
+    symbol: str = "BTCUSDT",
+    open_time_ms: int = 0,
+    o: str = "50000",
+    h: str = "50100",
+    l: str = "49900",
+    c: str = "50050",
+    v: str = "10.0",
+    qv: str = "500000.0",
+    tc: int = 100,
+) -> CandleClosedEvent:
+    return CandleClosedEvent(
+        symbol=symbol,
+        timeframe="1m",
+        open_time_ms=open_time_ms,
+        open=Decimal(o),
+        high=Decimal(h),
+        low=Decimal(l),
+        close=Decimal(c),
+        volume=Decimal(v),
+        quote_volume=Decimal(qv),
+        trade_count=tc,
+        timestamp_ms=open_time_ms + 60_000,
+    )
+
+
+# ── Pure function tests ─────────────────────────────────────────────────────
+
+class TestAlignOpenTime:
+    def test_exact_boundary(self):
+        # 09:35:00 is already a 5m boundary
+        ms = 5 * 60_000  # 300_000
+        assert _align_open_time(ms, 5) == ms
+
+    def test_mid_window(self):
+        # 09:37:00 -> should align to 09:35:00
+        ms_37 = 37 * 60_000
+        ms_35 = 35 * 60_000
+        assert _align_open_time(ms_37, 5) == ms_35
+
+    def test_1h_alignment(self):
+        # 10:42:00 -> should align to 10:00:00
+        ms_642 = 642 * 60_000  # 642 minutes = 10h42m
+        ms_600 = 600 * 60_000  # 600 minutes = 10h00m
+        assert _align_open_time(ms_642, 60) == ms_600
+
+    def test_4h_alignment(self):
+        # 5h30m -> aligns to 4h00m (240 min boundary)
+        ms_330 = 330 * 60_000
+        ms_240 = 240 * 60_000
+        assert _align_open_time(ms_330, 240) == ms_240
+
+
+# ── _FormingBar tests ────────────────────────────────────────────────────────
+
+class TestFormingBar:
+    def test_first_candle_sets_ohlc(self):
+        bar = _FormingBar(open_time_ms=0, expected_count=5)
+        candle = _make_1m_candle(o="100", h="110", l="90", c="105")
+        bar.add(candle)
+
+        assert bar.open == Decimal("100")
+        assert bar.high == Decimal("110")
+        assert bar.low == Decimal("90")
+        assert bar.close == Decimal("105")
+        assert bar.received == 1
+
+    def test_second_candle_extends_high_low(self):
+        bar = _FormingBar(open_time_ms=0, expected_count=5)
+        bar.add(_make_1m_candle(o="100", h="110", l="90", c="105"))
+        bar.add(_make_1m_candle(o="105", h="120", l="85", c="115"))
+
+        assert bar.open == Decimal("100")  # stays from first
+        assert bar.high == Decimal("120")  # extended
+        assert bar.low == Decimal("85")    # extended
+        assert bar.close == Decimal("115") # from latest
+        assert bar.received == 2
+
+    def test_volume_and_trades_accumulate(self):
+        bar = _FormingBar(open_time_ms=0, expected_count=5)
+        bar.add(_make_1m_candle(v="10", qv="1000", tc=50))
+        bar.add(_make_1m_candle(v="20", qv="2000", tc=75))
+
+        assert bar.volume == Decimal("30")
+        assert bar.quote_volume == Decimal("3000")
+        assert bar.trade_count == 125
+
+    def test_is_complete(self):
+        bar = _FormingBar(open_time_ms=0, expected_count=3)
+        assert not bar.is_complete
+
+        for _ in range(3):
+            bar.add(_make_1m_candle())
+
+        assert bar.is_complete
+
+
+# ── CandleAggregator tests ──────────────────────────────────────────────────
+
+class TestCandleAggregator:
+    @pytest.mark.asyncio
+    async def test_ignores_non_1m_candles(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # Publish a 5m candle — should be ignored (prevent infinite loop)
+        event = CandleClosedEvent(
+            symbol="BTCUSDT", timeframe="5m", open_time_ms=0,
+            open=Decimal("100"), high=Decimal("110"), low=Decimal("90"),
+            close=Decimal("105"), volume=Decimal("10"),
+            quote_volume=Decimal("1000"), trade_count=50,
+            timestamp_ms=300_000,
+        )
+        await agg.on_candle_closed(event)
+        assert len(bus.events) == 0
+
+    @pytest.mark.asyncio
+    async def test_5m_aggregation_emits_after_5_candles(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # Feed 5 consecutive 1m candles with open times at 0, 1, 2, 3, 4 min
+        for i in range(5):
+            candle = _make_1m_candle(
+                open_time_ms=i * 60_000,
+                o=str(100 + i),
+                h=str(110 + i),
+                l=str(90 - i),
+                c=str(105 + i),
+                v="10",
+                qv="1000",
+                tc=50,
+            )
+            await agg.on_candle_closed(candle)
+
+        # Should have emitted exactly one 5m CandleClosedEvent
+        assert len(bus.events) == 1
+        emitted = bus.events[0]
+        assert isinstance(emitted, CandleClosedEvent)
+        assert emitted.timeframe == "5m"
+        assert emitted.symbol == "BTCUSDT"
+        assert emitted.open_time_ms == 0
+
+        # OHLCV checks
+        assert emitted.open == Decimal("100")      # from first candle
+        assert emitted.high == Decimal("114")       # max high (110+4)
+        assert emitted.low == Decimal("86")         # min low (90-4)
+        assert emitted.close == Decimal("109")      # from last candle (105+4)
+        assert emitted.volume == Decimal("50")      # 5 * 10
+        assert emitted.trade_count == 250           # 5 * 50
+
+    @pytest.mark.asyncio
+    async def test_no_emit_before_complete(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # Feed only 4 candles — should not emit
+        for i in range(4):
+            await agg.on_candle_closed(
+                _make_1m_candle(open_time_ms=i * 60_000)
+            )
+
+        assert len(bus.events) == 0
+        assert agg.forming_bar_count == 1
+
+    @pytest.mark.asyncio
+    async def test_multiple_symbols_tracked_independently(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # Feed 5 candles for BTC and 3 for ETH
+        for i in range(5):
+            await agg.on_candle_closed(
+                _make_1m_candle(symbol="BTCUSDT", open_time_ms=i * 60_000)
+            )
+        for i in range(3):
+            await agg.on_candle_closed(
+                _make_1m_candle(symbol="ETHUSDT", open_time_ms=i * 60_000)
+            )
+
+        # Only BTC should have emitted
+        assert len(bus.events) == 1
+        assert bus.events[0].symbol == "BTCUSDT"
+
+    @pytest.mark.asyncio
+    async def test_multiple_timeframes_emit_independently(self):
+        bus = MockEventBus()
+        # Use small timeframes for testing
+        agg = CandleAggregator(bus, timeframes=[("3m", 3), ("6m", 6)])
+
+        # Feed 6 candles
+        for i in range(6):
+            await agg.on_candle_closed(
+                _make_1m_candle(open_time_ms=i * 60_000)
+            )
+
+        # 3m should have emitted twice (at candle 3 and candle 6)
+        # 6m should have emitted once (at candle 6)
+        three_m_events = [e for e in bus.events if e.timeframe == "3m"]
+        six_m_events = [e for e in bus.events if e.timeframe == "6m"]
+
+        assert len(three_m_events) == 2
+        assert len(six_m_events) == 1
+
+    @pytest.mark.asyncio
+    async def test_completed_bar_is_cleaned_up(self):
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # Complete one bar
+        for i in range(5):
+            await agg.on_candle_closed(
+                _make_1m_candle(open_time_ms=i * 60_000)
+            )
+
+        # Bar should be removed from memory
+        assert agg.forming_bar_count == 0

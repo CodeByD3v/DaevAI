@@ -1,9 +1,10 @@
 """
-Composition root (Phase 0). Wires the platform layer explicitly --
-no dependency-injection container, see docs/ARCHITECTURE.md §2.1.
+Composition root (Phase 1). Wires the platform layer and the
+Market Service explicitly -- no dependency-injection container,
+see docs/ARCHITECTURE.md §2.1.
 
-Boot sequence: config -> logging -> database -> event bus -> (application
-services, added from Phase 1 onward) -> clean shutdown in reverse.
+Boot sequence: config -> logging -> database -> event bus ->
+market service -> clean shutdown in reverse.
 
 Run:
     python main.py
@@ -19,6 +20,7 @@ from core.database import Database
 from core.events import EventBus
 from core.lifecycle import Runtime
 from core.logging import configure_logging, get_logger
+from market.market_service import MarketService
 
 log = get_logger(__name__)
 
@@ -31,11 +33,12 @@ async def run() -> None:
 
     database = Database(config.resolved_database_url)
     event_bus = EventBus()
+    market_service = MarketService(event_bus, config)
 
     runtime = Runtime()
     runtime.register(database)
     runtime.register(event_bus)
-    # Phase 1+: runtime.register(market_service), etc. -- in dependency order.
+    runtime.register(market_service)
 
     await runtime.start_all()
     log.info("daevai.ready", health=(await runtime.health()).summary())
