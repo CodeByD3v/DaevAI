@@ -267,7 +267,7 @@ class _ConnectionGroup:
 
         self._connected = False
 
-    async def _read_loop(self, ws: websockets.WebSocketClientProtocol) -> None:
+    async def _read_loop(self, ws: websockets.WebSocketClientProtocol) -> None:  # type: ignore[attr-defined]
         """Read messages until the connection drops or stop is signalled."""
         async for raw_msg in ws:
             if self._stop_event.is_set():

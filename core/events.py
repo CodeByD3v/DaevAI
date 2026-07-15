@@ -15,6 +15,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.health import HealthStatus
+
 logger = logging.getLogger(__name__)
 
 
@@ -75,8 +77,7 @@ class EventBus:
     async def stop(self) -> None:
         self._started = False
 
-    async def health(self) -> "HealthStatus":
-        from core.health import HealthStatus
+    async def health(self) -> HealthStatus:
         return HealthStatus(name="event_bus", healthy=self._started)
 
     async def ready(self) -> bool:

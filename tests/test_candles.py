@@ -30,7 +30,7 @@ def _make_1m_candle(
     open_time_ms: int = 0,
     o: str = "50000",
     h: str = "50100",
-    l: str = "49900",
+    l: str = "49900",  # noqa: E741
     c: str = "50050",
     v: str = "10.0",
     qv: str = "500000.0",

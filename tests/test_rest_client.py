@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
 
 from core.exceptions import MarketDataError, RateLimitError
-from core.health import HealthStatus
 from market.rest_client import (
     BinanceRestClient,
     MAINNET_BASE_URL,

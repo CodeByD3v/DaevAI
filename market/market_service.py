@@ -226,7 +226,7 @@ class MarketService:
         details: list[str] = []
 
         for result in sub_healths:
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 unhealthy.append(f"<exception: {result!r}>")
             elif not result.healthy:
                 unhealthy.append(result.name)

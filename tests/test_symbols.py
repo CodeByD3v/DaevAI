@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 
 from core.health import HealthStatus
+from market.rest_client import BinanceRestClient
 from market.symbols import parse_symbols, SymbolRegistry, _PLACEHOLDER_MAX_LEVERAGE
 from shared.models import Symbol
 
@@ -50,7 +51,7 @@ def _wrap_exchange_info(*entries: dict) -> dict:
     return {"symbols": list(entries)}
 
 
-class MockRestClient:
+class MockRestClient(BinanceRestClient):
     """Minimal mock that satisfies BinanceRestClient.get() signature."""
 
     def __init__(self, response: dict) -> None:
@@ -149,8 +150,9 @@ class TestSymbolRegistry:
         await registry.refresh()
 
         assert len(registry.all()) == 2
-        assert registry.get("BTCUSDT") is not None
-        assert registry.get("BTCUSDT").name == "BTCUSDT"
+        btc = registry.get("BTCUSDT")
+        assert btc is not None
+        assert btc.name == "BTCUSDT"
         assert registry.get("ETHUSDT") is not None
 
     @pytest.mark.asyncio

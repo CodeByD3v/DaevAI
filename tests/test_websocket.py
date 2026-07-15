@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
 from decimal import Decimal
 
 import pytest
-import pytest_asyncio
 
 from core.events import EventBus
 from market.events import CandleClosedEvent, CandleUpdateEvent, MarketTickEvent
@@ -332,7 +332,7 @@ async def test_parse_agg_trade_bad_data_does_not_crash(
     mock_bus: MockEventBus,
 ) -> None:
     """Malformed aggTrade payload is silently skipped, no event published."""
-    bad_payloads = [
+    bad_payloads: list[dict[str, Any]] = [
         {},
         {"s": "BTCUSDT"},  # missing price/qty/etc.
         {"s": "BTCUSDT", "p": "not_a_number", "q": "1", "m": True, "a": 1, "T": 1},
@@ -349,7 +349,7 @@ async def test_parse_kline_bad_data_does_not_crash(
     mock_bus: MockEventBus,
 ) -> None:
     """Malformed kline payload is silently skipped, no event published."""
-    bad_payloads = [
+    bad_payloads: list[dict[str, Any]] = [
         {},
         {"s": "BTCUSDT"},  # no "k" key
         {"s": "BTCUSDT", "E": 1, "k": {}},  # "k" present but missing fields

@@ -55,11 +55,12 @@ async def check_websocket() -> bool:
         async with websockets.connect(WS_URL, open_timeout=10) as ws:
             print("[WS]   connected, waiting for one message (up to 15s)...")
             raw = await asyncio.wait_for(ws.recv(), timeout=15)
-            msg = json.loads(raw)
+            raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+            msg = json.loads(raw_str)
             if "stream" in msg and "data" in msg:
                 print(f"[WS]   OK -- received a message on stream '{msg['stream']}'")
                 return True
-            print(f"[WS]   FAILED -- unexpected message shape: {raw[:300]}")
+            print(f"[WS]   FAILED -- unexpected message shape: {raw_str[:300]}")
             return False
     except asyncio.TimeoutError:
         print("[WS]   FAILED -- connected but no message arrived within 15s "

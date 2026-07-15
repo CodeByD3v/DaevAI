@@ -33,7 +33,7 @@ import aiohttp
 from core.exceptions import MarketDataError, RateLimitError
 from core.health import HealthStatus
 from core.logging import get_logger
-from core.resilience import CircuitBreaker, CircuitOpenError, TokenBucketRateLimiter
+from core.resilience import CircuitBreaker, TokenBucketRateLimiter
 
 log = get_logger(__name__)
 

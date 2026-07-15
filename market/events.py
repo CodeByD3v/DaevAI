@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from pydantic import Field
 
 from core.events import Event
 

@@ -170,7 +170,7 @@ class Settings(BaseSettings):
 def get_config() -> Settings:
     """Cached singleton -- config is loaded and validated once per process."""
     try:
-        return Settings()
+        return Settings()  # type: ignore[call-arg]
     except ValidationError as exc:
         missing = [
             str(err["loc"][0]).upper()
