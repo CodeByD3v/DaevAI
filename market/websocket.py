@@ -10,8 +10,19 @@ Binance limits:
   - We use a conservative batch size of 60 streams per connection
     to leave headroom for dynamic subscriptions
 
-Combined stream URL format:
-  wss://{base}/stream?streams={stream1}/{stream2}/...
+Combined stream URL format (checked 2026-07-15):
+  wss://{base}/market/stream?streams={stream1}/{stream2}/...
+
+The `/market` path segment is mandatory, not cosmetic. Binance split
+its WebSocket base URL into routed /public, /market, and /private
+entry points; the old unrouted `/stream?streams=...` format was
+decommissioned 2026-04-23. `aggTrade` and `kline_<interval>` -- the
+only streams this manager subscribes to -- both fall under the
+`/market` category. See:
+https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/Important-WebSocket-Change-Notice
+If a future stream type is added that belongs to /public (e.g. book
+depth) or /private (user data / listenKey), it needs its own routed
+connection rather than being combined into this one.
 
 Message envelope (combined streams):
   {"stream": "btcusdt@aggTrade", "data": {...}}
@@ -39,7 +50,16 @@ logger = get_logger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-_BASE_URL_TESTNET = "wss://stream.binancefuture.com"
+# Testnet domain checked 2026-07-15 against Binance's official docs
+# (see module docstring for the source). Mainnet's /public /market
+# /private routing split is confirmed current and mandatory. Testnet
+# almost certainly mirrors the same backend routing (it's the same
+# server code, different account/data), but Binance's testnet-specific
+# docs don't spell that out as explicitly as the mainnet notice does --
+# if testnet connections fail immediately after a fix here, this
+# constant is the first thing to re-verify against
+# https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info
+_BASE_URL_TESTNET = "wss://fstream.binancefuture.com"
 _BASE_URL_MAINNET = "wss://fstream.binance.com"
 
 # Binance allows up to 200 streams per connection.  We use 60 as a
@@ -146,7 +166,12 @@ class _ConnectionGroup:
 
     def _build_url(self) -> str:
         joined = "/".join(self._streams)
-        return f"{self._base_url}/stream?streams={joined}"
+        # /market is mandatory for aggTrade/kline streams -- see module
+        # docstring. Every stream this manager subscribes to falls under
+        # /market; if that ever stops being true (e.g. a /public depth
+        # stream gets added to the same group), this needs to route
+        # per-stream instead of using one fixed path for the whole group.
+        return f"{self._base_url}/market/stream?streams={joined}"
 
     async def _run_loop(self) -> None:
         """Reconnecting event loop for this connection group."""

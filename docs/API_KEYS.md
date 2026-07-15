@@ -11,9 +11,14 @@ optional.
   from Phase 6 onward, order execution.
 - **Cost:** free. Rate limits apply (weight-based) but no paid tier is needed for
   market data.
-- **Start here:** Binance Futures **Testnet** — https://testnet.binancefuture.com
-  Generates a separate API key/secret that only works against fake funds. Use this
-  for all of Phases 1–6 before ever touching a mainnet key.
+- **Start here:** Binance Futures **Demo Trading** (formerly "Testnet") —
+  https://demo.binance.com/en/my/settings/api-management
+  Binance renamed and moved this portal in 2026; the old
+  `testnet.binancefuture.com` UI and its underlying REST/WebSocket domains
+  changed too (see `market/rest_client.py` and `market/websocket.py`
+  module docstrings for the current API endpoint values, checked 2026-07-15).
+  This generates a separate API key/secret that only works against fake
+  funds. Use this for all of Phases 1–6 before ever touching a mainnet key.
 - **Two keys, once you're live:**
   - a **read-only** key for market data (used by the Market Service)
   - a **trading-enabled** key, IP-whitelisted, used **only** by the Execution Service

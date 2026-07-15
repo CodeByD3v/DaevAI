@@ -12,6 +12,14 @@ stale, the limiter's capacity/refill_rate are configurable and default
 to a conservative value; every method here also reads Binance's
 X-MBX-USED-WEIGHT-1M response header so the limiter can be corrected
 against ground truth rather than drifting from an assumed budget.
+
+Testnet URL note (checked 2026-07-15): Binance renamed the Futures
+Testnet REST endpoint from the historic `testnet.binancefuture.com` to
+`demo-fapi.binance.com` as part of a broader "Demo Trading" rebrand --
+see https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info
+("Testnet API Information"). The old domain may or may not still work
+as an alias; this uses the officially documented current value. If
+Binance moves it again, this is the one constant to check first.
 """
 
 from __future__ import annotations
@@ -29,7 +37,7 @@ from core.resilience import CircuitBreaker, CircuitOpenError, TokenBucketRateLim
 
 log = get_logger(__name__)
 
-TESTNET_BASE_URL = "https://testnet.binancefuture.com"
+TESTNET_BASE_URL = "https://demo-fapi.binance.com"
 MAINNET_BASE_URL = "https://fapi.binance.com"
 
 # Conservative default -- deliberately well under Binance's published

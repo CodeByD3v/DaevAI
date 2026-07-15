@@ -112,6 +112,32 @@ async def test_subscribe_deduplicates(manager: WebSocketManager) -> None:
     assert len(manager._pending_streams) == 1
 
 
+def test_build_url_includes_mandatory_market_path(group: _ConnectionGroup) -> None:
+    """Regression test: Binance decommissioned the old unrouted
+    `/stream?streams=...` format on 2026-04-23 -- aggTrade and kline
+    streams (the only ones this manager subscribes to) require the
+    `/market` routed path, or the connection silently receives nothing.
+    See market/websocket.py's module docstring."""
+    group._streams = ["btcusdt@aggTrade", "btcusdt@kline_1m"]
+    url = group._build_url()
+    assert url == "wss://test/market/stream?streams=btcusdt@aggTrade/btcusdt@kline_1m"
+    assert "/market/stream" in url
+
+
+def test_testnet_base_url_uses_correct_domain() -> None:
+    """Regression test: the testnet base URL previously had a typo
+    (`stream.binancefuture.com` instead of `fstream.binancefuture.com`)
+    that would have made every testnet connection fail outright."""
+    from market.websocket import _BASE_URL_MAINNET, _BASE_URL_TESTNET
+
+    assert _BASE_URL_TESTNET == "wss://fstream.binancefuture.com"
+    assert _BASE_URL_MAINNET == "wss://fstream.binance.com"
+    # Both must use the "fstream" subdomain -- "stream." without the
+    # leading "f" is the exact typo this test guards against.
+    assert "fstream" in _BASE_URL_TESTNET
+    assert "fstream" in _BASE_URL_MAINNET
+
+
 @pytest.mark.asyncio
 async def test_connection_details_before_start(manager: WebSocketManager) -> None:
     """connection_details() returns 0 groups before start() is called."""

@@ -62,8 +62,9 @@ daevai/
 
 - Python 3.13+
 - PostgreSQL 15+ (local via Docker is fine)
-- Binance account with **Futures Testnet** API key/secret to start
-  (https://testnet.binancefuture.com)
+- Binance account with **Futures Demo Trading** (formerly "Testnet") API key/secret
+  to start — https://demo.binance.com/en/my/settings/api-management
+  (see `docs/API_KEYS.md` for details on this 2026 rename)
 - Free-tier accounts for any optional sentiment sources (see `docs/API_KEYS.md`)
 
 ## Getting Started
