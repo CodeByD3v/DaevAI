@@ -112,6 +112,110 @@ async def test_subscribe_deduplicates(manager: WebSocketManager) -> None:
     assert len(manager._pending_streams) == 1
 
 
+class TestStaleDataDetection:
+    """Reproduces a real production run's failure mode: every connection
+    group reported `connected=True` for ~10 minutes while Binance had
+    silently stopped delivering /market-category data on the legacy
+    (unrouted) WebSocket URL. health() reported "healthy" the entire
+    time because it only checked socket state, never whether data was
+    actually flowing. These tests pin the fix."""
+
+    @pytest.mark.asyncio
+    async def test_connected_but_never_received_data_is_unhealthy_after_threshold(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@aggTrade"], event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        import time as _time
+        group._connected = True
+        group._connected_at = _time.monotonic() - 300  # connected 5 minutes ago, past the 180s threshold
+        # _last_message_ts stays 0.0 -- exactly the observed real-run state:
+        # socket open, zero messages ever received.
+        manager._groups = [group]
+
+        detail = await manager.connection_details()
+        assert detail["stale_groups"] == 1
+        assert detail["status"] == "unhealthy"
+
+        health = await manager.health()
+        assert health.healthy is False
+        assert "stale" in health.detail
+
+    @pytest.mark.asyncio
+    async def test_connected_and_recently_connected_is_not_yet_stale(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        """A group that JUST connected and hasn't spoken yet is normal,
+        not stale -- only flag it once past the grace threshold."""
+        import time as _time
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@aggTrade"], event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        group._connected = True
+        group._connected_at = _time.monotonic()  # just now
+        manager._groups = [group]
+
+        detail = await manager.connection_details()
+        assert detail["stale_groups"] == 0
+        assert detail["status"] == "healthy"
+
+    @pytest.mark.asyncio
+    async def test_connected_with_stale_last_message_is_unhealthy(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        """Same failure mode, but the group did receive a couple of
+        messages before going silent -- matches the real run exactly,
+        where bars were stuck at received=2/5, not 0/5."""
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@kline_1m"], event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        import time as _time
+        group._connected = True
+        group._connected_at = _time.monotonic() - 300
+        group._last_message_ts = _time.monotonic() - 300  # received something once, 5 minutes ago
+        manager._groups = [group]
+
+        detail = await manager.connection_details()
+        assert detail["stale_groups"] == 1
+        assert detail["status"] == "unhealthy"
+
+    @pytest.mark.asyncio
+    async def test_mixed_healthy_and_stale_groups_reports_degraded(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        """Partial staleness (some groups fine, some silent) should
+        degrade, not flip the whole service unhealthy -- only "all
+        connected groups are stale" should do that."""
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        healthy_group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@aggTrade"], event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        import time as _time
+        healthy_group._connected = True
+        healthy_group._connected_at = _time.monotonic()
+        healthy_group._last_message_ts = _time.monotonic()
+
+        stale_group = _ConnectionGroup(
+            group_id=1, base_url="wss://test", streams=["ethusdt@aggTrade"], event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        stale_group._connected = True
+        stale_group._connected_at = _time.monotonic() - 300
+
+        manager._groups = [healthy_group, stale_group]
+
+        detail = await manager.connection_details()
+        assert detail["stale_groups"] == 1
+        assert detail["status"] == "degraded"
+
+        health = await manager.health()
+        assert health.healthy is True  # degraded with >=1 healthy connection is still OK
+
+
 def test_build_url_includes_mandatory_market_path(group: _ConnectionGroup) -> None:
     """Regression test: Binance decommissioned the old unrouted
     `/stream?streams=...` format on 2026-04-23 -- aggTrade and kline

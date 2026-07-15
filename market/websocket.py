@@ -73,6 +73,16 @@ _BACKOFF_MAX_S = 60.0
 _BACKOFF_MULTIPLIER = 2.0
 _JITTER_FACTOR = 0.5  # ±50 % jitter
 
+# A group can be "connected" (open socket) while delivering zero real
+# data -- this is exactly the failure mode Binance's legacy WebSocket
+# URL decommissioning caused: the handshake succeeds, but /market
+# category streams (aggTrade, kline) silently stop being pushed. 3
+# minutes is long enough that even a single symbol in a 60-symbol
+# group should have seen at least one aggTrade under normal conditions,
+# so a group exceeding this without any message is treated as
+# non-functional even though its socket is technically still open.
+_STALE_DATA_THRESHOLD_S = 180.0
+
 
 def _backoff_delay(attempt: int) -> float:
     """Compute exponential back-off delay with jitter."""
@@ -95,6 +105,7 @@ class _ConnectionGroup:
         "_event_bus",
         "_task",
         "_connected",
+        "_connected_at",
         "_consecutive_failures",
         "_stop_event",
         "_last_message_ts",
@@ -113,6 +124,7 @@ class _ConnectionGroup:
         self._event_bus = event_bus
         self._task: asyncio.Task[None] | None = None
         self._connected = False
+        self._connected_at: float = 0.0
         self._consecutive_failures = 0
         self._stop_event = asyncio.Event()
         self._last_message_ts: float = 0.0
@@ -149,6 +161,10 @@ class _ConnectionGroup:
     @property
     def is_connected(self) -> bool:
         return self._connected
+
+    @property
+    def connected_at(self) -> float:
+        return self._connected_at
 
     @property
     def consecutive_failures(self) -> int:
@@ -194,6 +210,7 @@ class _ConnectionGroup:
                     max_size=2**22,  # 4 MiB – generous for market data
                 ) as ws:
                     self._connected = True
+                    self._connected_at = time.monotonic()
                     self._consecutive_failures = 0
                     attempt = 0
                     logger.info(
@@ -467,11 +484,23 @@ class WebSocketManager:
         from health(). See health() below for the protocol-compliant
         version; this method exists so that detail isn't lost.
 
+        A group is "stale" if its socket is connected but it hasn't
+        delivered a single message within _STALE_DATA_THRESHOLD_S. This
+        distinction matters: a real production run showed all 20
+        connection groups reporting `connected=True` while the
+        underlying stream had silently stopped delivering data (Binance
+        decommissioned the legacy unrouted WebSocket URL -- see the
+        module docstring). Without this check, health() reported
+        "healthy" for ~10 minutes while zero real market data was
+        flowing. Connection status alone is not the same as the
+        connection actually working.
+
             {
                 "status": "healthy" | "degraded" | "unhealthy",
                 "total_groups": int,
                 "connected_groups": int,
                 "disconnected_groups": int,
+                "stale_groups": int,
                 "total_streams": int,
                 "details": [...]
             }
@@ -485,28 +514,48 @@ class WebSocketManager:
                 "total_groups": 0,
                 "connected_groups": 0,
                 "disconnected_groups": 0,
+                "stale_groups": 0,
                 "total_streams": 0,
                 "details": [],
             }
 
+        now = time.monotonic()
+
+        def _is_stale(g: "_ConnectionGroup") -> bool:
+            if not g.is_connected:
+                return False  # disconnected is its own, separate signal
+            if g.last_message_ts == 0:
+                # Never received anything since connecting. Only flag as
+                # stale once past the threshold -- a group that connected
+                # 10 seconds ago and hasn't spoken yet is normal, not stale.
+                return (now - g.connected_at) > _STALE_DATA_THRESHOLD_S
+            return (now - g.last_message_ts) > _STALE_DATA_THRESHOLD_S
+
         connected = sum(1 for g in groups if g.is_connected)
         disconnected = len(groups) - connected
+        stale = sum(1 for g in groups if _is_stale(g))
 
-        if disconnected == 0:
-            status = "healthy"
-        elif connected > 0:
+        if disconnected == len(groups):
+            status = "unhealthy"
+        elif connected > 0 and stale == connected:
+            # Every connected group is stale -- sockets are open but
+            # nothing is actually coming through. This is the exact
+            # scenario the real run above surfaced: don't call this healthy.
+            status = "unhealthy"
+        elif disconnected > 0 or stale > 0:
             status = "degraded"
         else:
-            status = "unhealthy"
+            status = "healthy"
 
         details = [
             {
                 "group_id": idx,
                 "connected": g.is_connected,
+                "stale": _is_stale(g),
                 "streams": g.stream_count,
                 "consecutive_failures": g.consecutive_failures,
                 "last_message_age_s": (
-                    round(time.monotonic() - g.last_message_ts, 1)
+                    round(now - g.last_message_ts, 1)
                     if g.last_message_ts > 0
                     else None
                 ),
@@ -519,6 +568,7 @@ class WebSocketManager:
             "total_groups": len(groups),
             "connected_groups": connected,
             "disconnected_groups": disconnected,
+            "stale_groups": stale,
             "total_streams": sum(g.stream_count for g in groups),
             "details": details,
         }
@@ -535,7 +585,10 @@ class WebSocketManager:
         return HealthStatus(
             name="websocket_manager",
             healthy=healthy,
-            detail=f"{detail['status']}: {detail['connected_groups']}/{detail['total_groups']} groups connected",
+            detail=(
+                f"{detail['status']}: {detail['connected_groups']}/{detail['total_groups']} "
+                f"groups connected, {detail['stale_groups']} stale (no data)"
+            ),
         )
 
     async def ready(self) -> bool:

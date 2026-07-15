@@ -36,3 +36,7 @@ logs/
 .ruff_cache/
 htmlcov/
 .coverage
+
+# Local run/monitor reports
+monitor_report.csv
+
