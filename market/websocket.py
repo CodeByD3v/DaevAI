@@ -37,6 +37,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import websockets
+from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 
 from core.events import EventBus
@@ -267,8 +268,20 @@ class _ConnectionGroup:
 
         self._connected = False
 
-    async def _read_loop(self, ws: websockets.WebSocketClientProtocol) -> None:  # type: ignore[attr-defined]
-        """Read messages until the connection drops or stop is signalled."""
+    async def _read_loop(self, ws: ClientConnection) -> None:
+        """Read messages until the connection drops or stop is signalled.
+
+        Type note: websockets.connect() in this project's installed
+        version (16.x) uses the modern websockets.asyncio.client API,
+        which yields a ClientConnection -- not the legacy
+        WebSocketClientProtocol this parameter was previously (and
+        incorrectly) annotated as. The old annotation worked at runtime
+        only because both types are async-iterable (duck typing), but it
+        actively misdescribed what's actually passed in, and relied on a
+        deprecated top-level alias. See websockets' own migration notes
+        if this project ever needs to support both the legacy and
+        asyncio client APIs simultaneously.
+        """
         async for raw_msg in ws:
             if self._stop_event.is_set():
                 break

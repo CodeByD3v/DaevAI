@@ -52,12 +52,19 @@ def _wrap_exchange_info(*entries: dict) -> dict:
 
 
 class MockRestClient(BinanceRestClient):
-    """Minimal mock that satisfies BinanceRestClient.get() signature."""
+    """Mock that matches BinanceRestClient.get()'s real signature exactly
+    -- not just its return type. The previous version omitted `params`,
+    which passed at runtime only because nothing calling this mock
+    happens to pass params= today (see market/symbols.py). That's a
+    latent trap: anything that starts passing params= in the future
+    would hit a confusing TypeError from this mock, not a clear
+    assertion failure. Matching the real signature removes that risk
+    entirely rather than relying on current callers staying that way."""
 
     def __init__(self, response: dict) -> None:
         self._response = response
 
-    async def get(self, path: str, weight: int = 1) -> dict:
+    async def get(self, path: str, params: dict | None = None, weight: int = 1) -> dict:
         return self._response
 
 

@@ -48,7 +48,7 @@ class EventBus:
         self._started = False
 
     def subscribe(self, event_type: type[E], handler: Handler) -> None:
-        self._subscribers[event_type].append(handler)  # type: ignore[arg-type]
+        self._subscribers[event_type].append(handler)
         logger.debug("subscribed %s to %s", getattr(handler, "__qualname__", handler), event_type.__name__)
 
     async def publish(self, event: Event) -> None:
