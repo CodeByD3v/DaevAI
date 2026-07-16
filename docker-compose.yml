@@ -3,16 +3,26 @@ services:
     image: postgres:16-alpine
     container_name: daevai-postgres
     restart: unless-stopped
+    # Reads from the .env file in this same directory -- Docker Compose
+    # does this automatically, no extra flags needed. This is the fix
+    # for a real class of bug: previously these were hardcoded literals
+    # (daevai/changeme) completely independent of whatever a person put
+    # in their own .env, so the app and the container could silently end
+    # up with different credentials with no error until connection
+    # time. Now .env is the single source of truth for both.
     environment:
-      POSTGRES_DB: daevai
-      POSTGRES_USER: daevai
-      POSTGRES_PASSWORD: changeme
+      POSTGRES_DB: ${POSTGRES_DB:-daevai}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env first (see .env.example)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env first (see .env.example)}
     ports:
-      - "5432:5432"
+      # Host port from .env (defaults to 5433, not Postgres's default
+      # 5432) -- avoids colliding with a Postgres instance already
+      # installed natively on the host. See .env.example's comment.
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - daevai_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U daevai -d daevai"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-daevai} -d ${POSTGRES_DB:-daevai}"]
       interval: 5s
       timeout: 5s
       retries: 5

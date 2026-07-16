@@ -1,0 +1,219 @@
+# DaevAI — Phase 1 Runbook: Setup Through the 24h Run
+
+Follow this top to bottom. Every command is PowerShell, run from the project root
+(`C:\Users\LEGION\Documents\BigPicture\DaevAI` or wherever you extracted it).
+
+---
+
+## 0. One-time decision
+
+You're using **Docker Postgres on port 5433** (recommended — isolated, disposable,
+matches what this whole project assumes). If you're using your native Windows
+Postgres instead, swap the `.env` values in step 3 accordingly and skip the
+`docker compose` commands.
+
+---
+
+## 1. Get the latest code in place
+
+Make sure every file from our recent fixes is actually present:
+`core/resilience.py`, `core/scheduler.py`, `market/events.py`, `market/websocket.py`,
+`market/market_service.py`, `market/candles.py`, `market/rest_client.py`, `main.py`,
+`tools/monitor_run.py`, `tools/smoke_test_binance.py`, `docker-compose.yml`,
+`.env.example`, and the full `tests/` directory.
+
+If you're not sure everything landed correctly, safest is re-extracting the last full
+zip cleanly over the project folder rather than tracking every individual file by hand.
+
+---
+
+## 2. Python environment
+
+```powershell
+python --version                          # confirm 3.13+
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pip install psutil                        # needed by tools/monitor_run.py, not in requirements.txt on purpose
+```
+
+---
+
+## 3. Configure `.env`
+
+```powershell
+Copy-Item .env.example .env -Force        # only if you don't already have one; don't overwrite an existing .env
+notepad .env
+```
+
+Set at minimum:
+
+```
+ENVIRONMENT=local
+BINANCE_API_KEY=<your Demo Trading API key>
+BINANCE_API_SECRET=<your Demo Trading API secret>
+BINANCE_TESTNET=true
+
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5433
+POSTGRES_DB=daevai
+POSTGRES_USER=daevai
+POSTGRES_PASSWORD=<make up a password>
+
+LOG_LEVEL=INFO
+LOG_FORMAT=json
+```
+
+`LOG_FORMAT=json` is required — `tools/monitor_run.py` can't parse console-formatted
+logs. Get Binance keys at https://demo.binance.com/en/my/settings/api-management.
+
+---
+
+## 4. Start Postgres (Docker)
+
+```powershell
+docker compose down -v                    # wipe any old container/volume from earlier mismatched credentials
+docker compose up -d
+docker compose ps                         # confirm it shows "healthy", not "starting" or restarting
+```
+
+If `docker compose ps` doesn't settle to healthy within ~30s, check `docker compose logs postgres`.
+
+---
+
+## 5. Verify the code itself is clean before trusting it with 24 hours
+
+```powershell
+$env:BINANCE_API_KEY="test"; $env:BINANCE_API_SECRET="test"
+$env:POSTGRES_USER="test"; $env:POSTGRES_PASSWORD="test"
+
+ruff check .
+mypy market/ core/ shared/ tests/ tools/
+python -m pytest tests/ -v
+```
+
+Expect: `All checks passed!`, `Success: no issues found`, and all tests passing
+(80+ at last count). If anything fails here, stop — don't proceed to a 24h run on
+code that doesn't even pass its own test suite.
+
+Then unset those test env vars so your real `.env` values take over:
+```powershell
+Remove-Item Env:\BINANCE_API_KEY, Env:\BINANCE_API_SECRET, Env:\POSTGRES_USER, Env:\POSTGRES_PASSWORD
+```
+
+---
+
+## 6. Apply the database migration
+
+```powershell
+alembic upgrade head
+```
+
+Should complete with no errors. This just applies the empty Phase 0 baseline —
+nothing to inspect afterward yet.
+
+---
+
+## 7. Smoke-test real Binance connectivity — do not skip this
+
+```powershell
+python tools\smoke_test_binance.py
+```
+
+Expect `ALL CHECKS PASSED` within ~10-15 seconds. If this fails, fix it now — it's a
+10-second check versus discovering the same problem 6 hours into the real run.
+
+---
+
+## 8. Boot check — does `main.py` itself start and stop cleanly
+
+```powershell
+python main.py
+```
+
+Watch for `"event": "daevai.ready"` with `"health": "OK (3 services)"`. Then press
+**Ctrl+C** and confirm you see `daevai.shutdown_requested` followed by
+`daevai.shutdown_complete`, and the process actually exits. If this hangs or crashes,
+don't proceed — resolve it first.
+
+---
+
+## 9. Start the real 24h run
+
+**Terminal 1:**
+```powershell
+python main.py > daevai.log 2>&1
+```
+
+**Terminal 2 — start this immediately, not later:**
+```powershell
+python tools\monitor_run.py --log daevai.log --out monitor_report.csv
+```
+
+Starting the monitor late means it misses everything that happened before it
+attached — it only counts new log lines from the moment it starts.
+
+Note the start time somewhere. Also disable Windows sleep for this stretch
+(Settings → System → Power) — both processes need to survive uninterrupted.
+
+---
+
+## 10. During the run (check in occasionally, doesn't need constant attention)
+
+- `docker compose ps` — confirm Postgres is still healthy
+- Watch Terminal 2's live output — each line ending in `-- ok` is good;
+  `WATCH:` or `FAIL:` lines are worth noting the timestamp of
+- If anything looks wrong, don't kill it — let it keep running and send me the
+  relevant `monitor_report.csv` rows or `daevai.log` lines; mid-run data is useful
+
+---
+
+## 11. Ending the run (~24 hours later)
+
+**Terminal 2 first:**
+```powershell
+Ctrl+C
+```
+Confirms with "Stopped. Report so far is in monitor_report.csv"
+
+**Terminal 1 second:**
+```powershell
+Ctrl+C
+```
+Confirm you see `daevai.shutdown_requested` → `daevai.shutdown_complete` in the log,
+and the process actually exits (not hung). This is itself part of the exit criteria —
+a clean shutdown even after 24h proves the lifecycle logic held up over time, not
+just at boot.
+
+---
+
+## 12. Reviewing results
+
+```powershell
+# Any unhandled crash -- should be zero matches
+Select-String "Traceback" daevai.log
+
+# Scheduler failures -- should be zero, or rare and non-repeating
+Select-String "scheduler.job_error" daevai.log
+
+# Circuit breaker activity -- should be rare, and opened/closed should pair up
+Select-String "circuit_breaker" daevai.log
+
+# Mass eviction check -- should NEVER see hundreds evicted at once again
+Select-String "stale_bar_evicted" daevai.log | Measure-Object
+
+# Open the CSV and scan the status column
+notepad monitor_report.csv
+```
+
+**Definition of done** (see `docs/ROADMAP.md`, Phase 1 exit criteria):
+- `status` column reads `ok` for the overwhelming majority of ~288 rows
+- `memory_mb`: last row close to first row, not still climbing
+- Sum of `health_check_healthy_count` ≈ sum of `health_check_count`
+- Zero tracebacks, anywhere, ever
+- Clean shutdown confirmed in step 11
+
+If all of that holds, Phase 1 is genuinely done — not just "didn't crash," but
+proven against real Binance data for a full day. Send me the CSV (or just the
+`WATCH`/`FAIL` rows plus corresponding log lines, if any) and we'll either close out
+Phase 1 or fix whatever it found.
