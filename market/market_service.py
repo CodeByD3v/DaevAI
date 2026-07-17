@@ -27,7 +27,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from core.config import Settings
-from core.events import EventBus
+from core.events import EventBus, Publisher
 from core.health import HealthStatus
 from core.logging import get_logger
 from market.candles import CandleAggregator
@@ -102,11 +102,19 @@ class MarketService:
 
         self._started = False
 
+        # Rotating cursor for _poll_open_interest -- see that method's
+        # docstring. Without this, active[:_MAX_OI_SYMBOLS] would poll the
+        # exact same first 50 symbols every cycle, forever, since
+        # SymbolRegistry.active() returns symbols in stable dict-insertion
+        # order. Any symbol beyond index 50 would never receive an OI
+        # update for the life of the process.
+        self._oi_poll_cursor = 0
+
     # ── lazy sub-component factories ─────────────────────────────────────
 
     @staticmethod
     def _create_ws_manager(
-        event_bus: EventBus, testnet: bool,
+        event_bus: Publisher, testnet: bool,
     ) -> WebSocketManager:
         from market.websocket import WebSocketManager  # noqa: WPS433
 
@@ -335,23 +343,46 @@ class MarketService:
         )
 
     async def _poll_open_interest(self) -> None:
-        """Fetch open interest for the top active symbols.
+        """Fetch open interest for a rotating window of active symbols.
 
         Uses ``/fapi/v1/openInterest?symbol=<sym>`` (weight=1 per call).
         To conserve rate-limit budget we cap the number of symbols polled
-        per cycle to ``_MAX_OI_SYMBOLS``.  Symbols are selected from
-        :meth:`SymbolRegistry.active` which already filters to
-        ``status == TRADING``.
+        per cycle to ``_MAX_OI_SYMBOLS``, and rotate through the full
+        active list across successive cycles using ``self._oi_poll_cursor``
+        rather than always taking the same fixed slice.
+
+        Why this matters: ``SymbolRegistry.active()`` returns symbols in
+        stable dict-insertion order every call. A fixed ``active[:50]``
+        slice would poll the exact same 50 symbols forever -- anything
+        beyond index 50 would never receive a single OI update for the
+        entire life of the process. With ~600 active testnet symbols and
+        a 60s poll interval, rotating through in batches of 50 gives full
+        coverage roughly every 12 minutes (600/50 cycles × 60s) --
+        frequent enough to be useful, without exceeding the weight budget
+        in any single cycle.
 
         Each successful response publishes an :class:`OpenInterestEvent`
         on the event bus.
         """
         active = self._symbol_registry.active()
-        targets = active[:_MAX_OI_SYMBOLS]
 
-        if not targets:
+        if not active:
             log.debug("market_service.oi_poll_no_symbols")
             return
+
+        # Rotate the window. The active list's length can change between
+        # cycles (symbols delisted/added via periodic refresh), so the
+        # cursor is taken modulo the CURRENT length each time rather than
+        # assuming it stays valid -- this also self-corrects if the list
+        # shrinks below the old cursor position.
+        n = len(active)
+        start = self._oi_poll_cursor % n
+        if start + _MAX_OI_SYMBOLS <= n:
+            targets = active[start : start + _MAX_OI_SYMBOLS]
+        else:
+            # Window wraps around the end of the list back to the start.
+            targets = active[start:] + active[: (start + _MAX_OI_SYMBOLS) - n]
+        self._oi_poll_cursor = (start + _MAX_OI_SYMBOLS) % n
 
         now_ms = int(time.time() * 1000)
         published = 0
@@ -397,14 +428,15 @@ class MarketService:
 
     async def _evict_stale_candle_bars(self) -> None:
         """Periodic sweep for CandleAggregator bars that never completed
-        (a WebSocket reconnect gap dropped one of their constituent 1m
-        candles). Without this, such bars accumulate in memory
-        indefinitely over a long-running process. See
-        CandleAggregator.evict_stale() for the actual staleness logic --
-        this is just the Scheduler-facing wrapper, since evict_stale()
-        itself is synchronous (pure dict bookkeeping, no I/O).
+        (the stream went silent for that symbol/timeframe entirely -- the
+        far more common case of a single missed candle is now handled
+        immediately by time-driven closing in on_candle_closed itself,
+        not by this sweep). Without this, fully-silent bars would
+        accumulate in memory indefinitely over a long-running process.
+        See CandleAggregator.evict_stale() for the actual staleness
+        logic and why it's async (it may publish a partial bar).
         """
-        evicted = self._candle_aggregator.evict_stale()
+        evicted = await self._candle_aggregator.evict_stale()
         if evicted:
             log.info(
                 "market_service.stale_candle_bars_evicted",

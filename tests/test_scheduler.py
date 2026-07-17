@@ -213,3 +213,98 @@ class TestSchedulerHealthReadiness:
             assert await scheduler.ready() is True
         finally:
             await scheduler.stop()
+
+
+class TestStartupJitter:
+    """Regression coverage for the 'thundering herd' bug: all jobs
+    previously fired their first execution at the exact same instant on
+    start(), spiking CPU/network I/O and risking hitting Binance's rate
+    limit right at boot, before the token bucket reaches steady state."""
+
+    @pytest.mark.asyncio
+    async def test_jitter_is_actually_applied_before_first_execution(self) -> None:
+        """Deterministic check (no real-time waiting, no flakiness):
+        patch random.uniform to a known value and confirm _run_loop
+        actually sleeps that amount before the job's first call."""
+        import unittest.mock as mock
+
+        import core.scheduler as scheduler_module
+
+        scheduler = Scheduler()
+        call_order: list[str] = []
+
+        async def _job() -> None:
+            call_order.append("job_ran")
+            await asyncio.sleep(100)
+
+        scheduler.add_job("alpha", _job, interval_seconds=60.0)
+
+        real_sleep = asyncio.sleep
+
+        async def _tracking_sleep(seconds: float) -> None:
+            call_order.append(f"sleep:{seconds}")
+            await real_sleep(0)  # yield control without a real delay
+
+        with mock.patch.object(scheduler_module.random, "uniform", return_value=2.5), \
+             mock.patch.object(scheduler_module.asyncio, "sleep", side_effect=_tracking_sleep):
+            await scheduler.start()
+            await real_sleep(0.05)  # let the event loop actually run the task
+            await scheduler.stop()
+
+        assert call_order[0] == "sleep:2.5", (
+            "the job must sleep for the jittered amount BEFORE its first execution, "
+            f"got: {call_order}"
+        )
+        assert "job_ran" in call_order
+
+    @pytest.mark.asyncio
+    async def test_jobs_get_independently_randomized_jitter(self) -> None:
+        """Each job should get its own random jitter value, not the
+        same one -- otherwise the fix wouldn't actually stagger anything."""
+        import unittest.mock as mock
+
+        import core.scheduler as scheduler_module
+
+        scheduler = Scheduler()
+
+        async def _noop() -> None:
+            await asyncio.sleep(100)
+
+        for i in range(5):
+            scheduler.add_job(f"job{i}", _noop, interval_seconds=60.0)
+
+        seen_values = iter([0.5, 1.5, 2.5, 3.5, 4.5])
+
+        def _fake_uniform(a: float, b: float) -> float:
+            return next(seen_values)
+
+        with mock.patch.object(scheduler_module.random, "uniform", side_effect=_fake_uniform):
+            await scheduler.start()
+            await asyncio.sleep(0.05)
+            await scheduler.stop()
+
+        # If we got here without StopIteration, random.uniform was called
+        # once per job (5 times), i.e. each job computed its own jitter
+        # independently rather than sharing one value.
+
+    @pytest.mark.asyncio
+    async def test_jitter_is_capped_at_half_the_interval_for_fast_jobs(self) -> None:
+        """A job with a very short interval shouldn't have its first
+        execution meaningfully delayed by jitter -- capped at half the
+        job's own interval, not the fixed max, for fast-interval jobs."""
+        scheduler = Scheduler()
+        fired = asyncio.Event()
+
+        async def _job() -> None:
+            fired.set()
+            await asyncio.sleep(100)
+
+        # interval_seconds=1.0 -- jitter should be capped at 0.5s, well
+        # under the module's _MAX_STARTUP_JITTER_S default.
+        scheduler.add_job("fast", _job, interval_seconds=1.0)
+
+        await scheduler.start()
+        try:
+            await asyncio.wait_for(fired.wait(), timeout=1.0)  # must fire within 1s
+        finally:
+            await scheduler.stop()

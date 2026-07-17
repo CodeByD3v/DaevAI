@@ -12,6 +12,145 @@ from market.events import CandleClosedEvent
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
+class TestTimeDrivenClosing:
+    """Regression coverage for the actual bug: a bar previously required
+    EXACTLY expected_count constituent 1m candles to ever close. A
+    single missed candle (e.g. from a WebSocket reconnect -- which is
+    routine over any 24h period) meant the bar sat forming forever and
+    was eventually discarded WHOLE by evict_stale(), silently losing an
+    entire higher-timeframe candle over one missed minute.
+
+    The fix: a bar also closes as soon as a NEWER candle arrives for a
+    later bucket -- with whatever partial data it accumulated -- rather
+    than only ever closing on an exact count match."""
+
+    @pytest.mark.asyncio
+    async def test_missed_candle_still_emits_a_partial_bar(self) -> None:
+        """The core scenario: 5m bar needs 5 candles, only 4 arrive
+        (candle #3 was dropped by a reconnect), then a candle for the
+        NEXT 5m bucket shows up. The first bar must still be emitted --
+        not silently lost -- using only the 4 candles it actually got."""
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # Candles at minutes 0, 1, 2, [3 MISSING], 4 -- 4 of 5 expected.
+        for minute in (0, 1, 2, 4):
+            await agg.on_candle_closed(_make_1m_candle(open_time_ms=minute * 60_000))
+
+        assert len(bus.events) == 0  # not complete by count yet, still forming
+        assert agg.forming_bar_count == 1
+
+        # A candle for the NEXT 5m bucket (minute 5) arrives -- this is
+        # what a WebSocket resuming after a reconnect looks like.
+        await agg.on_candle_closed(_make_1m_candle(open_time_ms=5 * 60_000))
+
+        # The first bar must have been force-closed and emitted with its
+        # 4 received candles, NOT silently discarded.
+        assert len(bus.events) == 1
+        emitted = bus.events[0]
+        assert emitted.timeframe == "5m"
+        assert emitted.open_time_ms == 0
+        # forming_bar_count is now 1 again -- just the new bucket (minute 5) forming
+        assert agg.forming_bar_count == 1
+
+    @pytest.mark.asyncio
+    async def test_no_missed_candles_still_works_normally(self) -> None:
+        """The fast path (exact count reached) must still work
+        unchanged -- this fix shouldn't change the common case."""
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        for minute in range(5):
+            await agg.on_candle_closed(_make_1m_candle(open_time_ms=minute * 60_000))
+
+        assert len(bus.events) == 1  # closed by count, no need to wait for the next bucket
+        assert agg.forming_bar_count == 0
+
+    @pytest.mark.asyncio
+    async def test_completely_empty_gap_bucket_emits_nothing_for_it(self) -> None:
+        """If an ENTIRE bucket's worth of candles is missed (not just
+        one), there's no forming bar for it to force-close -- only the
+        bucket that has data gets emitted. This is expected: there's
+        nothing to aggregate for a bucket that received zero candles."""
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        # First bucket: only 2 candles.
+        await agg.on_candle_closed(_make_1m_candle(open_time_ms=0))
+        await agg.on_candle_closed(_make_1m_candle(open_time_ms=60_000))
+
+        # Jump straight to the THIRD bucket (skipping the second bucket
+        # entirely, e.g. an extended outage) -- open_time_ms=600_000 is
+        # minute 10, i.e. bucket #3 (0-4, 5-9, 10-14).
+        await agg.on_candle_closed(_make_1m_candle(open_time_ms=600_000))
+
+        assert len(bus.events) == 1  # only the first (non-empty) bucket emitted
+        assert bus.events[0].open_time_ms == 0
+
+    @pytest.mark.asyncio
+    async def test_partial_bar_reason_is_logged_for_diagnosis(self) -> None:
+        """Not strictly behavior, but worth pinning: the emitted event
+        itself doesn't currently distinguish partial vs. complete bars
+        (see _emit()'s docstring) -- received/expected on the log line
+        is the only place that's currently visible, so at minimum the
+        bar's aggregated fields must be internally consistent for a
+        partial close."""
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        for minute in (0, 1):  # only 2 of 5
+            await agg.on_candle_closed(_make_1m_candle(
+                open_time_ms=minute * 60_000, h="51000", l="49000",
+            ))
+        await agg.on_candle_closed(_make_1m_candle(open_time_ms=5 * 60_000))
+
+        emitted = bus.events[0]
+        assert emitted.high == Decimal("51000")
+        assert emitted.low == Decimal("49000")
+        assert emitted.volume == Decimal("20.0")  # 2 candles × 10.0 each
+
+
+class TestEvictStaleEmitsPartialData:
+    """evict_stale() must behave consistently with time-driven closing:
+    a stale bar with any accumulated data should be emitted, not
+    silently dropped -- there's no principled reason a bar that times
+    out via the sweep should lose data that a bar closed by a newer
+    candle arriving preserves."""
+
+    @pytest.mark.asyncio
+    async def test_stale_bar_with_data_is_emitted_not_dropped(self) -> None:
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)], stale_grace_ms=5 * 60_000)
+
+        for i in range(3):  # 3 of 5, then the stream goes fully silent
+            await agg.on_candle_closed(_make_1m_candle(open_time_ms=i * 60_000))
+
+        now_ms = (0 + 5 * 60_000) + 6 * 60_000  # 6 min past expected close, grace is 5
+        evicted = await agg.evict_stale(now_ms=now_ms)
+
+        assert evicted == 1
+        assert len(bus.events) == 1  # the 3 received candles were NOT thrown away
+        assert bus.events[0].open_time_ms == 0
+
+    @pytest.mark.asyncio
+    async def test_stale_bar_with_zero_data_emits_nothing(self) -> None:
+        """Edge case: a bar key can theoretically exist with received=0
+        only in pathological states, but the eviction logic should
+        still guard against emitting an empty/meaningless event."""
+        bus = MockEventBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)], stale_grace_ms=1000)
+
+        # Directly construct a bar with zero received candles to exercise
+        # the guard, since normal usage can't easily produce this state.
+        from market.candles import _BarKey, _FormingBar
+        key = _BarKey("BTCUSDT", "5m", 0)
+        agg._bars[key] = _FormingBar(open_time_ms=0, expected_count=5)
+
+        evicted = await agg.evict_stale(now_ms=10**9)
+        assert evicted == 1  # removed from memory...
+        assert len(bus.events) == 0  # ...but nothing meaningful to emit
+
+
 class MockEventBus:
     """Minimal event-bus spy that records published events."""
 
@@ -264,7 +403,7 @@ class TestEvictStale:
         # well within the grace period, e.g. mid-reconnect-backoff.
         expected_close_ms = 0 + 5 * 60_000
         now_ms = expected_close_ms + 60_000  # 1 minute overdue, grace is 5
-        evicted = agg.evict_stale(now_ms=now_ms)
+        evicted = await agg.evict_stale(now_ms=now_ms)
 
         assert evicted == 0
         assert agg.forming_bar_count == 1  # still there, correctly not evicted
@@ -282,7 +421,7 @@ class TestEvictStale:
 
         expected_close_ms = 0 + 5 * 60_000
         now_ms = expected_close_ms + 6 * 60_000  # 6 minutes overdue, grace is 5
-        evicted = agg.evict_stale(now_ms=now_ms)
+        evicted = await agg.evict_stale(now_ms=now_ms)
 
         assert evicted == 1
         assert agg.forming_bar_count == 0  # gone -- doesn't leak forever
@@ -299,7 +438,7 @@ class TestEvictStale:
 
         # A sweep long after should find nothing to evict -- there's
         # nothing left in _bars for a completed bar to leak from.
-        evicted = agg.evict_stale(now_ms=10**12)
+        evicted = await agg.evict_stale(now_ms=10**12)
         assert evicted == 0
 
     @pytest.mark.asyncio
@@ -321,7 +460,7 @@ class TestEvictStale:
 
         now_ms = recent_open_ms + 60_000  # only 1 min past ETH's bar start,
         # but BTC's bar (open_time 0, expected close 300_000) is ~9.7 min overdue at this point
-        evicted = agg.evict_stale(now_ms=now_ms)
+        evicted = await agg.evict_stale(now_ms=now_ms)
 
         assert evicted == 1
         assert agg.forming_bar_count == 1  # ETH's bar survives, still legitimately forming

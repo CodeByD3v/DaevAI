@@ -27,7 +27,7 @@ from enum import Enum
 from functools import lru_cache
 from urllib.parse import quote_plus
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.exceptions import ConfigError
@@ -69,13 +69,21 @@ class Settings(BaseSettings):
 
     binance_testnet: bool = True
 
-    # -- Database (user/password REQUIRED + PROTECTED; host/port/db/name
-    # have sane structural defaults since they're not secrets) --
+    # -- Database --
+    # postgres_host/port/db have sane structural defaults since they're
+    # not secrets. postgres_user/password are conditionally required --
+    # see the model_validator below: either DATABASE_URL is set on its
+    # own, or both of these must be set. Neither is unconditionally
+    # required here (unlike binance_api_key/secret above), because doing
+    # so would make it impossible to configure the app via DATABASE_URL
+    # alone -- a valid, complete way to specify a connection -- without
+    # ALSO being forced to fill in two fields that resolved_database_url
+    # would then just ignore.
     postgres_host: str = "localhost"
     postgres_port: int = 5432
     postgres_db: str = "daevai"
-    postgres_user: SecretStr = Field(...)
-    postgres_password: SecretStr = Field(...)
+    postgres_user: SecretStr = SecretStr("")
+    postgres_password: SecretStr = SecretStr("")
 
     # Optional full override -- if set, wins over the postgres_* fields above.
     database_url: SecretStr = SecretStr("")
@@ -113,6 +121,37 @@ class Settings(BaseSettings):
         if not (1 <= v <= 125):
             raise ValueError("max_leverage must be between 1 and 125 (Binance's own ceiling)")
         return v
+
+    @model_validator(mode="after")
+    def _require_a_complete_database_config(self) -> "Settings":
+        """Exactly one of two things must fully specify the database
+        connection: DATABASE_URL on its own, or both POSTGRES_USER and
+        POSTGRES_PASSWORD together. Enforced here (after all fields are
+        parsed) rather than via Field(...) on postgres_user/password
+        directly, because Field(...) would make them unconditionally
+        required even when a person deliberately configures the app via
+        DATABASE_URL alone -- a genuinely complete, valid configuration
+        that resolved_database_url already knows how to prefer."""
+        has_url = bool(self.database_url.get_secret_value())
+        has_user = bool(self.postgres_user.get_secret_value())
+        has_password = bool(self.postgres_password.get_secret_value())
+
+        if has_url:
+            return self  # DATABASE_URL alone is sufficient, regardless of the rest
+
+        if has_user and has_password:
+            return self  # postgres_user + postgres_password together are sufficient
+
+        missing = []
+        if not has_user:
+            missing.append("POSTGRES_USER")
+        if not has_password:
+            missing.append("POSTGRES_PASSWORD")
+        raise ValueError(
+            "Database is not fully configured: set DATABASE_URL, or set both "
+            "POSTGRES_USER and POSTGRES_PASSWORD together (currently missing: "
+            + ", ".join(missing) + ") -- see .env.example."
+        )
 
     @property
     def resolved_database_url(self) -> str:

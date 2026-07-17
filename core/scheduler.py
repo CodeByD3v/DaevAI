@@ -11,6 +11,7 @@ See docs/ARCHITECTURE.md §2.
 from __future__ import annotations
 
 import asyncio
+import random
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
@@ -18,6 +19,15 @@ from core.health import HealthStatus
 from core.logging import get_logger
 
 log = get_logger(__name__)
+
+# All jobs launch together in start() (see below), so without a jitter
+# every job's first execution fires at the exact same instant -- a
+# "thundering herd" that spikes CPU/network I/O and can trip Binance
+# rate limits right at boot, before the token bucket has had a chance
+# to establish steady state. A small random delay before each job's
+# first iteration staggers that initial burst; capped at half a job's
+# own interval so it never meaningfully delays a fast-interval job.
+_MAX_STARTUP_JITTER_S = 5.0
 
 
 @dataclass
@@ -163,6 +173,15 @@ class Scheduler:
         so that a transient failure (e.g. a network hiccup during symbol
         refresh) doesn't kill the recurring task.
         """
+        jitter = random.uniform(0, min(_MAX_STARTUP_JITTER_S, job.interval_seconds / 2))
+        if jitter > 0:
+            log.debug("scheduler.job_startup_jitter", job=job.name, jitter_s=round(jitter, 2))
+            try:
+                await asyncio.sleep(jitter)
+            except asyncio.CancelledError:
+                log.info("scheduler.job_cancelled", job=job.name)
+                raise
+
         while True:
             try:
                 await job.coro_factory()

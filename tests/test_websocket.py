@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from decimal import Decimal
 
@@ -358,3 +359,36 @@ async def test_parse_kline_bad_data_does_not_crash(
         await group._parse_kline(bad, stream_name="btcusdt@kline_1m")
 
     assert len(mock_bus.events) == 0
+
+
+class TestConcurrentSubscribeIsSafe:
+    """An external audit claimed subscribe() + _spawn_groups() has a race
+    condition producing duplicate connection group IDs, reasoning that
+    subscribe() releases self._lock before calling _spawn_groups(). That
+    reasoning misses that _spawn_groups() re-acquires the lock itself,
+    and BOTH the start_id read and the self._groups mutation happen
+    inside that single re-acquired lock -- with no `await` in between
+    that could yield control mid-critical-section. Verified empirically
+    here with real concurrent calls, not just re-argued in a docstring."""
+
+    @pytest.mark.asyncio
+    async def test_many_concurrent_subscribes_produce_no_duplicate_group_ids(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        from unittest.mock import patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        manager._running = True  # simulate already-started
+
+        with patch.object(_ConnectionGroup, "start", lambda self: None):
+            tasks = [
+                manager.subscribe([f"SYM{i}USDT"], ["aggTrade"])
+                for i in range(20)
+            ]
+            await asyncio.gather(*tasks)
+
+        group_ids = [g._group_id for g in manager._groups]
+        assert len(group_ids) == len(set(group_ids)), (
+            f"duplicate group IDs found: {group_ids}"
+        )
+        assert len(manager._groups) == 20

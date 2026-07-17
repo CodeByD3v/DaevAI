@@ -10,6 +10,31 @@ the per-connection stream count low.  This module listens for 1-minute
 See docs/ARCHITECTURE.md §5.1 (``candles.py — OHLCV aggregation
 across timeframes``).
 
+Bar closing is TIME-driven, not COUNT-driven: a bar closes either when
+it receives its expected number of constituent 1m candles (the common,
+fast path), OR as soon as a new 1m candle arrives whose open time
+belongs to a LATER bucket -- whichever happens first. The second path
+matters because WebSocket reconnects are a normal, expected occurrence
+over any long-running period (Binance itself recycles connections
+periodically), and a reconnect can drop one or more 1m candles. Closing
+strictly on an exact count means a single missed 1m candle would
+discard the ENTIRE higher-timeframe bar (e.g. losing a whole 4h candle
+over one missed minute) -- a permanent, silent gap in the resulting
+dataset. Closing on time progression instead means a missed candle
+just means slightly less precise OHLC for that one bar (accumulated
+from however many constituent candles actually arrived), which is a
+far smaller cost than losing the bar entirely.
+
+evict_stale() remains as a secondary safety net for the case time-driven
+closing can't handle on its own: a stream that goes completely silent
+(no candles at all, for any symbol/timeframe) has no new candle to
+trigger the "time moved on" comparison, so those bars still need a
+periodic sweep. Consistent with the reasoning above, evict_stale() now
+also emits whatever partial data a stale bar accumulated (if any)
+before discarding it, rather than silently dropping it -- there's no
+principled reason "closed because a newer candle arrived" and "closed
+because it was swept as stale" should be treated differently.
+
 Usage (wired by MarketService)::
 
     aggregator = CandleAggregator(event_bus)
@@ -17,9 +42,10 @@ Usage (wired by MarketService)::
     # No start/stop needed -- it's purely event-driven.
     #
     # Wire evict_stale() into the Scheduler for a periodic sweep (every
-    # few minutes) so a bar that never completes -- e.g. because a
-    # WebSocket reconnect dropped one of its constituent 1m candles --
-    # doesn't sit in memory forever. See MarketService.start().
+    # few minutes) so a bar that never completes -- e.g. because the
+    # stream went silent entirely -- doesn't sit in memory forever.
+    # See MarketService.start(). evict_stale() is async now (it may
+    # publish partial bars), so it must be awaited.
 """
 
 from __future__ import annotations
@@ -28,7 +54,7 @@ import time
 from decimal import Decimal
 from typing import NamedTuple
 
-from core.events import EventBus
+from core.events import Publisher
 from core.logging import get_logger
 from market.events import CandleClosedEvent
 
@@ -178,7 +204,7 @@ class CandleAggregator:
 
     def __init__(
         self,
-        event_bus: EventBus,
+        event_bus: Publisher,
         timeframes: list[tuple[str, int]] | None = None,
         stale_grace_ms: int = _DEFAULT_STALE_GRACE_MS,
     ) -> None:
@@ -188,10 +214,14 @@ class CandleAggregator:
 
         # Map of bar key -> forming bar.  Completed bars are removed
         # immediately after publishing to avoid unbounded memory growth.
-        # Bars that never complete (a missed 1m candle from a WebSocket
-        # reconnect gap) are instead caught by evict_stale(), called
-        # periodically by MarketService via the Scheduler.
         self._bars: dict[_BarKey, _FormingBar] = {}
+
+        # Map of (symbol, timeframe) -> the open_time_ms of whichever
+        # bucket is currently forming for that pair. Used by
+        # on_candle_closed to detect "a new candle arrived for a LATER
+        # bucket than the one currently forming" -- the signal that
+        # drives time-based bar closing. See module docstring.
+        self._current_open: dict[tuple[str, str], int] = {}
 
         log.info(
             "candle_aggregator.init",
@@ -209,21 +239,53 @@ class CandleAggregator:
 
         for tf_label, tf_minutes in self._timeframes:
             aligned = _align_open_time(event.open_time_ms, tf_minutes)
-            key = _BarKey(event.symbol, tf_label, aligned)
+            tracking_key = (event.symbol, tf_label)
 
-            bar = self._bars.get(key)
+            current_open = self._current_open.get(tracking_key)
+            if current_open is not None and current_open != aligned:
+                # A candle arrived for a bucket other than the one
+                # currently forming -- since 1m candles arrive in
+                # chronological order, this means time has moved past
+                # the old bucket's window, whether or not it ever
+                # received every constituent candle. Close it out now
+                # with whatever it has, rather than waiting for it to
+                # time out via evict_stale(). See module docstring.
+                old_key = _BarKey(event.symbol, tf_label, current_open)
+                old_bar = self._bars.pop(old_key, None)
+                if old_bar is not None and old_bar.received > 0:
+                    await self._emit(old_key, old_bar, reason="time_advanced")
+                self._current_open.pop(tracking_key, None)
+
+            bar = self._bars.get(_BarKey(event.symbol, tf_label, aligned))
             if bar is None:
                 bar = _FormingBar(open_time_ms=aligned, expected_count=tf_minutes)
-                self._bars[key] = bar
+                self._bars[_BarKey(event.symbol, tf_label, aligned)] = bar
+                self._current_open[tracking_key] = aligned
 
             bar.add(event)
 
             if bar.is_complete:
-                await self._emit(key, bar)
+                key = _BarKey(event.symbol, tf_label, aligned)
+                await self._emit(key, bar, reason="count_complete")
                 del self._bars[key]
+                self._current_open.pop(tracking_key, None)
 
-    async def _emit(self, key: _BarKey, bar: _FormingBar) -> None:
-        """Publish a ``CandleClosedEvent`` for a completed higher-timeframe bar."""
+    async def _emit(self, key: _BarKey, bar: _FormingBar, *, reason: str) -> None:
+        """Publish a ``CandleClosedEvent`` for a completed (or force-closed)
+        higher-timeframe bar.
+
+        `reason` is purely diagnostic (log field), distinguishing the
+        three ways a bar can end up here: the fast path (exactly the
+        expected number of 1m candles arrived), a newer candle showing
+        up before that count was reached (time-driven close, partial
+        data), or the periodic staleness sweep catching a fully silent
+        stream (also partial data). Downstream consumers of
+        CandleClosedEvent can't currently tell these apart from the
+        event alone -- if that distinction becomes important (e.g. for
+        a backtest that wants to exclude partial bars), the event schema
+        would need a `partial: bool` field. Not added preemptively since
+        nothing consumes it yet (see docs/ROADMAP.md Phase 2).
+        """
         event = CandleClosedEvent(
             symbol=key.symbol,
             timeframe=key.timeframe,
@@ -242,6 +304,9 @@ class CandleAggregator:
             "candle_aggregator.bar_closed",
             symbol=key.symbol,
             timeframe=key.timeframe,
+            reason=reason,
+            received=bar.received,
+            expected=bar.expected_count,
             open=str(bar.open),
             close=str(bar.close),
             volume=str(bar.volume),
@@ -252,14 +317,21 @@ class CandleAggregator:
         """Number of bars currently being accumulated (diagnostic)."""
         return len(self._bars)
 
-    def evict_stale(self, now_ms: int | None = None) -> int:
+    async def evict_stale(self, now_ms: int | None = None) -> int:
         """Drop forming bars that are well past their expected close time
-        without ever completing.
+        without ever completing via either closing path.
 
-        This happens when a WebSocket reconnect (see market/websocket.py)
-        drops one of a bar's constituent 1m candles -- the bar then never
-        reaches expected_count and, without this, would sit in
-        self._bars forever, growing unbounded over a long-running process.
+        This is the fallback for when time-driven closing (see
+        on_candle_closed) can't help: a stream that's gone completely
+        silent has no new candle arriving to trigger that comparison, so
+        without this sweep such bars would sit in self._bars forever,
+        growing unbounded over a long-running process.
+
+        Consistent with on_candle_closed's time-driven path, a stale bar
+        with any accumulated data (received > 0) is emitted as a partial
+        CandleClosedEvent before being discarded, rather than silently
+        dropped -- there's no principled reason this closing path should
+        lose data that the other closing path preserves.
 
         Called periodically by MarketService via the Scheduler (a coarse
         sweep every few minutes), not on every candle -- an O(n) scan on
@@ -279,6 +351,7 @@ class CandleAggregator:
 
         for key in stale_keys:
             bar = self._bars.pop(key)
+            self._current_open.pop((key.symbol, key.timeframe), None)
             log.warning(
                 "candle_aggregator.stale_bar_evicted",
                 symbol=key.symbol,
@@ -287,6 +360,8 @@ class CandleAggregator:
                 expected=bar.expected_count,
                 overdue_ms=now - bar.expected_close_ms,
             )
+            if bar.received > 0:
+                await self._emit(key, bar, reason="stale_eviction")
 
         if stale_keys:
             log.info(
