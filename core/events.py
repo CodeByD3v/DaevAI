@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from typing import Awaitable, Callable, TypeVar
+from typing import Awaitable, Callable, Protocol, TypeVar, runtime_checkable
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,6 +34,20 @@ class Event(BaseModel):
 
 E = TypeVar("E", bound=Event)
 Handler = Callable[[E], Awaitable[None]]
+
+
+@runtime_checkable
+class Publisher(Protocol):
+    """Structural type for 'anything that can publish an Event' --
+    the real EventBus satisfies this automatically, and so does any
+    minimal test double with a matching publish() method, without
+    needing to inherit from the concrete EventBus class. Consumers
+    that only ever call .publish() (CandleAggregator, WebSocketManager,
+    MarketService, ...) should type their event_bus parameter as
+    Publisher, not EventBus, so tests can pass a lightweight mock
+    without a nominal-inheritance mismatch mypy would otherwise flag."""
+
+    async def publish(self, event: Event) -> None: ...
 
 
 class EventBus:

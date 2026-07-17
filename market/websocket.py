@@ -40,7 +40,7 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 
-from core.events import EventBus
+from core.events import Publisher
 from core.health import HealthStatus
 from core.logging import get_logger
 from market.events import CandleClosedEvent, CandleUpdateEvent, MarketTickEvent
@@ -117,7 +117,7 @@ class _ConnectionGroup:
         group_id: int,
         base_url: str,
         streams: list[str],
-        event_bus: EventBus,
+        event_bus: Publisher,
     ) -> None:
         self._group_id = group_id
         self._base_url = base_url
@@ -389,7 +389,7 @@ class WebSocketManager:
         await mgr.stop()
     """
 
-    def __init__(self, event_bus: EventBus, testnet: bool = True) -> None:
+    def __init__(self, event_bus: Publisher, testnet: bool = True) -> None:
         self._event_bus = event_bus
         self._testnet = testnet
         self._base_url = _BASE_URL_TESTNET if testnet else _BASE_URL_MAINNET
