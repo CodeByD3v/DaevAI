@@ -92,6 +92,10 @@ class TestGetConfigErrorWrapping:
         missing required fields."""
         from core import config as config_module
 
+        # Prevent Pydantic from reading the local .env file, so the
+        # monkeypatch.delenv calls below are not silently bypassed.
+        monkeypatch.setitem(config_module.Settings.model_config, "env_file", None)
+
         _base_env(monkeypatch)
         monkeypatch.delenv("DATABASE_URL", raising=False)
         monkeypatch.delenv("POSTGRES_USER", raising=False)
