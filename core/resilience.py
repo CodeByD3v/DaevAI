@@ -114,4 +114,4 @@ class CircuitBreaker:
                     consecutive_failures=self._consecutive_failures,
                 )
             self._state = CircuitState.OPEN
-            self._opened_at = time.monotonic()
+            self._opened_at = time.monotonic()
