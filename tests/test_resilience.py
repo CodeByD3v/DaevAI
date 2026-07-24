@@ -47,7 +47,7 @@ class TestCircuitBreakerClosedBehaviour:
         cb = CircuitBreaker("test", failure_threshold=5)
         cb.record_failure()
         assert cb.state is CircuitState.CLOSED
-        assert cb._failure_count == 1
+        assert cb._consecutive_failures == 1
 
     def test_record_success_resets_failure_count(self) -> None:
         """A successful call resets the internal failure counter to zero,
@@ -57,10 +57,10 @@ class TestCircuitBreakerClosedBehaviour:
         # Accumulate some failures (but stay below threshold).
         for _ in range(3):
             cb.record_failure()
-        assert cb._failure_count == 3
+        assert cb._consecutive_failures == 3
 
         cb.record_success()
-        assert cb._failure_count == 0
+        assert cb._consecutive_failures == 0
         assert cb.state is CircuitState.CLOSED
 
 
@@ -98,17 +98,17 @@ class TestCircuitBreakerRecovery:
         timeout = 30.0
         cb = CircuitBreaker("test", failure_threshold=1, recovery_timeout=timeout)
 
-        # Trip the breaker.  time.monotonic() is called inside record_failure
-        # to record _last_failure_time.
+        # Trip the breaker.  The state property now calls time.monotonic()
+        # internally to check auto-transition, so the mock must stay active
+        # for the assertion too.
         with patch("core.resilience.time.monotonic", return_value=1000.0):
             cb.record_failure()
-        assert cb.state is CircuitState.OPEN
+            assert cb.state is CircuitState.OPEN
 
         # Simulate time advancing past the recovery window.
         with patch("core.resilience.time.monotonic", return_value=1000.0 + timeout + 1):
             cb.before_call()  # should NOT raise
-
-        assert cb.state is CircuitState.HALF_OPEN
+            assert cb.state is CircuitState.HALF_OPEN
 
     def test_success_after_half_open_closes_circuit(self) -> None:
         """A successful probe while HALF_OPEN must transition back to CLOSED."""
@@ -117,16 +117,17 @@ class TestCircuitBreakerRecovery:
         # Trip → OPEN.
         with patch("core.resilience.time.monotonic", return_value=100.0):
             cb.record_failure()
+            assert cb.state is CircuitState.OPEN
 
         # Advance past recovery timeout → HALF_OPEN.
         with patch("core.resilience.time.monotonic", return_value=200.0):
             cb.before_call()
-        assert cb.state is CircuitState.HALF_OPEN
+            assert cb.state is CircuitState.HALF_OPEN
 
         # Probe succeeds → should go back to CLOSED.
         cb.record_success()
         assert cb.state is CircuitState.CLOSED
-        assert cb._failure_count == 0
+        assert cb._consecutive_failures == 0
 
     def test_failure_in_half_open_reopens_circuit(self) -> None:
         """A failed probe while HALF_OPEN must re-open the circuit
@@ -136,16 +137,18 @@ class TestCircuitBreakerRecovery:
         # Trip → OPEN.
         with patch("core.resilience.time.monotonic", return_value=100.0):
             cb.record_failure()
+            assert cb.state is CircuitState.OPEN
 
         # Advance past recovery timeout → HALF_OPEN.
         with patch("core.resilience.time.monotonic", return_value=200.0):
             cb.before_call()
-        assert cb.state is CircuitState.HALF_OPEN
+            assert cb.state is CircuitState.HALF_OPEN
 
-        # Probe fails → back to OPEN.
+        # Probe fails → back to OPEN.  Keep mock active so the state
+        # property's internal time.monotonic() call doesn't auto-transition.
         with patch("core.resilience.time.monotonic", return_value=200.1):
             cb.record_failure()
-        assert cb.state is CircuitState.OPEN
+            assert cb.state is CircuitState.OPEN
 
 
 # ============================================================================

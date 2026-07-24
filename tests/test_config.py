@@ -89,11 +89,22 @@ class TestGetConfigErrorWrapping:
     ) -> None:
         """get_config() (the real entry point main.py uses) should wrap
         this into a clean ConfigError, matching how it already handles
-        missing required fields."""
+        missing required fields.
+
+        Prevents pydantic-settings from reading a real .env file that
+        may exist in the actual project directory this test happens to
+        run from -- without this, on a machine with a real .env
+        containing real Postgres credentials (e.g. a developer's own
+        working copy), those credentials would silently satisfy the
+        Settings() call regardless of the monkeypatch.delenv() calls
+        below, since pydantic-settings reads env_file from disk in
+        addition to process environment variables. That made this test
+        pass or fail depending on where/how it was run rather than on
+        the code being tested -- confirmed by reproducing it directly
+        against a real .env file before applying this fix.
+        """
         from core import config as config_module
 
-        # Prevent Pydantic from reading the local .env file, so the
-        # monkeypatch.delenv calls below are not silently bypassed.
         monkeypatch.setitem(config_module.Settings.model_config, "env_file", None)
 
         _base_env(monkeypatch)

@@ -99,7 +99,7 @@ async def test_get_success(client: BinanceRestClient) -> None:
     with patch.object(client._session, "get", return_value=mock_get):
         result = await client.get("/fapi/v1/ping")
         assert result == {"status": "ok"}
-        assert client._circuit._failure_count == 0
+        assert client._circuit._consecutive_failures == 0
 
     await client.stop()
 
@@ -122,7 +122,7 @@ async def test_get_4xx_client_error(client: BinanceRestClient) -> None:
             await client.get("/invalid")
 
         # Non-429 4xx errors should fail immediately and increment failure count
-        assert client._circuit._failure_count == 1
+        assert client._circuit._consecutive_failures == 1
 
     await client.stop()
 

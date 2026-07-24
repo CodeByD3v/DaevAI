@@ -46,7 +46,12 @@ closed.
 - [x] Publish `MarketTickEvent`, `CandleClosedEvent`, `FundingRateEvent`, `OpenInterestEvent`
 
 **Exit criteria:** can run for 24h unattended against Binance Testnet without a dropped
-symbol stream or unhandled disconnect.
+symbol stream or unhandled disconnect. Use `tools/monitor_run.py` alongside the run
+(`python main.py > daevai.log 2>&1` in one terminal, `python tools/monitor_run.py
+--log daevai.log --out monitor_report.csv` in another) to get a timestamped CSV of
+memory usage, reconnect/circuit-breaker behavior, and periodic health checks, rather
+than having to eyeball 24 hours of raw logs afterward. See that script's docstring for
+what "pass" and "fail" look like in the data.
 
 ## Phase 2 — Historical Data Store
 **Goal:** Persist everything needed for research, so nothing has to be re-collected later.

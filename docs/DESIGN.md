@@ -124,6 +124,47 @@ matters and there's enough data to justify them.
 vector — never a standalone decision-maker. An LLM should not be in the direct
 probabilistic trading-decision path.
 
+**Foundation-model candidates to benchmark, not commit to (added 2026-07-20):**
+Two Google Research releases are worth including in the Phase 7 model bake-off
+alongside the XGBoost/LightGBM baselines above, rather than assumed as replacements
+for them:
+
+- **TimesFM** (time-series foundation model) as an additional candidate for
+  *Direction prediction*. TimesFM 2.5 produces continuous quantile forecasts rather
+  than point estimates, which maps directly onto the probabilistic output
+  (`P(price moves favorably in horizon H)`) this brain already needs to hand the Risk
+  Service — a closer fit to the required output shape than a plain point-forecast
+  model would be.
+- **TabFM** (tabular foundation model, released 2026-06-30) as an additional
+  candidate for *Regime detection* and *Opportunity ranking*, both of which are
+  already tabular classification/regression problems on engineered features — exactly
+  TabFM's target shape. Claims zero-shot performance competitive with tuned XGBoost on
+  general benchmarks (TabArena).
+
+Neither should be trusted on the strength of published general-purpose benchmarks
+alone:
+- TimesFM's pretraining corpus is general time series (web traffic, economics,
+  weather-style data), not financial data specifically — crypto futures' fat tails,
+  regime shifts, and reflexive dynamics aren't obviously represented in that corpus.
+  Zero-shot performance on this project's actual series is an open empirical
+  question.
+- TabFM is trained entirely on **synthetic** tabular data (structural causal models),
+  not real-world tables, as a deliberate choice on Google's part (real industrial
+  tabular data is scarce/proprietary at foundation-model scale) — whether that
+  generalizes to this project's specific engineered features (funding rate, OI
+  change, order book imbalance, ...) is untested. It's also new enough (three weeks
+  old as of this note) that an independent researcher already found a real bug
+  (multi-GPU inference silently forcing incompatible data sharding) — treat as
+  actively still settling, not proven.
+
+Consistent with this project's "infra before intelligence" philosophy: these are
+cheap to *try* once Phase 7 has real feature/label data to bake off against (both are
+zero-shot, so no training investment is required to get a first read), but the
+XGBoost/LightGBM baselines remain the default assumption until a benchmark says
+otherwise. The AI Service's boundary (features in, prediction out, no Binance
+access — see `ARCHITECTURE.md` §5.4) means swapping in either later is a contained
+change, not a redesign, so there's no cost to deferring the actual decision.
+
 ## 5. Free/Open Data Constraint
 
 Per project constraint: **Binance API keys only, plus other open-source/free-tier
