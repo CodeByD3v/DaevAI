@@ -7,6 +7,7 @@ token consumption, refill behaviour, and capacity validation.
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import patch
 
 import pytest
@@ -258,3 +259,96 @@ class TestTokenBucketDirectAccess:
         # Write
         rl._tokens = 42.0
         assert rl._tokens == pytest.approx(42.0)
+
+
+class TestCircuitBreakerHalfOpenSingleTrial:
+    """Regression coverage for a real gap: before_call() previously let
+    EVERY caller through during HALF_OPEN, not just one. This matters
+    for this project specifically because multiple Scheduler jobs
+    (symbol_refresh, funding_rate_poll, open_interest_poll) run as
+    independent concurrent tasks sharing one BinanceRestClient and
+    therefore one CircuitBreaker -- if the cooldown elapses while two
+    of them are both mid-poll, both would previously be let through
+    simultaneously, defeating the point of a single cautious probe."""
+
+    def test_only_one_caller_is_let_through_during_half_open(self) -> None:
+        cb = CircuitBreaker("test", failure_threshold=3, recovery_timeout=0.05)
+        for _ in range(3):
+            cb.record_failure()
+        assert cb.state == CircuitState.OPEN
+
+        time.sleep(0.06)  # let the cooldown elapse
+
+        allowed = 0
+        for _ in range(5):
+            try:
+                cb.before_call()
+                allowed += 1
+            except CircuitOpenError:
+                pass
+
+        assert allowed == 1
+
+    def test_trial_slot_frees_up_after_success(self) -> None:
+        """Once the trial call's outcome is reported, the gate should
+        reset -- a NEW half-open window (after the circuit re-opens and
+        cools down again) should allow exactly one more trial, not stay
+        permanently locked from the first trial."""
+        cb = CircuitBreaker("test", failure_threshold=1, recovery_timeout=0.05)
+        cb.record_failure()
+        assert cb.state == CircuitState.OPEN
+
+        time.sleep(0.06)
+        cb.before_call()  # claims the one trial slot
+        cb.record_success()  # circuit closes, slot released
+        assert cb.state == CircuitState.CLOSED
+
+        cb.before_call()  # normal CLOSED-state call, must not raise
+        cb.record_failure()  # re-opens immediately (threshold=1)
+        assert cb.state == CircuitState.OPEN
+
+        time.sleep(0.06)
+        cb.before_call()  # a NEW half-open window's single trial
+        try:
+            cb.before_call()  # a second concurrent caller in this new window
+            raise AssertionError("second caller should have been rejected")
+        except CircuitOpenError:
+            pass
+
+    def test_trial_slot_frees_up_after_failure(self) -> None:
+        """Same as above, but the trial fails instead of succeeding --
+        the circuit re-opens, and the gate must not stay stuck claimed
+        forever once that happens."""
+        cb = CircuitBreaker("test", failure_threshold=3, recovery_timeout=0.05)
+        for _ in range(3):
+            cb.record_failure()
+        time.sleep(0.06)
+
+        cb.before_call()  # claims the trial slot
+        cb.record_failure()  # trial failed -- re-opens
+        assert cb.state == CircuitState.OPEN
+
+        time.sleep(0.06)  # next cooldown elapses
+        allowed = 0
+        for _ in range(3):
+            try:
+                cb.before_call()
+                allowed += 1
+            except CircuitOpenError:
+                pass
+        assert allowed == 1  # gate correctly reset, not stuck from before
+
+
+class TestCircuitOpenErrorHierarchy:
+    """Regression coverage: CircuitOpenError previously inherited from
+    bare Exception instead of the project's own DaevAIError hierarchy
+    (see core/exceptions.py) -- inconsistent with every other
+    project-specific exception, even though nothing currently catches
+    DaevAIError specifically (everything uses a broad `except Exception`),
+    so this wasn't an active bug, just a design inconsistency worth
+    pinning now before something starts relying on the hierarchy."""
+
+    def test_circuit_open_error_is_a_daevai_error(self) -> None:
+        from core.exceptions import DaevAIError
+
+        assert issubclass(CircuitOpenError, DaevAIError)

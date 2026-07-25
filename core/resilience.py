@@ -11,6 +11,7 @@ import asyncio
 import time
 from enum import Enum
 
+from core.exceptions import DaevAIError
 from core.logging import get_logger
 
 log = get_logger(__name__)
@@ -63,7 +64,7 @@ class CircuitState(str, Enum):
     HALF_OPEN = "half_open"   # cooldown elapsed -- allow one trial call
 
 
-class CircuitOpenError(Exception):
+class CircuitOpenError(DaevAIError):
     """Raised when a call is attempted while the circuit is OPEN."""
 
 
@@ -85,6 +86,20 @@ class CircuitBreaker:
         self._state = CircuitState.CLOSED
         self._consecutive_failures = 0
         self._opened_at: float | None = None
+        # Guards HALF_OPEN so exactly ONE trial call is let through per
+        # cooldown window, not every caller that happens to check in
+        # during that window. Without this, concurrent callers sharing
+        # one CircuitBreaker (e.g. this project's Scheduler runs
+        # symbol_refresh, funding_rate_poll, and open_interest_poll as
+        # independent concurrent tasks, all calling through the same
+        # BinanceRestClient) could all be let through simultaneously the
+        # moment the cooldown elapses -- multiple calls hitting a
+        # dependency that's still actually down, which is exactly what
+        # the HALF_OPEN "cautious single probe" state exists to prevent.
+        # No lock needed: before_call() has no `await` in it, so the
+        # check-and-claim below is already atomic under asyncio's
+        # cooperative scheduling.
+        self._half_open_trial_claimed = False
 
     @property
     def state(self) -> CircuitState:
@@ -94,8 +109,16 @@ class CircuitBreaker:
         return self._state
 
     def before_call(self) -> None:
-        if self.state == CircuitState.OPEN:
+        current = self.state
+        if current == CircuitState.OPEN:
             raise CircuitOpenError(f"circuit '{self.name}' is open")
+        if current == CircuitState.HALF_OPEN:
+            if self._half_open_trial_claimed:
+                raise CircuitOpenError(
+                    f"circuit '{self.name}' is half-open and a trial call "
+                    "is already in flight -- wait for it to resolve"
+                )
+            self._half_open_trial_claimed = True
 
     def record_success(self) -> None:
         if self._state != CircuitState.CLOSED:
@@ -103,6 +126,7 @@ class CircuitBreaker:
         self._state = CircuitState.CLOSED
         self._consecutive_failures = 0
         self._opened_at = None
+        self._half_open_trial_claimed = False
 
     def record_failure(self) -> None:
         self._consecutive_failures += 1
@@ -115,3 +139,4 @@ class CircuitBreaker:
                 )
             self._state = CircuitState.OPEN
             self._opened_at = time.monotonic()
+            self._half_open_trial_claimed = False
