@@ -266,9 +266,22 @@ class CandleAggregator:
 
             if bar.is_complete:
                 key = _BarKey(event.symbol, tf_label, aligned)
-                await self._emit(key, bar, reason="count_complete")
+                # Mutate state BEFORE awaiting, not after -- matches the
+                # time_advanced path above. If this awaited first, a
+                # concurrently-interleaved candle for this same
+                # (symbol, timeframe)'s NEXT bucket could see this bar
+                # still sitting in self._bars (not yet deleted), pop it
+                # out from under this coroutine via the time_advanced
+                # path, and emit it a second time -- then this coroutine
+                # would resume and `del self._bars[key]` a key that's
+                # already gone, raising KeyError. Not reachable through
+                # a single connection group's sequential message
+                # processing today, but would become reachable the
+                # moment dynamic resubscription can cause two groups to
+                # briefly deliver the same symbol concurrently.
                 del self._bars[key]
                 self._current_open.pop(tracking_key, None)
+                await self._emit(key, bar, reason="count_complete")
 
     async def _emit(self, key: _BarKey, bar: _FormingBar, *, reason: str) -> None:
         """Publish a ``CandleClosedEvent`` for a completed (or force-closed)

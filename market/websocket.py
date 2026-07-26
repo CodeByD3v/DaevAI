@@ -92,6 +92,28 @@ def _backoff_delay(attempt: int) -> float:
     return max(0.1, delay + jitter)
 
 
+def _group_is_stale(g: "_ConnectionGroup", now: float) -> bool:
+    """A group is "stale" if its socket is connected but it hasn't
+    delivered a single message within _STALE_DATA_THRESHOLD_S. This
+    distinction matters: a real production run showed all 20
+    connection groups reporting `connected=True` while the underlying
+    stream had silently stopped delivering data (Binance decommissioned
+    the legacy unrouted WebSocket URL -- see the module docstring).
+    Connection status alone is not the same as the connection actually
+    working. Shared by connection_details() (reporting) and
+    WebSocketManager.reconnect_stale_groups() (remediation) so the two
+    can never disagree about what "stale" means.
+    """
+    if not g.is_connected:
+        return False  # disconnected is its own, separate signal
+    if g.last_message_ts == 0:
+        # Never received anything since connecting. Only flag as stale
+        # once past the threshold -- a group that connected 10 seconds
+        # ago and hasn't spoken yet is normal, not stale.
+        return (now - g.connected_at) > _STALE_DATA_THRESHOLD_S
+    return (now - g.last_message_ts) > _STALE_DATA_THRESHOLD_S
+
+
 # ---------------------------------------------------------------------------
 # Connection group – one per WebSocket connection
 # ---------------------------------------------------------------------------
@@ -156,6 +178,33 @@ class _ConnectionGroup:
             self._task = None
         self._connected = False
         logger.info("connection_group.stopped", group_id=self._group_id)
+
+    async def force_reconnect(self) -> None:
+        """Forcibly close and restart this group's connection, even
+        though the socket itself hasn't signalled any problem.
+
+        Exists for exactly one caller: WebSocketManager's stale-group
+        watchdog (see reconnect_stale_groups()). The existing retry
+        logic in _run_loop only ever triggers from a socket-level
+        exception (ConnectionClosed, etc.) -- but "connected, socket
+        healthy, yet Binance has silently stopped pushing data" (see
+        module docstring; this is exactly what happened in a real
+        production run) never raises any such exception. Nothing in
+        _run_loop would ever notice or recover from that on its own;
+        this is the forced escape hatch.
+
+        Implemented as stop() + start() rather than trying to interrupt
+        just the inner `async with websockets.connect(...)` block in
+        place -- reuses the existing, already-tested lifecycle methods
+        instead of adding new mid-loop cancellation signalling.
+        """
+        logger.warning(
+            "ws.force_reconnect",
+            group_id=self._group_id,
+            reason="stale_no_data",
+        )
+        await self.stop()
+        self.start()
 
     # -- properties ----------------------------------------------------------
 
@@ -498,15 +547,10 @@ class WebSocketManager:
         version; this method exists so that detail isn't lost.
 
         A group is "stale" if its socket is connected but it hasn't
-        delivered a single message within _STALE_DATA_THRESHOLD_S. This
-        distinction matters: a real production run showed all 20
-        connection groups reporting `connected=True` while the
-        underlying stream had silently stopped delivering data (Binance
-        decommissioned the legacy unrouted WebSocket URL -- see the
-        module docstring). Without this check, health() reported
-        "healthy" for ~10 minutes while zero real market data was
-        flowing. Connection status alone is not the same as the
-        connection actually working.
+        delivered a single message within _STALE_DATA_THRESHOLD_S -- see
+        _group_is_stale() at module level (shared with the reconnect
+        watchdog, so reporting and remediation can never disagree about
+        what "stale" means).
 
             {
                 "status": "healthy" | "degraded" | "unhealthy",
@@ -534,19 +578,9 @@ class WebSocketManager:
 
         now = time.monotonic()
 
-        def _is_stale(g: "_ConnectionGroup") -> bool:
-            if not g.is_connected:
-                return False  # disconnected is its own, separate signal
-            if g.last_message_ts == 0:
-                # Never received anything since connecting. Only flag as
-                # stale once past the threshold -- a group that connected
-                # 10 seconds ago and hasn't spoken yet is normal, not stale.
-                return (now - g.connected_at) > _STALE_DATA_THRESHOLD_S
-            return (now - g.last_message_ts) > _STALE_DATA_THRESHOLD_S
-
         connected = sum(1 for g in groups if g.is_connected)
         disconnected = len(groups) - connected
-        stale = sum(1 for g in groups if _is_stale(g))
+        stale = sum(1 for g in groups if _group_is_stale(g, now))
 
         if disconnected == len(groups):
             status = "unhealthy"
@@ -564,7 +598,7 @@ class WebSocketManager:
             {
                 "group_id": idx,
                 "connected": g.is_connected,
-                "stale": _is_stale(g),
+                "stale": _group_is_stale(g, now),
                 "streams": g.stream_count,
                 "consecutive_failures": g.consecutive_failures,
                 "last_message_age_s": (
@@ -603,6 +637,43 @@ class WebSocketManager:
                 f"groups connected, {detail['stale_groups']} stale (no data)"
             ),
         )
+
+    async def reconnect_stale_groups(self) -> int:
+        """Watchdog sweep: force-reconnect any group that's connected
+        but has gone silent past _STALE_DATA_THRESHOLD_S.
+
+        health()/connection_details() correctly *detect* this state
+        (see _group_is_stale()), but detection alone doesn't fix
+        anything -- without this, a stale group just sits there
+        reporting unhealthy forever, since nothing at the socket level
+        ever signals a problem for _run_loop's existing retry logic to
+        react to. This is the active remediation half of that fix.
+
+        Intended to be called periodically (see MarketService's
+        Scheduler, similar to CandleAggregator.evict_stale()), not on
+        every message -- staleness here is measured in minutes, so a
+        periodic sweep loses nothing.
+
+        Returns the number of groups force-reconnected (0 in the
+        healthy case, which is the expected/common return value).
+        """
+        async with self._lock:
+            groups = list(self._groups)
+
+        now = time.monotonic()
+        stale_groups = [g for g in groups if _group_is_stale(g, now)]
+
+        for group in stale_groups:
+            await group.force_reconnect()
+
+        if stale_groups:
+            logger.warning(
+                "websocket_manager.stale_groups_reconnected",
+                count=len(stale_groups),
+                total_groups=len(groups),
+            )
+
+        return len(stale_groups)
 
     async def ready(self) -> bool:
         """Return True if at least one connection group is connected."""

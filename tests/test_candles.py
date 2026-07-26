@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 
 import pytest
@@ -149,6 +150,73 @@ class TestEvictStaleEmitsPartialData:
         evicted = await agg.evict_stale(now_ms=10**9)
         assert evicted == 1  # removed from memory...
         assert len(bus.events) == 0  # ...but nothing meaningful to emit
+
+
+class TestConcurrentInterleavingSafety:
+    """Regression coverage for a real bug: the count_complete closing
+    path used to await self._emit() BEFORE deleting the bar from
+    self._bars, unlike the time_advanced path which (correctly) deletes
+    first. If a second on_candle_closed() call for the SAME
+    (symbol, timeframe) interleaved during that await window -- e.g. a
+    slow event bus subscriber -- it would see the stale bucket still
+    present, pop it out from under the first coroutine via the
+    time_advanced path, and emit it a SECOND time. The first coroutine
+    would then resume and `del self._bars[key]` an already-removed key,
+    raising KeyError.
+
+    Reproduced directly against the pre-fix code before writing this
+    test: double emission + KeyError crash, exactly as described.
+
+    Not reachable today through a single WebSocket connection group's
+    sequential message processing (each publish() is fully awaited
+    before the next message is read), but becomes reachable the moment
+    two groups can ever concurrently deliver the same symbol -- e.g.
+    during a future dynamic-resubscription window."""
+
+    @pytest.mark.asyncio
+    async def test_interleaved_call_during_emit_does_not_double_emit_or_crash(self) -> None:
+        class SteppableBus:
+            """Pauses mid-publish() so a concurrent call can be injected
+            at the exact point the race used to occur."""
+
+            def __init__(self) -> None:
+                self.events: list = []
+                self.paused = asyncio.Event()
+                self.resume = asyncio.Event()
+                self._first = True
+
+            async def publish(self, event) -> None:
+                self.events.append(event)
+                if self._first:
+                    self._first = False
+                    self.paused.set()
+                    await self.resume.wait()
+
+        bus = SteppableBus()
+        agg = CandleAggregator(bus, timeframes=[("5m", 5)])
+
+        for minute in range(4):
+            await agg.on_candle_closed(_make_1m_candle(open_time_ms=minute * 60_000))
+
+        # 5th candle completes the bar -- pauses mid-emit via SteppableBus.
+        task_a = asyncio.create_task(
+            agg.on_candle_closed(_make_1m_candle(open_time_ms=4 * 60_000))
+        )
+        await bus.paused.wait()
+
+        # State must already be cleaned up BEFORE the await -- this is
+        # the actual fix being tested.
+        assert agg.forming_bar_count == 0
+        assert agg._current_open == {}
+
+        # A concurrent candle for the NEXT bucket arrives while task_a
+        # is still suspended mid-emit.
+        await agg.on_candle_closed(_make_1m_candle(open_time_ms=5 * 60_000))
+
+        bus.resume.set()
+        await task_a  # must not raise KeyError
+
+        assert len(bus.events) == 1  # must not be double-emitted
 
 
 class MockEventBus:

@@ -273,21 +273,22 @@ class TestCircuitBreakerHalfOpenSingleTrial:
 
     def test_only_one_caller_is_let_through_during_half_open(self) -> None:
         cb = CircuitBreaker("test", failure_threshold=3, recovery_timeout=0.05)
-        for _ in range(3):
-            cb.record_failure()
-        assert cb.state == CircuitState.OPEN
+        
+        with patch("core.resilience.time.monotonic", return_value=100.0):
+            for _ in range(3):
+                cb.record_failure()
+            assert cb.state == CircuitState.OPEN
 
-        time.sleep(0.06)  # let the cooldown elapse
+        with patch("core.resilience.time.monotonic", return_value=100.06):
+            allowed = 0
+            for _ in range(5):
+                try:
+                    cb.before_call()
+                    allowed += 1
+                except CircuitOpenError:
+                    pass
 
-        allowed = 0
-        for _ in range(5):
-            try:
-                cb.before_call()
-                allowed += 1
-            except CircuitOpenError:
-                pass
-
-        assert allowed == 1
+            assert allowed == 1
 
     def test_trial_slot_frees_up_after_success(self) -> None:
         """Once the trial call's outcome is reported, the gate should
@@ -295,48 +296,53 @@ class TestCircuitBreakerHalfOpenSingleTrial:
         cools down again) should allow exactly one more trial, not stay
         permanently locked from the first trial."""
         cb = CircuitBreaker("test", failure_threshold=1, recovery_timeout=0.05)
-        cb.record_failure()
-        assert cb.state == CircuitState.OPEN
+        
+        with patch("core.resilience.time.monotonic", return_value=100.0):
+            cb.record_failure()
+            assert cb.state == CircuitState.OPEN
 
-        time.sleep(0.06)
-        cb.before_call()  # claims the one trial slot
-        cb.record_success()  # circuit closes, slot released
-        assert cb.state == CircuitState.CLOSED
+        with patch("core.resilience.time.monotonic", return_value=100.06):
+            cb.before_call()  # claims the one trial slot
+            cb.record_success()  # circuit closes, slot released
+            assert cb.state == CircuitState.CLOSED
 
-        cb.before_call()  # normal CLOSED-state call, must not raise
-        cb.record_failure()  # re-opens immediately (threshold=1)
-        assert cb.state == CircuitState.OPEN
+            cb.before_call()  # normal CLOSED-state call, must not raise
+            cb.record_failure()  # re-opens immediately (threshold=1)
+            assert cb.state == CircuitState.OPEN
 
-        time.sleep(0.06)
-        cb.before_call()  # a NEW half-open window's single trial
-        try:
-            cb.before_call()  # a second concurrent caller in this new window
-            raise AssertionError("second caller should have been rejected")
-        except CircuitOpenError:
-            pass
+        with patch("core.resilience.time.monotonic", return_value=100.12):
+            cb.before_call()  # a NEW half-open window's single trial
+            try:
+                cb.before_call()  # a second concurrent caller in this new window
+                raise AssertionError("second caller should have been rejected")
+            except CircuitOpenError:
+                pass
 
     def test_trial_slot_frees_up_after_failure(self) -> None:
         """Same as above, but the trial fails instead of succeeding --
         the circuit re-opens, and the gate must not stay stuck claimed
         forever once that happens."""
         cb = CircuitBreaker("test", failure_threshold=3, recovery_timeout=0.05)
-        for _ in range(3):
-            cb.record_failure()
-        time.sleep(0.06)
+        
+        with patch("core.resilience.time.monotonic", return_value=100.0):
+            for _ in range(3):
+                cb.record_failure()
+            assert cb.state == CircuitState.OPEN
 
-        cb.before_call()  # claims the trial slot
-        cb.record_failure()  # trial failed -- re-opens
-        assert cb.state == CircuitState.OPEN
+        with patch("core.resilience.time.monotonic", return_value=100.06):
+            cb.before_call()  # claims the trial slot
+            cb.record_failure()  # trial failed -- re-opens
+            assert cb.state == CircuitState.OPEN
 
-        time.sleep(0.06)  # next cooldown elapses
-        allowed = 0
-        for _ in range(3):
-            try:
-                cb.before_call()
-                allowed += 1
-            except CircuitOpenError:
-                pass
-        assert allowed == 1  # gate correctly reset, not stuck from before
+        with patch("core.resilience.time.monotonic", return_value=100.12):
+            allowed = 0
+            for _ in range(3):
+                try:
+                    cb.before_call()
+                    allowed += 1
+                except CircuitOpenError:
+                    pass
+            assert allowed == 1  # gate correctly reset, not stuck from before
 
 
 class TestCircuitOpenErrorHierarchy:

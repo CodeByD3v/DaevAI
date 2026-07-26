@@ -53,6 +53,7 @@ _SYMBOL_REFRESH_INTERVAL_S = 15 * 60  # 15 minutes
 _FUNDING_RATE_POLL_INTERVAL_S = 60  # 1 minute
 _OI_POLL_INTERVAL_S = 60  # 1 minute
 _CANDLE_EVICTION_INTERVAL_S = 5 * 60  # 5 minutes -- see CandleAggregator.evict_stale()
+_WS_STALE_RECONNECT_INTERVAL_S = 3 * 60  # 3 minutes -- see WebSocketManager.reconnect_stale_groups()
 
 # ── Open-interest polling budget ─────────────────────────────────────────────
 # Querying OI is one REST call per symbol (weight=1 each). To stay well
@@ -189,6 +190,11 @@ class MarketService:
             name="candle_bar_eviction",
             coro_factory=self._evict_stale_candle_bars,
             interval_seconds=_CANDLE_EVICTION_INTERVAL_S,
+        )
+        self._scheduler.add_job(
+            name="ws_stale_reconnect_check",
+            coro_factory=self._reconnect_stale_websocket_groups,
+            interval_seconds=_WS_STALE_RECONNECT_INTERVAL_S,
         )
         await self._scheduler.start()
         log.info("market_service.scheduler_started")
@@ -442,6 +448,23 @@ class MarketService:
                 "market_service.stale_candle_bars_evicted",
                 count=evicted,
                 remaining=self._candle_aggregator.forming_bar_count,
+            )
+
+    async def _reconnect_stale_websocket_groups(self) -> None:
+        """Periodic watchdog: force-reconnect any WebSocket connection
+        group that's connected but has gone silent (see
+        WebSocketManager.reconnect_stale_groups()). Complements
+        health()'s detection of this state with actual remediation --
+        without this, a stale group would just sit there reporting
+        unhealthy forever, since a socket that's open but silent never
+        raises anything for the existing reconnect-on-error logic to
+        react to.
+        """
+        reconnected = await self._ws_manager.reconnect_stale_groups()
+        if reconnected:
+            log.warning(
+                "market_service.stale_websocket_groups_reconnected",
+                count=reconnected,
             )
 
     # ── internal helpers ─────────────────────────────────────────────────

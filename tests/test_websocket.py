@@ -392,3 +392,99 @@ class TestConcurrentSubscribeIsSafe:
             f"duplicate group IDs found: {group_ids}"
         )
         assert len(manager._groups) == 20
+
+
+class TestReconnectStaleGroups:
+    """Regression coverage for the missing remediation half of stale
+    detection: health()/connection_details() correctly *detect* a
+    connected-but-silent group (see _group_is_stale), but detection
+    alone was never wired to anything that actually fixes it -- a
+    stale group would just sit there reporting unhealthy forever,
+    since a socket that's open but silent never raises any exception
+    for the existing reconnect-on-error logic in _run_loop to react
+    to. reconnect_stale_groups() is the active remediation."""
+
+    @pytest.mark.asyncio
+    async def test_stale_group_gets_force_reconnected(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        import time as _time
+        from unittest.mock import AsyncMock, patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        stale_group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@aggTrade"],
+            event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        stale_group._connected = True
+        stale_group._connected_at = _time.monotonic() - 300  # connected 5 min ago, past the 180s threshold
+        # _last_message_ts stays 0.0 -- exactly the real bug's signature:
+        # socket open, zero messages ever received.
+        manager._groups = [stale_group]
+
+        with patch.object(_ConnectionGroup, "force_reconnect", new=AsyncMock()) as mock_reconnect:
+            reconnected_count = await manager.reconnect_stale_groups()
+
+        assert reconnected_count == 1
+        mock_reconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_healthy_group_is_left_alone(self, mock_bus: MockEventBus) -> None:
+        import time as _time
+        from unittest.mock import AsyncMock, patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        healthy_group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@aggTrade"],
+            event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        healthy_group._connected = True
+        healthy_group._connected_at = _time.monotonic()
+        healthy_group._last_message_ts = _time.monotonic()  # just received data
+        manager._groups = [healthy_group]
+
+        with patch.object(_ConnectionGroup, "force_reconnect", new=AsyncMock()) as mock_reconnect:
+            reconnected_count = await manager.reconnect_stale_groups()
+
+        assert reconnected_count == 0
+        mock_reconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_disconnected_group_is_not_treated_as_stale(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        """A disconnected group is its own separate signal (the existing
+        reconnect-on-error logic already handles it) -- the watchdog
+        should not also try to force-reconnect it."""
+        from unittest.mock import AsyncMock, patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        disconnected_group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@aggTrade"],
+            event_bus=mock_bus,  # type: ignore[arg-type]
+        )
+        disconnected_group._connected = False
+        manager._groups = [disconnected_group]
+
+        with patch.object(_ConnectionGroup, "force_reconnect", new=AsyncMock()) as mock_reconnect:
+            reconnected_count = await manager.reconnect_stale_groups()
+
+        assert reconnected_count == 0
+        mock_reconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_force_reconnect_actually_stops_and_restarts(self) -> None:
+        """force_reconnect() itself -- not just the watchdog that calls
+        it -- must genuinely stop() then start() the group."""
+        from unittest.mock import AsyncMock, patch
+
+        group = _ConnectionGroup(
+            group_id=0, base_url="wss://test", streams=["btcusdt@aggTrade"],
+            event_bus=MockEventBus(),  # type: ignore[arg-type]
+        )
+
+        with patch.object(_ConnectionGroup, "stop", new=AsyncMock()) as mock_stop, \
+             patch.object(_ConnectionGroup, "start", new=lambda self: None):
+            await group.force_reconnect()
+
+        mock_stop.assert_awaited_once()
