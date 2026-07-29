@@ -124,25 +124,49 @@ matters and there's enough data to justify them.
 vector — never a standalone decision-maker. An LLM should not be in the direct
 probabilistic trading-decision path.
 
-**Foundation-model candidates to benchmark, not commit to (added 2026-07-20):**
-Two Google Research releases are worth including in the Phase 7 model bake-off
-alongside the XGBoost/LightGBM baselines above, rather than assumed as replacements
-for them:
+**Foundation-model candidates to benchmark, not commit to (added 2026-07-20,
+updated 2026-07-26):**
+Three releases are worth including in the Phase 7 model bake-off alongside the
+XGBoost/LightGBM baselines above, rather than assumed as replacements for them:
 
-- **TimesFM** (time-series foundation model) as an additional candidate for
-  *Direction prediction*. TimesFM 2.5 produces continuous quantile forecasts rather
-  than point estimates, which maps directly onto the probabilistic output
-  (`P(price moves favorably in horizon H)`) this brain already needs to hand the Risk
-  Service — a closer fit to the required output shape than a plain point-forecast
-  model would be.
+- **Kronos** (github.com/shiyu-coder/Kronos, AAAI 2026, MIT license) as the
+  **highest-priority candidate for *Direction prediction***, ranked above TimesFM
+  below. Unlike TimesFM, Kronos is pretrained specifically on K-line (candlestick)
+  sequences — 12B+ candles across 45 exchanges — rather than a general-purpose time
+  series corpus, and its tokenizer/architecture is built around OHLCV specifically.
+  It also lists volatility forecasting as a first-class downstream task, making it a
+  candidate for *Risk/volatility sizing* too — one model potentially covering two
+  brains. `KronosPredictor` takes a DataFrame of `['open','high','low','close']` +
+  timestamps, close to this project's own `Candle` domain model.
+  Unlike TimesFM/TabFM below, Kronos ships a complete **fine-tuning pipeline** (not
+  zero-shot only) — once Phase 2 (Historical Data Store) provides real accumulated
+  Binance futures history, the released pretrained weights (family from 4.1M to
+  499.2M params, via Hugging Face under NeoQuasar) could be fine-tuned on this
+  project's own data rather than relying on zero-shot general-financial performance.
+  Two caveats specific to Kronos: (1) the 45-exchange training corpus and the
+  officially-documented fine-tuning example both lean equities (Qlib + Chinese
+  A-share market) — how well crypto futures specifically is represented in
+  pretraining is unverified, an empirical question for this project's own data, not
+  an assumption; (2) the provided fine-tuning scripts (`finetune/train_tokenizer.py`,
+  `finetune/train_predictor.py`) are launched via `torchrun --nproc_per_node=NUM_GPUS`
+  — multi-GPU is the assumed baseline for fine-tuning, not an optimization, which cuts
+  against this project's current deferral of GPU infrastructure (see §7). Zero-shot
+  inference alone is comparatively lighter and worth trying first, independent of
+  whether fine-tuning is pursued.
+- **TimesFM** (time-series foundation model) as an additional, lower-priority
+  candidate for *Direction prediction*. TimesFM 2.5 produces continuous quantile
+  forecasts rather than point estimates, which maps directly onto the probabilistic
+  output (`P(price moves favorably in horizon H)`) this brain already needs to hand
+  the Risk Service — a closer fit to the required output shape than a plain
+  point-forecast model would be.
 - **TabFM** (tabular foundation model, released 2026-06-30) as an additional
   candidate for *Regime detection* and *Opportunity ranking*, both of which are
   already tabular classification/regression problems on engineered features — exactly
   TabFM's target shape. Claims zero-shot performance competitive with tuned XGBoost on
   general benchmarks (TabArena).
 
-Neither should be trusted on the strength of published general-purpose benchmarks
-alone:
+None of the three should be trusted on the strength of published general-purpose
+benchmarks alone:
 - TimesFM's pretraining corpus is general time series (web traffic, economics,
   weather-style data), not financial data specifically — crypto futures' fat tails,
   regime shifts, and reflexive dynamics aren't obviously represented in that corpus.
@@ -156,14 +180,19 @@ alone:
   old as of this note) that an independent researcher already found a real bug
   (multi-GPU inference silently forcing incompatible data sharding) — treat as
   actively still settling, not proven.
+- Kronos's caveats are noted inline above (equities-leaning training/example data,
+  GPU-dependent fine-tuning).
 
-Consistent with this project's "infra before intelligence" philosophy: these are
-cheap to *try* once Phase 7 has real feature/label data to bake off against (both are
-zero-shot, so no training investment is required to get a first read), but the
-XGBoost/LightGBM baselines remain the default assumption until a benchmark says
-otherwise. The AI Service's boundary (features in, prediction out, no Binance
-access — see `ARCHITECTURE.md` §5.4) means swapping in either later is a contained
-change, not a redesign, so there's no cost to deferring the actual decision.
+Consistent with this project's "infra before intelligence" philosophy: zero-shot
+inference for all three is cheap to *try* once Phase 7 has real feature/label data to
+bake off against, but the XGBoost/LightGBM baselines remain the default assumption
+until a benchmark says otherwise. Kronos's fine-tuning path is the one exception worth
+flagging separately — it's a genuinely heavier undertaking (real training data volume,
+GPU compute, real wall-clock time with no benchmark published by the authors to
+estimate against) that depends on Phase 2 existing first, not something to schedule
+yet. The AI Service's boundary (features in, prediction out, no Binance access — see
+`ARCHITECTURE.md` §5.4) means swapping any of these in later is a contained change,
+not a redesign, so there's no cost to deferring the actual decision.
 
 ## 5. Free/Open Data Constraint
 
