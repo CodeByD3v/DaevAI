@@ -484,7 +484,112 @@ class TestReconnectStaleGroups:
         )
 
         with patch.object(_ConnectionGroup, "stop", new=AsyncMock()) as mock_stop, \
-             patch.object(_ConnectionGroup, "start", new=lambda self: None):
+             patch.object(_ConnectionGroup, "start", new=lambda self: None) as mock_start:
             await group.force_reconnect()
 
         mock_stop.assert_awaited_once()
+
+
+class TestUnsubscribe:
+    """Regression coverage for the dynamic-subscription gap: unsubscribe()
+    previously didn't exist at all. A delisted symbol's WebSocket
+    subscription would consume a connection slot forever. See
+    MarketService._refresh_symbols() for the caller that exercises this."""
+
+    @pytest.mark.asyncio
+    async def test_unsubscribe_removes_only_the_targeted_symbol(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        manager._running = True
+
+        with patch.object(_ConnectionGroup, "start", new=lambda self: None), \
+             patch.object(_ConnectionGroup, "stop", new=AsyncMock()):
+            await manager.subscribe(["BTCUSDT", "ETHUSDT", "SOLUSDT"], ["aggTrade", "kline_1m"])
+            assert len(manager._groups) == 1
+            assert manager._groups[0].stream_count == 6
+
+            await manager.unsubscribe(["ETHUSDT"], ["aggTrade", "kline_1m"])
+
+        remaining = manager._groups[0].streams
+        assert "ethusdt@aggTrade" not in remaining
+        assert "ethusdt@kline_1m" not in remaining
+        assert "btcusdt@aggTrade" in remaining
+        assert "solusdt@aggTrade" in remaining
+        assert manager._groups[0].stream_count == 4
+        # Removed streams must also be gone from _pending_streams, or a
+        # later resubscribe to the same symbol would be silently
+        # treated as "already pending" and never actually spawn anything.
+        assert "ethusdt@aggTrade" not in manager._pending_streams
+
+    @pytest.mark.asyncio
+    async def test_unsubscribing_every_symbol_in_a_group_removes_the_group(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        manager._running = True
+
+        with patch.object(_ConnectionGroup, "start", new=lambda self: None), \
+             patch.object(_ConnectionGroup, "stop", new=AsyncMock()) as mock_stop:
+            await manager.subscribe(["BTCUSDT"], ["aggTrade", "kline_1m"])
+            assert len(manager._groups) == 1
+
+            await manager.unsubscribe(["BTCUSDT"], ["aggTrade", "kline_1m"])
+
+        assert len(manager._groups) == 0
+        mock_stop.assert_awaited()  # the emptied group was stopped, not left dangling
+
+    @pytest.mark.asyncio
+    async def test_unsubscribe_forces_reconnect_of_the_affected_group(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        """Removing one symbol from a group that still has others left
+        must force-reconnect that group -- otherwise the old URL (which
+        still includes the removed symbol's streams) stays connected
+        and nothing actually changes at the transport level."""
+        from unittest.mock import AsyncMock, patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        manager._running = True
+
+        with patch.object(_ConnectionGroup, "start", new=lambda self: None), \
+             patch.object(_ConnectionGroup, "stop", new=AsyncMock()) as mock_stop:
+            await manager.subscribe(["BTCUSDT", "ETHUSDT"], ["aggTrade"])
+            mock_stop.reset_mock()  # ignore any stop() calls from subscribe itself
+
+            await manager.unsubscribe(["ETHUSDT"], ["aggTrade"])
+
+        # force_reconnect() = stop() + start(); confirming stop() was
+        # called is sufficient evidence the reconnect path fired.
+        mock_stop.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unsubscribing_unknown_symbol_is_a_safe_no_op(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        manager._running = True
+
+        with patch.object(_ConnectionGroup, "start", new=lambda self: None), \
+             patch.object(_ConnectionGroup, "stop", new=AsyncMock()) as mock_stop:
+            await manager.subscribe(["BTCUSDT"], ["aggTrade"])
+            mock_stop.reset_mock()
+
+            await manager.unsubscribe(["NEVERSUBSCRIBEDUSDT"], ["aggTrade"])
+
+        assert len(manager._groups) == 1
+        assert manager._groups[0].stream_count == 1  # untouched
+        mock_stop.assert_not_awaited()  # nothing to reconnect for
+
+    @pytest.mark.asyncio
+    async def test_unsubscribe_empty_symbol_list_is_a_no_op(
+        self, mock_bus: MockEventBus
+    ) -> None:
+        manager = WebSocketManager(event_bus=mock_bus, testnet=True)  # type: ignore[arg-type]
+        await manager.unsubscribe([], ["aggTrade"])  # must not raise on an empty manager

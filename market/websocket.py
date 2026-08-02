@@ -179,19 +179,20 @@ class _ConnectionGroup:
         self._connected = False
         logger.info("connection_group.stopped", group_id=self._group_id)
 
-    async def force_reconnect(self) -> None:
+    async def force_reconnect(self, reason: str = "stale_no_data") -> None:
         """Forcibly close and restart this group's connection, even
         though the socket itself hasn't signalled any problem.
 
-        Exists for exactly one caller: WebSocketManager's stale-group
-        watchdog (see reconnect_stale_groups()). The existing retry
-        logic in _run_loop only ever triggers from a socket-level
-        exception (ConnectionClosed, etc.) -- but "connected, socket
-        healthy, yet Binance has silently stopped pushing data" (see
-        module docstring; this is exactly what happened in a real
-        production run) never raises any such exception. Nothing in
-        _run_loop would ever notice or recover from that on its own;
-        this is the forced escape hatch.
+        Two callers, two different reasons:
+        - WebSocketManager's stale-group watchdog (reconnect_stale_groups()):
+          "connected, socket healthy, yet Binance has silently stopped
+          pushing data" (see module docstring; this is exactly what
+          happened in a real production run) never raises any
+          exception for _run_loop's existing retry logic to catch.
+        - remove_streams(): a symbol was unsubscribed and the only way
+          to actually stop receiving its stream is to reconnect with a
+          URL that no longer includes it (see remove_streams()'s
+          docstring for why).
 
         Implemented as stop() + start() rather than trying to interrupt
         just the inner `async with websockets.connect(...)` block in
@@ -201,16 +202,69 @@ class _ConnectionGroup:
         logger.warning(
             "ws.force_reconnect",
             group_id=self._group_id,
-            reason="stale_no_data",
+            reason=reason,
         )
         await self.stop()
         self.start()
+
+    async def remove_streams(self, stream_names: set[str]) -> set[str]:
+        """Remove the given stream names from this group and force a
+        reconnect so the change actually takes effect.
+
+        Binance's combined-stream URL format bakes the stream list in
+        at connection time (see module docstring) -- there is no way to
+        drop a single stream from an already-open connection the way
+        Binance's separate JSON SUBSCRIBE/UNSUBSCRIBE protocol would
+        allow (this project doesn't implement that protocol; it uses
+        the combined-stream URL method exclusively). The only way to
+        actually stop receiving a stream is to reconnect with a URL
+        that no longer includes it.
+
+        Used by WebSocketManager.unsubscribe() when a symbol is
+        delisted (see MarketService._refresh_symbols()).
+
+        Returns the subset of `stream_names` that were actually present
+        in this group and removed (may be smaller than the input if
+        some were already absent).
+        """
+        actually_removed = set(self._streams) & stream_names
+        if not actually_removed:
+            return set()
+
+        self._streams = [s for s in self._streams if s not in stream_names]
+
+        if self._streams:
+            await self.force_reconnect(reason="streams_unsubscribed")
+        else:
+            # Nothing left in this group -- no point reconnecting for
+            # zero streams, just stop it so it doesn't hold an open
+            # connection for nothing.
+            await self.stop()
+
+        logger.info(
+            "ws.streams_removed",
+            group_id=self._group_id,
+            removed_count=len(actually_removed),
+            remaining_count=len(self._streams),
+        )
+        return actually_removed
 
     # -- properties ----------------------------------------------------------
 
     @property
     def is_connected(self) -> bool:
         return self._connected
+
+    @property
+    def group_id(self) -> int:
+        return self._group_id
+
+    @property
+    def streams(self) -> tuple[str, ...]:
+        """Read-only view of this group's current stream list. Used by
+        WebSocketManager.unsubscribe() to find which group(s) hold a
+        given symbol's streams."""
+        return tuple(self._streams)
 
     @property
     def connected_at(self) -> float:
@@ -500,6 +554,64 @@ class WebSocketManager:
         # If already running, immediately spin up groups for the new streams
         if self._running and new_stream_names:
             await self._spawn_groups(new_stream_names)
+
+    async def unsubscribe(
+        self,
+        symbols: list[str],
+        streams: list[str],
+    ) -> None:
+        """Remove symbol streams from whatever connection group(s)
+        currently hold them.
+
+        Mirrors subscribe()'s signature, but the mechanics are
+        asymmetric: subscribe() can cheaply spawn a brand-new group for
+        genuinely new streams, but removing streams requires finding
+        the existing group that holds them and reconnecting it with a
+        reduced stream list -- see _ConnectionGroup.remove_streams()
+        for why (Binance's combined-stream URL is fixed at connection
+        time).
+
+        Used by MarketService._refresh_symbols() when a symbol is
+        delisted, so its WebSocket subscription doesn't keep consuming
+        a connection slot indefinitely after Binance stops trading it.
+        """
+        stream_names_to_remove = {
+            f"{sym.lower()}@{suffix}" for sym in symbols for suffix in streams
+        }
+        if not stream_names_to_remove:
+            return
+
+        async with self._lock:
+            self._pending_streams -= stream_names_to_remove
+            affected_groups = [
+                g for g in self._groups
+                if stream_names_to_remove & set(g.streams)
+            ]
+
+        total_removed = 0
+        for group in affected_groups:
+            removed = await group.remove_streams(stream_names_to_remove)
+            total_removed += len(removed)
+
+        # Clean up self._groups for anything remove_streams() just
+        # emptied out and stopped -- checked after the fact (rather than
+        # precomputed above) so there's exactly one place that decides
+        # "this group is now empty", not two copies of that condition
+        # that could drift out of sync with each other.
+        async with self._lock:
+            emptied = [g for g in affected_groups if g.stream_count == 0]
+            if emptied:
+                emptied_ids = {g.group_id for g in emptied}
+                self._groups = [g for g in self._groups if g.group_id not in emptied_ids]
+
+        logger.info(
+            "websocket_manager.unsubscribe",
+            requested_symbols=len(symbols),
+            streams_removed=total_removed,
+            groups_affected=len(affected_groups),
+            groups_emptied=len(emptied) if affected_groups else 0,
+            total_pending=len(self._pending_streams),
+        )
 
     # -- service lifecycle ---------------------------------------------------
 

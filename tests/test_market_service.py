@@ -13,6 +13,7 @@ _MAX_OI_SYMBOLS=50 -- ~550 symbols were silently starved).
 from __future__ import annotations
 
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -167,3 +168,195 @@ class TestOpenInterestRotation:
     ) -> None:
         market_service._symbol_registry._symbols = {}
         await market_service._poll_open_interest()  # should just return early, no crash
+
+
+class TestDynamicSubscriptionSync:
+    """Regression coverage for a real, confirmed gap: _refresh_symbols()
+    previously only updated the registry's internal knowledge of which
+    symbols are active -- it never told the WebSocket layer about the
+    change. A newly-listed symbol would never receive a subscription at
+    all (not delayed -- never, until a manual restart), and a delisted
+    symbol's subscription would leak indefinitely. Confirmed by code
+    inspection after a real 24h run where no listing/delisting happened
+    to occur, so the gap was never actually exercised in that data --
+    these tests exercise it directly."""
+
+    @pytest.mark.asyncio
+    async def test_newly_listed_symbol_gets_subscribed(
+        self, market_service: MarketService
+    ) -> None:
+        _seed_symbols(market_service, count=3)  # SYM0000USDT, SYM0001USDT, SYM0002USDT
+
+        subscribed_calls: list[tuple[list[str], list[str]]] = []
+
+        async def fake_subscribe(symbols: list[str], streams: list[str]) -> None:
+            subscribed_calls.append((symbols, streams))
+
+        market_service._ws_manager.subscribe = fake_subscribe  # type: ignore[method-assign]
+        market_service._ws_manager.unsubscribe = AsyncMock()  # type: ignore[method-assign]
+
+        async def fake_refresh() -> None:
+            # Simulate Binance listing a 4th symbol between refresh cycles.
+            _seed_symbols(market_service, count=4)
+
+        market_service._symbol_registry.refresh = fake_refresh  # type: ignore[method-assign]
+
+        await market_service._refresh_symbols()
+
+        assert len(subscribed_calls) == 1
+        symbols, streams = subscribed_calls[0]
+        assert symbols == ["SYM0003USDT"]  # only the newly-listed one, not all 4
+        assert set(streams) == {"aggTrade", "kline_1m"}
+        market_service._ws_manager.unsubscribe.assert_not_awaited()  # nothing delisted
+
+    @pytest.mark.asyncio
+    async def test_delisted_symbol_gets_unsubscribed(
+        self, market_service: MarketService
+    ) -> None:
+        _seed_symbols(market_service, count=4)
+
+        unsubscribed_calls: list[tuple[list[str], list[str]]] = []
+
+        async def fake_unsubscribe(symbols: list[str], streams: list[str]) -> None:
+            unsubscribed_calls.append((symbols, streams))
+
+        market_service._ws_manager.subscribe = AsyncMock()  # type: ignore[method-assign]
+        market_service._ws_manager.unsubscribe = fake_unsubscribe  # type: ignore[method-assign]
+
+        async def fake_refresh() -> None:
+            # Simulate Binance delisting SYM0003USDT.
+            _seed_symbols(market_service, count=3)
+
+        market_service._symbol_registry.refresh = fake_refresh  # type: ignore[method-assign]
+
+        await market_service._refresh_symbols()
+
+        assert len(unsubscribed_calls) == 1
+        symbols, streams = unsubscribed_calls[0]
+        assert symbols == ["SYM0003USDT"]
+        assert set(streams) == {"aggTrade", "kline_1m"}
+        market_service._ws_manager.subscribe.assert_not_awaited()  # nothing newly listed
+
+    @pytest.mark.asyncio
+    async def test_no_change_touches_neither_subscribe_nor_unsubscribe(
+        self, market_service: MarketService
+    ) -> None:
+        """The common case (nothing listed or delisted this cycle)
+        should not call into the WebSocket layer at all -- confirms the
+        fix doesn't add per-cycle overhead when nothing has changed."""
+        _seed_symbols(market_service, count=5)
+
+        market_service._ws_manager.subscribe = AsyncMock()  # type: ignore[method-assign]
+        market_service._ws_manager.unsubscribe = AsyncMock()  # type: ignore[method-assign]
+
+        async def fake_refresh() -> None:
+            pass  # symbol set genuinely unchanged, matching the real 24h run's behavior
+
+        market_service._symbol_registry.refresh = fake_refresh  # type: ignore[method-assign]
+
+        await market_service._refresh_symbols()
+
+        market_service._ws_manager.subscribe.assert_not_awaited()
+        market_service._ws_manager.unsubscribe.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_simultaneous_listing_and_delisting_both_handled(
+        self, market_service: MarketService
+    ) -> None:
+        """One refresh cycle can see both a new listing AND a delisting
+        at once -- both must be handled, independently, in the same call."""
+        market_service._symbol_registry._symbols = {
+            "BTCUSDT": _make_symbol("BTCUSDT"),
+            "OLDCOIN USDT".replace(" ", ""): _make_symbol("OLDCOINUSDT"),
+        }
+
+        subscribed: list[list[str]] = []
+        unsubscribed: list[list[str]] = []
+
+        async def fake_subscribe(symbols: list[str], streams: list[str]) -> None:
+            subscribed.append(symbols)
+
+        async def fake_unsubscribe(symbols: list[str], streams: list[str]) -> None:
+            unsubscribed.append(symbols)
+
+        market_service._ws_manager.subscribe = fake_subscribe  # type: ignore[method-assign]
+        market_service._ws_manager.unsubscribe = fake_unsubscribe  # type: ignore[method-assign]
+
+        async def fake_refresh() -> None:
+            # BTCUSDT stays, OLDCOINUSDT delisted, NEWCOINUSDT listed.
+            market_service._symbol_registry._symbols = {
+                "BTCUSDT": _make_symbol("BTCUSDT"),
+                "NEWCOINUSDT": _make_symbol("NEWCOINUSDT"),
+            }
+
+        market_service._symbol_registry.refresh = fake_refresh  # type: ignore[method-assign]
+
+        await market_service._refresh_symbols()
+
+        assert subscribed == [["NEWCOINUSDT"]]
+        assert unsubscribed == [["OLDCOINUSDT"]]
+
+    @pytest.mark.asyncio
+    async def test_subscribe_failure_does_not_crash_refresh_job(
+        self, market_service: MarketService
+    ) -> None:
+        """A failure calling subscribe() (e.g. a transient issue in the
+        WebSocket layer) must not propagate and kill the scheduled
+        refresh job -- matches the resilience pattern used everywhere
+        else in this file (funding rate poll, OI poll, etc.)."""
+        _seed_symbols(market_service, count=1)
+
+        async def failing_subscribe(symbols: list[str], streams: list[str]) -> None:
+            raise RuntimeError("simulated WebSocket layer failure")
+
+        market_service._ws_manager.subscribe = failing_subscribe  # type: ignore[method-assign]
+        market_service._ws_manager.unsubscribe = AsyncMock()  # type: ignore[method-assign]
+
+        async def fake_refresh() -> None:
+            _seed_symbols(market_service, count=2)
+
+        market_service._symbol_registry.refresh = fake_refresh  # type: ignore[method-assign]
+
+        await market_service._refresh_symbols()  # must not raise
+
+    @pytest.mark.asyncio
+    async def test_unsubscribe_failure_does_not_crash_refresh_job(
+        self, market_service: MarketService
+    ) -> None:
+        _seed_symbols(market_service, count=2)
+
+        async def failing_unsubscribe(symbols: list[str], streams: list[str]) -> None:
+            raise RuntimeError("simulated WebSocket layer failure")
+
+        market_service._ws_manager.subscribe = AsyncMock()  # type: ignore[method-assign]
+        market_service._ws_manager.unsubscribe = failing_unsubscribe  # type: ignore[method-assign]
+
+        async def fake_refresh() -> None:
+            _seed_symbols(market_service, count=1)
+
+        market_service._symbol_registry.refresh = fake_refresh  # type: ignore[method-assign]
+
+        await market_service._refresh_symbols()  # must not raise
+
+    @pytest.mark.asyncio
+    async def test_registry_refresh_failure_skips_diff_entirely(
+        self, market_service: MarketService
+    ) -> None:
+        """If refresh() itself fails (e.g. Binance unreachable), the
+        diff must not run at all -- there's nothing valid to diff
+        against, and the old symbol set (and its subscriptions) should
+        simply remain untouched until the next successful refresh."""
+        _seed_symbols(market_service, count=2)
+
+        market_service._ws_manager.subscribe = AsyncMock()  # type: ignore[method-assign]
+        market_service._ws_manager.unsubscribe = AsyncMock()  # type: ignore[method-assign]
+
+        async def failing_refresh() -> None:
+            raise RuntimeError("simulated Binance unreachable")
+
+        market_service._symbol_registry.refresh = failing_refresh  # type: ignore[method-assign]
+
+        await market_service._refresh_symbols()  # must not raise
+
+        market_service._ws_manager.subscribe.assert_not_awaited()
+        market_service._ws_manager.unsubscribe.assert_not_awaited()

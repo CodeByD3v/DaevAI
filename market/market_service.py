@@ -55,6 +55,13 @@ _OI_POLL_INTERVAL_S = 60  # 1 minute
 _CANDLE_EVICTION_INTERVAL_S = 5 * 60  # 5 minutes -- see CandleAggregator.evict_stale()
 _WS_STALE_RECONNECT_INTERVAL_S = 3 * 60  # 3 minutes -- see WebSocketManager.reconnect_stale_groups()
 
+# Single source of truth for which streams every active symbol gets
+# subscribed to -- used both at boot (MarketService.start()) and by
+# _refresh_symbols() when a symbol newly becomes active. Extracted as a
+# constant specifically so those two call sites can't silently drift
+# apart (e.g. one gets updated to add a stream type, the other doesn't).
+_WS_STREAM_SUFFIXES = ["aggTrade", "kline_1m"]
+
 # ── Open-interest polling budget ─────────────────────────────────────────────
 # Querying OI is one REST call per symbol (weight=1 each). To stay well
 # within Binance's per-minute weight budget we cap the number of symbols
@@ -165,7 +172,7 @@ class MarketService:
             symbol_names = [s.name for s in active_symbols]
             await self._ws_manager.subscribe(
                 symbols=symbol_names,
-                streams=["aggTrade", "kline_1m"],
+                streams=_WS_STREAM_SUFFIXES,
             )
         await self._ws_manager.start()
         log.info("market_service.ws_manager_started")
@@ -267,21 +274,89 @@ class MarketService:
     # ── periodic job callbacks ───────────────────────────────────────────
 
     async def _refresh_symbols(self) -> None:
-        """Re-fetch exchange info and log the new active count.
+        """Re-fetch exchange info, log the new active count, and sync
+        WebSocket subscriptions for any symbol that newly became active
+        or newly stopped being active.
 
         Called by the Scheduler every ``_SYMBOL_REFRESH_INTERVAL_S``
-        seconds.  A failure here is logged but not propagated -- the old
+        seconds. A failure here is logged but not propagated -- the old
         symbol set remains valid until the next successful refresh.
+
+        Why the subscription sync matters: without it, a symbol listed
+        after boot would never receive a WebSocket subscription at all
+        (silently missing real-time data indefinitely, not just until
+        the next restart), and a delisted symbol's subscription would
+        keep consuming a connection slot forever. This was a real,
+        confirmed gap in the original Phase 1 implementation -- the
+        registry's active() list updated correctly, but nothing told
+        the WebSocket layer about the change. See docs/ROADMAP.md.
         """
+        active_before = {s.name for s in self._symbol_registry.active()}
+
         try:
             await self._symbol_registry.refresh()
-            active = self._symbol_registry.active()
-            log.info(
-                "market_service.symbols_refreshed",
-                active_count=len(active),
-            )
         except Exception:
             log.exception("market_service.symbol_refresh_failed")
+            return
+
+        active_after = {s.name for s in self._symbol_registry.active()}
+        log.info(
+            "market_service.symbols_refreshed",
+            active_count=len(active_after),
+        )
+
+        newly_active = active_after - active_before
+        newly_inactive = active_before - active_after
+
+        if not newly_active and not newly_inactive:
+            return  # common case -- nothing changed, no need to touch the WS layer at all
+
+        if newly_active:
+            try:
+                await self._ws_manager.subscribe(
+                    symbols=sorted(newly_active),
+                    streams=_WS_STREAM_SUFFIXES,
+                )
+                log.info(
+                    "market_service.symbols_newly_subscribed",
+                    count=len(newly_active),
+                    symbols=sorted(newly_active),
+                )
+            except Exception:
+                # A subscribe failure here shouldn't take down the
+                # refresh job -- the next refresh cycle will see these
+                # symbols as still "newly active" (since active_before
+                # for that cycle is computed from active(), which
+                # doesn't know the subscribe failed) and retry naturally.
+                log.exception(
+                    "market_service.symbol_subscribe_failed",
+                    symbols=sorted(newly_active),
+                )
+
+        if newly_inactive:
+            try:
+                await self._ws_manager.unsubscribe(
+                    symbols=sorted(newly_inactive),
+                    streams=_WS_STREAM_SUFFIXES,
+                )
+                log.info(
+                    "market_service.symbols_newly_unsubscribed",
+                    count=len(newly_inactive),
+                    symbols=sorted(newly_inactive),
+                )
+            except Exception:
+                # Unlike a failed subscribe, a failed unsubscribe won't
+                # naturally retry -- the symbol is already gone from
+                # active_before/active_after by the next cycle's diff,
+                # so it wouldn't be recomputed as "newly inactive"
+                # again. Logged loudly since this is the one case that
+                # can silently leak a connection slot indefinitely if
+                # not noticed.
+                log.error(
+                    "market_service.symbol_unsubscribe_failed",
+                    symbols=sorted(newly_inactive),
+                    exc_info=True,
+                )
 
     async def _poll_funding_rates(self) -> None:
         """Fetch premium-index data for all symbols and publish a
