@@ -171,17 +171,21 @@ async def _backfill_symbol(
         if not raw:
             break
 
+        # Separate variables per branch: the two parsers return different
+        # event types, and reusing one name makes older mypy versions
+        # reject the second assignment (and the upsert calls).
         if data_type == "mark_price":
-            events = _parse_mark_price_klines(symbol, timeframe, raw)
+            mark_events = _parse_mark_price_klines(symbol, timeframe, raw)
+            if mark_events:
+                async with database.session() as session:
+                    await repository.upsert_mark_price_klines(session, mark_events)
+                total_written += len(mark_events)
         else:
-            events = _parse_klines(symbol, timeframe, raw)
-        if events:
-            async with database.session() as session:
-                if data_type == "mark_price":
-                    await repository.upsert_mark_price_klines(session, events)
-                else:
-                    await repository.upsert_candles(session, events)
-            total_written += len(events)
+            candle_events = _parse_klines(symbol, timeframe, raw)
+            if candle_events:
+                async with database.session() as session:
+                    await repository.upsert_candles(session, candle_events)
+                total_written += len(candle_events)
 
         last_open_time = int(raw[-1][0])
         next_cursor = last_open_time + bar_ms

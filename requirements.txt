@@ -11,6 +11,7 @@ python-binance>=1.0.19
 
 # ── Database ─────────────────────────────────────────────────
 sqlalchemy>=2.0
+greenlet>=3.0        # required by SQLAlchemy's asyncio engine; SQLAlchemy 2.1+ no longer installs it automatically
 asyncpg>=0.29
 alembic>=1.13
 aiosqlite>=0.20   # dev/test only -- lets Phase 0 be smoke-tested without Postgres running

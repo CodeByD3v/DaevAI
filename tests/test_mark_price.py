@@ -357,3 +357,64 @@ class TestParseMarkPriceKlines:
 
     def test_empty(self) -> None:
         assert _parse_mark_price_klines("BTCUSDT", "1h", []) == []
+
+
+# ── Watchdog: stale Mark Price stream must be remediated, not just reported ──
+
+
+class TestMarkPriceStreamWatchdog:
+    @staticmethod
+    def _make_stale(mgr: WebSocketManager) -> None:
+        import time
+
+        s = mgr._mark_price_stream
+        s._connected = True
+        s._connected_at = time.monotonic() - 1000
+        s._last_message_ts = time.monotonic() - 1000
+
+    async def test_stale_stream_is_force_reconnected(self, monkeypatch) -> None:
+        mgr = WebSocketManager(event_bus=_Bus(), testnet=True)  # type: ignore[arg-type]
+        mgr._running = True
+        self._make_stale(mgr)
+        fr = AsyncMock()
+        monkeypatch.setattr(_MarkPriceStream, "force_reconnect", fr)
+
+        assert await mgr.reconnect_stale_groups() == 1
+        fr.assert_awaited_once()
+
+    async def test_healthy_stream_left_alone(self, monkeypatch) -> None:
+        import time
+
+        mgr = WebSocketManager(event_bus=_Bus(), testnet=True)  # type: ignore[arg-type]
+        mgr._running = True
+        s = mgr._mark_price_stream
+        s._connected = True
+        s._connected_at = time.monotonic()
+        s._last_message_ts = time.monotonic()
+        fr = AsyncMock()
+        monkeypatch.setattr(_MarkPriceStream, "force_reconnect", fr)
+
+        assert await mgr.reconnect_stale_groups() == 0
+        fr.assert_not_awaited()
+
+    async def test_not_touched_when_manager_stopped(self, monkeypatch) -> None:
+        mgr = WebSocketManager(event_bus=_Bus(), testnet=True)  # type: ignore[arg-type]
+        mgr._running = False
+        self._make_stale(mgr)
+        fr = AsyncMock()
+        monkeypatch.setattr(_MarkPriceStream, "force_reconnect", fr)
+
+        assert await mgr.reconnect_stale_groups() == 0
+        fr.assert_not_awaited()
+
+    async def test_force_reconnect_is_stop_then_start(self, monkeypatch) -> None:
+        order: list[str] = []
+        stream = _MarkPriceStream("wss://test", _Bus())  # type: ignore[arg-type]
+
+        async def fake_stop(self) -> None:
+            order.append("stop")
+
+        monkeypatch.setattr(_MarkPriceStream, "stop", fake_stop)
+        monkeypatch.setattr(_MarkPriceStream, "start", lambda self: order.append("start"))
+        await stream.force_reconnect()
+        assert order == ["stop", "start"]

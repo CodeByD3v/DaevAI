@@ -565,6 +565,18 @@ class _MarkPriceStream:
         self._connected = False
         logger.info("mark_price_stream.stopped")
 
+    async def force_reconnect(self, reason: str = "stale_no_data") -> None:
+        """Close and restart the connection even though the socket never
+        signalled a problem -- the same "connected but silent" failure
+        _ConnectionGroup.force_reconnect() exists for. Called by
+        WebSocketManager.reconnect_stale_groups(). stop() + start()
+        rather than interrupting the inner connect block in place, for
+        the same reason as _ConnectionGroup: reuses the already-tested
+        lifecycle methods."""
+        logger.warning("mark_price_stream.force_reconnect", reason=reason)
+        await self.stop()
+        self.start()
+
     # -- properties ----------------------------------------------------------
 
     @property
@@ -1053,8 +1065,9 @@ class WebSocketManager:
         every message -- staleness here is measured in minutes, so a
         periodic sweep loses nothing.
 
-        Returns the number of groups force-reconnected (0 in the
-        healthy case, which is the expected/common return value).
+        Returns the number of connections force-reconnected -- stale
+        per-symbol groups plus the Mark Price stream if it was stale
+        (0 in the healthy case, which is the expected/common return value).
         """
         async with self._lock:
             groups = list(self._groups)
@@ -1072,7 +1085,18 @@ class WebSocketManager:
                 total_groups=len(groups),
             )
 
-        return len(stale_groups)
+        # The Mark Price array stream is not in `_groups` (see
+        # _MARK_PRICE_ARR_STREAM's comment), so it has to be swept
+        # explicitly -- otherwise its staleness would be *reported* by
+        # mark_price_stream_health() but never *fixed*, the exact gap
+        # this method exists to close for the per-symbol groups. Only
+        # while running: after stop() it is intentionally disconnected.
+        mark_stale = self._running and _stream_is_stale(self._mark_price_stream, now)
+        if mark_stale:
+            await self._mark_price_stream.force_reconnect()
+            logger.warning("websocket_manager.mark_price_stream_reconnected")
+
+        return len(stale_groups) + (1 if mark_stale else 0)
 
     async def ready(self) -> bool:
         """Return True if at least one connection group is connected."""
