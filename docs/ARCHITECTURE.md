@@ -169,14 +169,25 @@ bus, and keeps business logic testable without spinning up a service.
 - `rest_client.py` — wrapped REST client with Binance weight-based rate-limit
   awareness, retry with jitter, circuit breaker.
 - `websocket.py` — auto-reconnecting WS manager, heartbeat monitoring, subscription
-  batching across many symbol streams within Binance's connection limits.
+  batching across many symbol streams within Binance's connection limits. Also owns
+  one dedicated, ungrouped connection to the all-symbols Mark Price array stream
+  (`!markPrice@arr`) — kept separate from the per-symbol `aggTrade`/`kline_1m`
+  groups because it is not symbol-scoped and its payload is a JSON array.
 - `symbols.py` — registry of active/delisted futures pairs and contract specs (tick
   size, lot size, leverage tiers), refreshed periodically, never hardcoded.
 - `orderbook.py` — depth snapshot + diff reconciliation.
 - `candles.py` — OHLCV aggregation across timeframes.
 
 **Publishes:** `MarketTickEvent`, `CandleClosedEvent`, `FundingRateEvent`,
-`OpenInterestEvent`, `OrderBookUpdateEvent`.
+`OpenInterestEvent`, `MarkPriceUpdateEvent`, `OrderBookUpdateEvent`.
+
+**Two price series, never interchangeable.** `MarketTickEvent`/`CandleClosedEvent`
+carry **Last Price** (what trades executed at). `MarkPriceUpdateEvent` carries
+**Mark Price** (+ Index Price) — the value Binance itself uses for margin ratio,
+unrealized PnL and liquidation. Mark Price arrives from two sources feeding the same
+event type: the 60s `/fapi/v1/premiumIndex` poll (which also yields funding rate, one
+call, two events) and the ~3s `!markPrice@arr` WebSocket stream. See `DESIGN.md` §9
+for which downstream service must use which.
 
 ### 5.2 Feature Service
 Consumes market events, computes and publishes feature vectors. Knows nothing about
@@ -215,11 +226,15 @@ CandidateSignalEvent → Position Size → Leverage → Exposure Check → Appro
 Owns: max risk per trade, max daily loss, max concurrent positions, stop-loss/
 take-profit calculation, exposure limits per symbol and per correlated group.
 
+Margin health and distance-to-liquidation are evaluated on **Mark Price**, not Last
+Price (`DESIGN.md` §9).
+
 **Publishes:** `ApprovedOrderEvent` or `RejectedSignalEvent` (with reason, for audit).
 
 ### 5.6 Portfolio Service
 Tracks balance, equity, margin, open positions, realized/unrealized PnL. Read model
-for Risk Service and Analytics/Dashboard.
+for Risk Service and Analytics/Dashboard. Margin-relevant PnL is computed on Mark
+Price (`DESIGN.md` §9).
 
 ### 5.7 Execution Service
 **The only service allowed to hold Binance API keys and place orders.**
@@ -229,6 +244,9 @@ ApprovedOrderEvent → Binance API → Track Fill Status → Update Position →
 ```
 
 Handles idempotency (dedupe retries), partial fills, and order state reconciliation.
+Stop-loss/take-profit triggers should use Binance's mark-price working type rather
+than last price, so a transient wick can't stop out a position the exchange itself
+considers safe (`DESIGN.md` §9).
 
 **Publishes:** `OrderPlacedEvent`, `OrderFilledEvent`, `OrderFailedEvent`,
 `PositionClosedEvent`.
@@ -278,10 +296,17 @@ Core tables (see `storage/` for SQLAlchemy models):
 
 ```
 candles          trades            funding_rates
-open_interest    signals           predictions
-features         orders            positions
-executions       decision_audit    model_registry
+open_interest    mark_prices       mark_price_klines
+signals          predictions       features
+orders           positions         executions
+decision_audit   model_registry
 ```
+
+The first six are implemented (Phase 2). `candles`/`trades` carry **Last Price**;
+`mark_prices` (live snapshots, REST + WebSocket sources) and `mark_price_klines`
+(historical OHLC backfilled from `/fapi/v1/markPriceKlines`) carry **Mark Price**.
+They are deliberately separate tables, not columns on `candles`, so the two series
+stay independently queryable.
 
 Design notes:
 - Partition high-volume tables (`candles`, `trades`) by symbol/date from day one so a

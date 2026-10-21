@@ -31,7 +31,12 @@ from core.events import EventBus, Publisher
 from core.health import HealthStatus
 from core.logging import get_logger
 from market.candles import CandleAggregator
-from market.events import CandleClosedEvent, FundingRateEvent, OpenInterestEvent
+from market.events import (
+    CandleClosedEvent,
+    FundingRateEvent,
+    MarkPriceUpdateEvent,
+    OpenInterestEvent,
+)
 from market.rest_client import BinanceRestClient
 from market.symbols import SymbolRegistry
 
@@ -184,8 +189,8 @@ class MarketService:
             interval_seconds=_SYMBOL_REFRESH_INTERVAL_S,
         )
         self._scheduler.add_job(
-            name="funding_rate_poll",
-            coro_factory=self._poll_funding_rates,
+            name="premium_index_poll",  # funding rate + mark/index price, one call -- see _poll_premium_index
+            coro_factory=self._poll_premium_index,
             interval_seconds=_FUNDING_RATE_POLL_INTERVAL_S,
         )
         self._scheduler.add_job(
@@ -236,12 +241,28 @@ class MarketService:
         operators can pinpoint the problem without grepping for four separate
         health keys.
         """
-        sub_healths = await asyncio.gather(
-            self._rest_client.health(),
-            self._symbol_registry.health(),
-            self._ws_manager.health(),
-            return_exceptions=True,
+        sub_healths: list[HealthStatus | BaseException] = list(
+            await asyncio.gather(
+                self._rest_client.health(),
+                self._symbol_registry.health(),
+                self._ws_manager.health(),
+                return_exceptions=True,
+            )
         )
+
+        # mark_price_stream_health() is synchronous (see
+        # WebSocketManager.mark_price_stream_health()'s docstring for
+        # why it's kept separate from the three async calls above
+        # rather than folded into ws_manager.health()'s existing,
+        # tested rollup) -- called directly rather than through
+        # gather(), and wrapped in try/except so a bug in it can never
+        # take down the rest of this aggregate the way an unhandled
+        # exception from an async call would otherwise be caught by
+        # return_exceptions=True above.
+        try:
+            sub_healths.append(self._ws_manager.mark_price_stream_health())
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
+            sub_healths.append(exc)
 
         unhealthy: list[str] = []
         details: list[str] = []
@@ -358,22 +379,32 @@ class MarketService:
                     exc_info=True,
                 )
 
-    async def _poll_funding_rates(self) -> None:
-        """Fetch premium-index data for all symbols and publish a
-        :class:`FundingRateEvent` for each.
+    async def _poll_premium_index(self) -> None:
+        """Fetch premium-index data for all symbols and publish both a
+        :class:`FundingRateEvent` AND a :class:`MarkPriceUpdateEvent`
+        for each -- one REST call, two events, zero extra API weight.
 
         Uses the ``/fapi/v1/premiumIndex`` endpoint (weight=10 for the
-        all-symbols variant).  Each entry in the response array contains
-        ``lastFundingRate``, ``nextFundingTime``, and ``time``; we
-        convert to Decimal and emit on the event bus for downstream
-        consumers (feature engineering, dashboard, etc.).
+        all-symbols variant). Each entry in the response array contains
+        ``markPrice``, ``indexPrice``, ``estimatedSettlePrice``,
+        ``lastFundingRate``, ``nextFundingTime``, and ``time``.
+
+        Historically this method (then named ``_poll_funding_rates``)
+        extracted only ``lastFundingRate`` and silently discarded
+        ``markPrice``/``indexPrice`` -- a real gap, since Binance's own
+        liquidation engine and margin-ratio calculations are driven by
+        Mark Price, not the Last (traded) Price this service already
+        captures via ``aggTrade``/``kline_1m`` (see
+        :class:`market.events.MarkPriceUpdateEvent` and
+        docs/DESIGN.md §9). Fixed here by publishing both events from
+        the one response instead of adding a second REST call.
         """
         try:
             records: list[dict] = await self._rest_client.get(
                 _PREMIUM_INDEX_PATH, weight=_PREMIUM_INDEX_WEIGHT,
             )
         except Exception:
-            log.exception("market_service.funding_rate_poll_failed")
+            log.exception("market_service.premium_index_poll_failed")
             return
 
         if not isinstance(records, list):
@@ -381,11 +412,12 @@ class MarketService:
             # "msg": "..."}) on some failure modes instead of raising an
             # HTTP error status -- treat that the same as a failed poll
             # rather than iterating over its keys as if they were records.
-            log.warning("market_service.funding_rate_poll_unexpected_shape", response=str(records)[:200])
+            log.warning("market_service.premium_index_poll_unexpected_shape", response=str(records)[:200])
             return
 
         now_ms = int(time.time() * 1000)
-        published = 0
+        funding_published = 0
+        mark_price_published = 0
 
         for record in records:
             try:
@@ -394,15 +426,15 @@ class MarketService:
                 funding_time = int(record.get("time", now_ms))
                 next_funding_time = int(record.get("nextFundingTime", 0))
 
-                event = FundingRateEvent(
+                funding_event = FundingRateEvent(
                     symbol=symbol,
                     funding_rate=funding_rate,
                     funding_time_ms=funding_time,
                     next_funding_time_ms=next_funding_time,
                     timestamp_ms=now_ms,
                 )
-                await self._event_bus.publish(event)
-                published += 1
+                await self._event_bus.publish(funding_event)
+                funding_published += 1
             except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
                 # `record` is exactly the thing that just failed to behave
                 # like a dict -- don't assume it still is one here. If
@@ -416,10 +448,38 @@ class MarketService:
                     symbol=symbol_hint,
                     error=str(exc),
                 )
+                continue  # mark price extraction below needs `symbol` too -- skip this record entirely
+
+            try:
+                # estimatedSettlePrice only has real meaning for
+                # delivery/quarterly contracts; Binance includes it for
+                # perpetuals too (typically equal to markPrice there),
+                # and we carry it through at no extra cost rather than
+                # dropping another field this response already gives us.
+                mark_price = Decimal(record.get("markPrice", "0"))
+                index_price = Decimal(record.get("indexPrice", "0"))
+                estimated_settle_price = Decimal(record.get("estimatedSettlePrice", "0"))
+
+                mark_price_event = MarkPriceUpdateEvent(
+                    symbol=symbol,
+                    mark_price=mark_price,
+                    index_price=index_price,
+                    estimated_settle_price=estimated_settle_price,
+                    timestamp_ms=now_ms,
+                )
+                await self._event_bus.publish(mark_price_event)
+                mark_price_published += 1
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                log.debug(
+                    "market_service.mark_price_skip",
+                    symbol=symbol,
+                    error=str(exc),
+                )
 
         log.debug(
-            "market_service.funding_rates_published",
-            count=published,
+            "market_service.premium_index_published",
+            funding_rates=funding_published,
+            mark_prices=mark_price_published,
             total=len(records),
         )
 
@@ -482,7 +542,7 @@ class MarketService:
                 # A rough notional estimate requires a price, which we may
                 # not have from this endpoint.  We default to 0 and let
                 # downstream consumers enrich if they have a price feed.
-                oi_value = Decimal("0")
+                oi_value = Decimal(0)
 
                 event = OpenInterestEvent(
                     symbol=sym.name,

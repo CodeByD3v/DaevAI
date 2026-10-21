@@ -237,3 +237,59 @@ for each phase.
   through Risk, regardless of model confidence.
 - A global kill switch exists outside the normal event flow specifically so it still
   works if something else is degraded (see `ARCHITECTURE.md` §8).
+
+## 9. Last Price vs. Mark Price
+
+Binance Futures exposes two different "prices" for a contract, and conflating them is a
+real safety bug, not a cosmetic one:
+
+- **Last Price** — the price of the most recent trade. Moves with every print, so a
+  thin-book wick or flash crash moves it instantly.
+- **Mark Price** — Binance's fair-value estimate, derived from the Index Price (spot
+  across several exchanges) plus a funding-basis term. It is deliberately resistant to
+  single-venue manipulation and wicks. **Margin ratio, unrealized PnL and liquidation on
+  Binance Futures are driven by Mark Price, not Last Price.**
+
+A system that evaluates risk on Last Price can declare a position "in danger" (and fire
+defensive routines) during a wick Binance itself ignores — or fail to see danger that
+Mark Price already reflects.
+
+### What each module must use
+
+| Module | Price | Why |
+|---|---|---|
+| Portfolio (Phase 5) | **Mark** | Margin ratio, free margin, unrealized PnL |
+| Risk (Phase 5) | **Mark** | Distance to liquidation; liquidation is mark-triggered |
+| Execution (Phase 6) | **Both** | Fills happen at traded/market price; stop triggers should use Binance's mark-price working type to avoid wick stop-outs |
+| Feature Service (Phase 7) | **Both** | Basis (`Last − Mark`) and `Mark − Index` are candidate signals for crowded positioning |
+| Backtest / Paper (Phases 3–4) | **Both** | Simulate fills on Last; check margin calls and liquidations on Mark |
+
+### What is collected (Phase 2)
+
+- `mark_prices` — live snapshots of mark/index/estimated-settle price. Two sources into
+  one event type (`MarkPriceUpdateEvent`): the 60s `premiumIndex` REST poll (the same call
+  that yields funding rate; previously `markPrice`/`indexPrice` were fetched and
+  discarded) and the all-symbols `!markPrice@arr` WebSocket stream (~3s cadence; one
+  stream for every symbol rather than ~400 per-symbol `@markPrice` streams, to stay
+  inside the per-connection stream budget).
+- `mark_price_klines` — historical Mark Price OHLC via
+  `python tools/backfill_history.py --data-type mark_price`. Unlike funding rate and open
+  interest, Binance serves this retroactively, so backtests are not limited to "since
+  we started recording".
+
+### Deliberately deferred (decide when the phase is built)
+
+Not implemented now, recorded so the decision isn't lost: an `Order.trigger_type`
+(mark vs. contract price) field, splitting `Position.unrealized_pnl` into mark-based and
+last-based variants, and the margin/liquidation logic in `risk/`. `risk/engine.py`,
+`execution/` and `backtest/` are still stubs; shaping those fields before their real
+consumers exist would be guesswork. What *could not* wait was the data: Mark Price
+history cannot be recovered for a period in which it was never stored.
+
+### Known unverified assumption
+
+The `!markPrice@arr` stream is connected on the same routed `/market` path as
+`aggTrade`/`kline`. Binance's 2026-04-23 routing change documents that path explicitly
+for those streams but not as explicitly for mark price. If the stream never connects or
+never receives data, try `/public/stream?streams=!markPrice@arr` first. The REST poll
+and the backfill are unaffected either way.

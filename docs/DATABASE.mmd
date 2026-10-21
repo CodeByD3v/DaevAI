@@ -1,0 +1,125 @@
+erDiagram
+%% DaevAI -- database entity-relationship diagram (Mermaid)
+
+%% Render: paste into https://mermaid.live, or open in any Mermaid-aware
+%% viewer (GitHub, VS Code "Mermaid Preview" extension, etc).
+
+%% Source of truth: storage/models.py (ORM) and
+%% storage/migrations/versions/ (actual DDL). If they disagree with this
+%% file, they win -- update this file.
+
+%% READ THIS FIRST -- how "relations" work here
+%% --------------------------------------------
+%% There are NO foreign keys in the database. The six implemented tables
+%% are independent, append-only market-data series. They are related only
+%% by sharing the same `symbol` value (e.g. "BTCUSDT"), which is a
+%% *logical* join key, not an enforced constraint. There is also no
+%% `symbols` table: the symbol list/contract specs live in memory in
+%% market/symbols.py (SymbolRegistry), refreshed from Binance every 15 min.
+%% Dotted lines below = logical link by `symbol`; no FK exists.
+%% A symbol that is delisted keeps its history rows -- nothing cascades.
+
+%% Partitioning (Postgres only, see storage/partitions.py)
+%% -------------------------------------------------------
+%% candles : RANGE by open_time_ms, one partition per calendar month
+%% trades  : RANGE by timestamp_ms, one partition per calendar month
+%% The other four tables are plain (unpartitioned).
+%% Postgres requires the partition key inside the primary key, which is
+%% why trades' PK includes timestamp_ms.
+
+%% Conventions
+%% -----------
+%% *_ms columns are Unix epoch MILLISECONDS (UTC), as Binance sends them.
+%% Prices/quantities are NUMERIC (exact decimal, never float).
+%% Every write is INSERT ... ON CONFLICT DO NOTHING on the primary key,
+%% so replays / re-run backfills never create duplicates.
+
+    %% ------------------------------------------------------------------
+    %% Logical hub -- NOT a table (in-memory SymbolRegistry)
+    %% ------------------------------------------------------------------
+    symbol_registry {
+        string symbol "e.g. BTCUSDT -- logical key only, NOT a DB table"
+    }
+
+    %% ------------------------------------------------------------------
+    %% LAST PRICE series (what trades actually executed at)
+    %% ------------------------------------------------------------------
+    candles {
+        varchar symbol PK "32 chars"
+        varchar timeframe PK "1m, 5m, 15m, 1h, 4h"
+        bigint open_time_ms PK "bar open, epoch ms; PARTITION KEY (monthly)"
+        numeric open "24,10"
+        numeric high "24,10"
+        numeric low "24,10"
+        numeric close "24,10"
+        numeric volume "base-asset volume"
+        numeric quote_volume "USDT volume, default 0"
+        int trade_count "default 0"
+    }
+
+    trades {
+        varchar symbol PK
+        bigint trade_id PK "Binance aggTrade id"
+        bigint timestamp_ms PK "epoch ms; PARTITION KEY (monthly)"
+        numeric price "24,10"
+        numeric quantity "24,10"
+        boolean is_buyer_maker "true = seller was the aggressor"
+    }
+
+    %% ------------------------------------------------------------------
+    %% MARK PRICE series (what Binance uses for margin + liquidation)
+    %% Kept separate from candles/trades on purpose -- see DESIGN.md s.9
+    %% ------------------------------------------------------------------
+    mark_prices {
+        varchar symbol PK
+        bigint timestamp_ms PK "observation time, epoch ms"
+        numeric mark_price "24,10"
+        numeric index_price "24,10, default 0"
+        numeric estimated_settle_price "24,10, default 0"
+    }
+
+    mark_price_klines {
+        varchar symbol PK
+        varchar timeframe PK "1m, 5m, 15m, 1h, 4h"
+        bigint open_time_ms PK "bar open, epoch ms"
+        numeric open "24,10"
+        numeric high "24,10"
+        numeric low "24,10"
+        numeric close "24,10"
+    }
+
+    %% ------------------------------------------------------------------
+    %% Derivatives metrics
+    %% ------------------------------------------------------------------
+    funding_rates {
+        varchar symbol PK
+        bigint funding_time_ms PK "one row per funding period (~8h)"
+        numeric funding_rate "12,10"
+        bigint next_funding_time_ms
+    }
+
+    open_interest {
+        varchar symbol PK
+        bigint timestamp_ms PK "poll time, epoch ms"
+        numeric open_interest "24,10, contracts"
+        numeric open_interest_value "24,10, USDT notional, default 0"
+    }
+
+    %% ------------------------------------------------------------------
+    %% Logical relationships (no FKs). Cardinality: one symbol -> many rows.
+    %% ------------------------------------------------------------------
+    symbol_registry ||..o{ candles : "symbol"
+    symbol_registry ||..o{ trades : "symbol"
+    symbol_registry ||..o{ mark_prices : "symbol"
+    symbol_registry ||..o{ mark_price_klines : "symbol"
+    symbol_registry ||..o{ funding_rates : "symbol"
+    symbol_registry ||..o{ open_interest : "symbol"
+
+    %% Parallel series: the same bar measured two ways. Join on all three
+    %% key columns to compare Last Price vs Mark Price for one candle
+    %% (e.g. to see how far a wick on Last diverged from Mark).
+    candles |o..o| mark_price_klines : "same symbol + timeframe + open_time_ms"
+
+    %% Related over time (not by key): mark_prices.mark_price vs
+    %% trades.price at nearby timestamps gives the Last-vs-Mark basis.
+    trades }o..o{ mark_prices : "basis: join on symbol + nearest timestamp"

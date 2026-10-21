@@ -43,7 +43,12 @@ from websockets.exceptions import ConnectionClosed
 from core.events import Publisher
 from core.health import HealthStatus
 from core.logging import get_logger
-from market.events import CandleClosedEvent, CandleUpdateEvent, MarketTickEvent
+from market.events import (
+    CandleClosedEvent,
+    CandleUpdateEvent,
+    MarketTickEvent,
+    MarkPriceUpdateEvent,
+)
 
 logger = get_logger(__name__)
 
@@ -84,6 +89,24 @@ _JITTER_FACTOR = 0.5  # ±50 % jitter
 # non-functional even though its socket is technically still open.
 _STALE_DATA_THRESHOLD_S = 180.0
 
+# The all-symbols Mark Price array stream -- ONE stream covering every
+# symbol, pushed by Binance itself every 3s by default (the faster
+# "@1s" variant also exists but isn't needed here; margin/liquidation
+# risk monitoring doesn't need sub-3-second mark price resolution, and
+# this project isn't doing HFT). Deliberately NOT folded into the
+# per-symbol aggTrade/kline_1m stream batching (_MAX_STREAMS_PER_CONNECTION
+# groups, see _ConnectionGroup): it is not symbol-scoped the way those
+# are (one fixed stream name, not "symbol@suffix"), and its envelope's
+# `data` field is a JSON ARRAY of per-symbol objects, not a single
+# object -- _ConnectionGroup._handle_message()'s dispatch assumes a
+# single dict and would need real surgery to handle both shapes safely.
+# Handled by its own small, independent connection (_MarkPriceStream)
+# instead, so this addition can't interact with or destabilize the
+# already-hardened per-symbol subscribe/unsubscribe/group logic (that
+# logic has a real history of subtle bugs in this project -- see
+# docs/ROADMAP.md's Phase 1 bug list).
+_MARK_PRICE_ARR_STREAM = "!markPrice@arr"
+
 
 def _backoff_delay(attempt: int) -> float:
     """Compute exponential back-off delay with jitter."""
@@ -92,7 +115,7 @@ def _backoff_delay(attempt: int) -> float:
     return max(0.1, delay + jitter)
 
 
-def _group_is_stale(g: "_ConnectionGroup", now: float) -> bool:
+def _group_is_stale(g: _ConnectionGroup, now: float) -> bool:
     """A group is "stale" if its socket is connected but it hasn't
     delivered a single message within _STALE_DATA_THRESHOLD_S. This
     distinction matters: a real production run showed all 20
@@ -122,16 +145,16 @@ class _ConnectionGroup:
     """Manages a single WebSocket connection serving a batch of streams."""
 
     __slots__ = (
-        "_group_id",
         "_base_url",
-        "_streams",
-        "_event_bus",
-        "_task",
         "_connected",
         "_connected_at",
         "_consecutive_failures",
-        "_stop_event",
+        "_event_bus",
+        "_group_id",
         "_last_message_ts",
+        "_stop_event",
+        "_streams",
+        "_task",
     )
 
     def __init__(
@@ -474,6 +497,249 @@ class _ConnectionGroup:
 
 
 # ---------------------------------------------------------------------------
+# Mark Price array stream – single dedicated connection, not grouped
+# ---------------------------------------------------------------------------
+
+class _MarkPriceStream:
+    """Dedicated connection to Binance's all-symbols Mark Price array
+    stream (``!markPrice@arr``). See the module-level comment on
+    ``_MARK_PRICE_ARR_STREAM`` for why this is its own small class
+    rather than another stream folded into ``_ConnectionGroup``.
+
+    Structurally this mirrors ``_ConnectionGroup``'s reconnect loop
+    (same backoff helper, same "stop event + cancel + await" shutdown
+    pattern) but is deliberately simpler: exactly one stream, no
+    subscribe/unsubscribe, no multi-connection batching.
+
+    ROUTING CAVEAT (unverified, flagged honestly rather than silently
+    assumed): this uses the same ``/market`` routed path as
+    aggTrade/kline (see _ConnectionGroup._build_url's docstring for why
+    that path is mandatory for those streams). Binance's 2026-04-23
+    routing split documents aggTrade/kline under ``/market`` explicitly;
+    it does not equally explicitly confirm the Mark Price array stream
+    uses the same category rather than ``/public``. This sandbox has no
+    network path to Binance to verify live. **Run
+    tools/smoke_test_binance.py (or watch this stream's health on a
+    real testnet run) before trusting this path** -- if it never
+    connects or never receives data, try ``/public/stream?streams=...``
+    first, before assuming anything else is wrong.
+    """
+
+    __slots__ = (
+        "_base_url",
+        "_connected",
+        "_connected_at",
+        "_consecutive_failures",
+        "_event_bus",
+        "_last_message_ts",
+        "_stop_event",
+        "_task",
+    )
+
+    def __init__(self, base_url: str, event_bus: Publisher) -> None:
+        self._base_url = base_url
+        self._event_bus = event_bus
+        self._task: asyncio.Task[None] | None = None
+        self._connected = False
+        self._connected_at: float = 0.0
+        self._consecutive_failures = 0
+        self._stop_event = asyncio.Event()
+        self._last_message_ts: float = 0.0
+
+    # -- lifecycle -----------------------------------------------------------
+
+    def start(self) -> None:
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self._run_loop(), name="ws-mark-price-arr")
+        logger.info("mark_price_stream.started")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        self._connected = False
+        logger.info("mark_price_stream.stopped")
+
+    # -- properties ----------------------------------------------------------
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    @property
+    def connected_at(self) -> float:
+        return self._connected_at
+
+    @property
+    def last_message_ts(self) -> float:
+        return self._last_message_ts
+
+    @property
+    def consecutive_failures(self) -> int:
+        return self._consecutive_failures
+
+    def health(self) -> HealthStatus:
+        """Standalone health, not folded into WebSocketManager.health()'s
+        existing per-symbol-group rollup -- see WebSocketManager's
+        comment on why that aggregation is kept separate. Surfaced at
+        MarketService level instead (see market_service.py health())."""
+        if not self._connected:
+            return HealthStatus(name="mark_price_stream", healthy=False, detail="not connected")
+        if _stream_is_stale(self, time.monotonic()):
+            return HealthStatus(name="mark_price_stream", healthy=False, detail="connected but stale (no data)")
+        return HealthStatus(name="mark_price_stream", healthy=True)
+
+    # -- internal ------------------------------------------------------------
+
+    def _build_url(self) -> str:
+        return f"{self._base_url}/market/stream?streams={_MARK_PRICE_ARR_STREAM}"
+
+    async def _run_loop(self) -> None:
+        """Reconnecting event loop -- same shape as
+        _ConnectionGroup._run_loop(), see that method for the reasoning
+        behind each branch; not shared code because the two loops
+        operate on different state (no `_streams` list to rebuild a URL
+        from here, always the one fixed stream name)."""
+        attempt = 0
+        while not self._stop_event.is_set():
+            url = self._build_url()
+            try:
+                logger.info("mark_price_stream.connecting", attempt=attempt)
+                async with websockets.connect(
+                    url,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=10,
+                    max_size=2**22,
+                ) as ws:
+                    self._connected = True
+                    self._connected_at = time.monotonic()
+                    self._consecutive_failures = 0
+                    attempt = 0
+                    logger.info("mark_price_stream.connected")
+                    await self._read_loop(ws)
+
+            except asyncio.CancelledError:
+                logger.debug("mark_price_stream.cancelled")
+                raise
+
+            except (ConnectionClosed, ConnectionError, asyncio.TimeoutError) as exc:
+                self._connected = False
+                self._consecutive_failures += 1
+                delay = _backoff_delay(attempt)
+                logger.warning(
+                    "mark_price_stream.disconnected",
+                    error=str(exc),
+                    consecutive_failures=self._consecutive_failures,
+                    reconnect_delay_s=round(delay, 2),
+                )
+                attempt += 1
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                    break
+                except asyncio.TimeoutError:
+                    continue
+
+            except Exception:
+                self._connected = False
+                self._consecutive_failures += 1
+                delay = _backoff_delay(attempt)
+                logger.exception(
+                    "mark_price_stream.unexpected_error",
+                    consecutive_failures=self._consecutive_failures,
+                    reconnect_delay_s=round(delay, 2),
+                )
+                attempt += 1
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                    break
+                except asyncio.TimeoutError:
+                    continue
+
+        self._connected = False
+
+    async def _read_loop(self, ws: ClientConnection) -> None:
+        async for raw_msg in ws:
+            if self._stop_event.is_set():
+                break
+            self._last_message_ts = time.monotonic()
+            try:
+                await self._handle_message(raw_msg)
+            except Exception:
+                logger.exception(
+                    "mark_price_stream.message_handler_error",
+                    raw_message=raw_msg[:500] if isinstance(raw_msg, str) else "<bytes>",
+                )
+
+    async def _handle_message(self, raw: str | bytes) -> None:
+        """Parse the array-stream envelope. Unlike _ConnectionGroup's
+        per-symbol streams, `data` here is a LIST of per-symbol
+        objects, not a single object -- this is the one structural
+        difference that rules out reusing _ConnectionGroup's dispatch
+        directly (see module-level comment on _MARK_PRICE_ARR_STREAM)."""
+        import json
+
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+
+        envelope: dict[str, Any] = json.loads(raw)
+        data = envelope.get("data")
+
+        if not isinstance(data, list):
+            logger.debug("mark_price_stream.unknown_envelope", keys=list(envelope.keys()))
+            return
+
+        published = 0
+        for entry in data:
+            if await self._parse_entry(entry):
+                published += 1
+        logger.debug("mark_price_stream.published", count=published, total=len(data))
+
+    async def _parse_entry(self, entry: dict[str, Any]) -> bool:
+        """Parse one symbol's entry from the array payload into a
+        MarkPriceUpdateEvent. Field names per Binance's markPriceUpdate
+        payload: `s` symbol, `p` mark price, `i` index price, `P`
+        estimated settle price (delivery contracts; perpetuals send
+        this too, typically equal to mark price), `E` event time.
+        Defaults mirror market_service.py's REST-side extraction of the
+        same three price fields from `/fapi/v1/premiumIndex` -- same
+        tolerance for a missing/malformed field on one entry not
+        aborting the rest of the array."""
+        try:
+            event = MarkPriceUpdateEvent(
+                symbol=str(entry["s"]),
+                mark_price=Decimal(str(entry["p"])),
+                index_price=Decimal(str(entry.get("i", "0"))),
+                estimated_settle_price=Decimal(str(entry.get("P", "0"))),
+                timestamp_ms=int(entry.get("E", 0)),
+            )
+        except (KeyError, InvalidOperation, ValueError, TypeError) as exc:
+            logger.warning(
+                "mark_price_stream.entry_parse_error",
+                error=str(exc),
+                entry_keys=list(entry.keys()) if isinstance(entry, dict) else "<non-dict-entry>",
+            )
+            return False
+        await self._event_bus.publish(event)
+        return True
+
+
+def _stream_is_stale(stream: _MarkPriceStream, now: float) -> bool:
+    """Same staleness definition as _group_is_stale(), applied to the
+    single mark-price stream instead of a per-symbol connection group."""
+    if not stream.is_connected:
+        return False
+    if stream.last_message_ts == 0:
+        return (now - stream.connected_at) > _STALE_DATA_THRESHOLD_S
+    return (now - stream.last_message_ts) > _STALE_DATA_THRESHOLD_S
+
+
+# ---------------------------------------------------------------------------
 # WebSocketManager — public API
 # ---------------------------------------------------------------------------
 
@@ -507,6 +773,11 @@ class WebSocketManager:
         self._lock = asyncio.Lock()
 
         self._running = False
+
+        # Dedicated, independent connection for the all-symbols Mark
+        # Price array stream -- NOT part of _groups/_pending_streams,
+        # see _MARK_PRICE_ARR_STREAM's module-level comment for why.
+        self._mark_price_stream = _MarkPriceStream(self._base_url, event_bus)
 
         logger.info(
             "websocket_manager.init",
@@ -622,6 +893,18 @@ class WebSocketManager:
             return
 
         self._running = True
+
+        # Started unconditionally, before the per-symbol-streams check
+        # below -- the mark price array stream is independent of
+        # whether any symbol has been subscribed yet (see
+        # _MARK_PRICE_ARR_STREAM's module-level comment), so it must
+        # not be gated behind the `not all_streams` early return a few
+        # lines down. A failure to connect is handled entirely within
+        # its own reconnect loop (same as a _ConnectionGroup failing to
+        # connect) and never raises here, so it can't block the rest of
+        # start().
+        self._mark_price_stream.start()
+
         async with self._lock:
             all_streams = list(self._pending_streams)
 
@@ -630,6 +913,7 @@ class WebSocketManager:
             return
 
         await self._spawn_groups(all_streams)
+
         logger.info(
             "websocket_manager.started",
             total_streams=len(all_streams),
@@ -642,9 +926,12 @@ class WebSocketManager:
         async with self._lock:
             groups = list(self._groups)
 
-        # Stop all groups concurrently
+        # Stop all groups concurrently, plus the independent mark-price
+        # stream alongside them (not part of `groups` -- see its own
+        # start() comment for why it's managed separately).
         await asyncio.gather(
-            *(g.stop() for g in groups), return_exceptions=True
+            *(g.stop() for g in groups), self._mark_price_stream.stop(),
+            return_exceptions=True,
         )
 
         async with self._lock:
@@ -792,6 +1079,16 @@ class WebSocketManager:
         async with self._lock:
             groups = list(self._groups)
         return any(g.is_connected for g in groups)
+
+    def mark_price_stream_health(self) -> HealthStatus:
+        """Health of the independent Mark Price array stream. Exposed
+        as its own method rather than folded into health()/
+        connection_details() -- those two have an existing, tested
+        rollup semantics over `_groups` (see tests/test_websocket.py)
+        that this deliberately doesn't disturb. MarketService.health()
+        calls this separately alongside the other sub-component checks
+        -- see market_service.py."""
+        return self._mark_price_stream.health()
 
     # -- internals -----------------------------------------------------------
 

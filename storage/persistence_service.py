@@ -1,0 +1,229 @@
+"""
+StorageService -- the Phase 2 component that actually makes market
+data durable. Subscribes to the event bus (CandleClosedEvent,
+MarketTickEvent, FundingRateEvent, OpenInterestEvent,
+MarkPriceUpdateEvent) and persists each into the corresponding
+Postgres table via storage/repository.py.
+
+Implements the Service lifecycle protocol so the Runtime can boot/stop
+it alongside every other component (see core/lifecycle.py). Must be
+registered with the Runtime BEFORE MarketService, so its subscriptions
+exist before MarketService starts publishing anything -- see main.py.
+
+Design: write-behind buffering, not one INSERT per event
+----------------------------------------------------------------------
+A busy testnet run can produce many aggTrade ticks per second across
+hundreds of symbols. Writing one row per event as it arrives would
+mean one DB round-trip per tick -- needlessly expensive, and it would
+serialize storage latency into the event bus's handler-call path
+(EventBus.publish() awaits every subscriber). Instead, each event
+handler just appends to an in-memory buffer (cheap, non-blocking) and
+a periodic scheduled job flushes all buffers to the DB in batched
+upserts. This is the same "buffer, don't block the hot path" shape as
+CandleAggregator's forming-bar dict, just applied to persistence
+instead of aggregation.
+
+Known limitation (documented, not silently swallowed): if a flush
+batch fails (e.g. the DB is briefly unreachable), that batch is logged
+and dropped rather than retried indefinitely. An unbounded retry queue
+risks unbounded memory growth during a real outage, which is worse
+than losing a few seconds of one flush interval's data -- and normal
+recovery paths (a live WebSocket, or a backfill re-run) can refill any
+resulting gap. Revisit if flush failures turn out to be common in
+practice, per docs/ROADMAP.md's "verify before treating as done" norm.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from core.database import Database
+from core.events import EventBus
+from core.health import HealthStatus
+from core.logging import get_logger
+from core.scheduler import Scheduler
+from market.events import (
+    CandleClosedEvent,
+    FundingRateEvent,
+    MarketTickEvent,
+    MarkPriceUpdateEvent,
+    OpenInterestEvent,
+)
+from storage import repository
+from storage.partitions import ensure_future_partitions
+
+log = get_logger(__name__)
+
+_FLUSH_INTERVAL_S = 10.0
+_PARTITION_CHECK_INTERVAL_S = 6 * 60 * 60  # 6 hours -- cheap, idempotent, no need to run often
+_MAX_BUFFER_SIZE = 2000  # per event type; triggers an out-of-cycle flush if exceeded
+_WRITE_CHUNK_SIZE = 500  # rows per INSERT statement, see repository.chunk()
+
+
+class StorageService:
+    """Persists market events to Postgres. See module docstring."""
+
+    def __init__(
+        self,
+        event_bus: EventBus,
+        database: Database,
+        *,
+        flush_interval_seconds: float = _FLUSH_INTERVAL_S,
+        max_buffer_size: int = _MAX_BUFFER_SIZE,
+    ) -> None:
+        self._event_bus = event_bus
+        self._database = database
+        self._flush_interval_seconds = flush_interval_seconds
+        self._max_buffer_size = max_buffer_size
+
+        self._candles: list[CandleClosedEvent] = []
+        self._trades: list[MarketTickEvent] = []
+        self._funding: list[FundingRateEvent] = []
+        self._open_interest: list[OpenInterestEvent] = []
+        self._mark_prices: list[MarkPriceUpdateEvent] = []
+        self._buffer_lock = asyncio.Lock()
+
+        self._scheduler = Scheduler()
+        self._started = False
+        self._last_flush_error: str | None = None
+        self._last_flush_counts: dict[str, int] = {}
+
+    # ── Service lifecycle protocol ──────────────────────────────────────
+
+    async def start(self) -> None:
+        self._event_bus.subscribe(CandleClosedEvent, self._on_candle_closed)
+        self._event_bus.subscribe(MarketTickEvent, self._on_market_tick)
+        self._event_bus.subscribe(FundingRateEvent, self._on_funding_rate)
+        self._event_bus.subscribe(OpenInterestEvent, self._on_open_interest)
+        self._event_bus.subscribe(MarkPriceUpdateEvent, self._on_mark_price_update)
+
+        self._scheduler.add_job(
+            name="storage_flush",
+            coro_factory=self.flush,
+            interval_seconds=self._flush_interval_seconds,
+        )
+        self._scheduler.add_job(
+            name="partition_maintenance",
+            coro_factory=self._ensure_partitions,
+            interval_seconds=_PARTITION_CHECK_INTERVAL_S,
+        )
+        await self._scheduler.start()
+        self._started = True
+        log.info("storage_service.started", flush_interval_s=self._flush_interval_seconds)
+
+    async def stop(self) -> None:
+        await self._scheduler.stop()
+        # Best-effort final flush so a clean shutdown doesn't discard
+        # whatever's sitting in the buffers at the moment stop() is called.
+        try:
+            await self.flush()
+        except Exception:
+            log.exception("storage_service.final_flush_failed")
+        self._started = False
+        log.info("storage_service.stopped")
+
+    async def health(self) -> HealthStatus:
+        if not self._started:
+            return HealthStatus(name="storage_service", healthy=False, detail="not started")
+        if self._last_flush_error:
+            return HealthStatus(
+                name="storage_service", healthy=False, detail=f"last flush error: {self._last_flush_error}",
+            )
+        return HealthStatus(name="storage_service", healthy=True, detail=str(self._last_flush_counts))
+
+    async def ready(self) -> bool:
+        status = await self.health()
+        return status.healthy
+
+    # ── event handlers (hot path: append only, no I/O) ──────────────────
+
+    async def _on_candle_closed(self, event: CandleClosedEvent) -> None:
+        await self._append(self._candles, event)
+
+    async def _on_market_tick(self, event: MarketTickEvent) -> None:
+        await self._append(self._trades, event)
+
+    async def _on_funding_rate(self, event: FundingRateEvent) -> None:
+        await self._append(self._funding, event)
+
+    async def _on_open_interest(self, event: OpenInterestEvent) -> None:
+        await self._append(self._open_interest, event)
+
+    async def _on_mark_price_update(self, event: MarkPriceUpdateEvent) -> None:
+        await self._append(self._mark_prices, event)
+
+    async def _append(self, buffer: list, event: object) -> None:
+        trigger_flush = False
+        async with self._buffer_lock:
+            buffer.append(event)
+            if len(buffer) >= self._max_buffer_size:
+                trigger_flush = True
+        if trigger_flush:
+            # A single buffer hit its cap between scheduled flushes (a
+            # genuine burst, e.g. many symbols closing a 1m candle at
+            # once). Flush immediately rather than waiting out the rest
+            # of the interval and risking unbounded buffer growth.
+            log.debug("storage_service.buffer_threshold_flush")
+            await self.flush()
+
+    # ── flush ────────────────────────────────────────────────────────────
+
+    async def flush(self) -> None:
+        """Drain all five buffers and persist them. Safe to call
+        concurrently (scheduled job + threshold trigger can race) --
+        the lock ensures each event is drained into exactly one flush."""
+        async with self._buffer_lock:
+            candles, self._candles = self._candles, []
+            trades, self._trades = self._trades, []
+            funding, self._funding = self._funding, []
+            open_interest, self._open_interest = self._open_interest, []
+            mark_prices, self._mark_prices = self._mark_prices, []
+
+        if not (candles or trades or funding or open_interest or mark_prices):
+            return
+
+        counts: dict[str, int] = {}
+        try:
+            async with self._database.session() as session:
+                for batch in repository.chunk(candles, _WRITE_CHUNK_SIZE):
+                    await repository.upsert_candles(session, batch)
+                for batch in repository.chunk(trades, _WRITE_CHUNK_SIZE):
+                    await repository.upsert_trades(session, batch)
+                for batch in repository.chunk(funding, _WRITE_CHUNK_SIZE):
+                    await repository.upsert_funding_rates(session, batch)
+                for batch in repository.chunk(open_interest, _WRITE_CHUNK_SIZE):
+                    await repository.upsert_open_interest(session, batch)
+                for batch in repository.chunk(mark_prices, _WRITE_CHUNK_SIZE):
+                    await repository.upsert_mark_prices(session, batch)
+            counts = {
+                "candles": len(candles),
+                "trades": len(trades),
+                "funding_rates": len(funding),
+                "open_interest": len(open_interest),
+                "mark_prices": len(mark_prices),
+            }
+            self._last_flush_error = None
+            self._last_flush_counts = counts
+            log.debug("storage_service.flushed", **counts)
+        except Exception as exc:
+            # See module docstring: dropped, not retried, to bound memory
+            # growth during an outage. Logged loudly since this is real
+            # data loss, unlike most other "log and continue" spots in
+            # this codebase.
+            self._last_flush_error = str(exc)
+            log.exception(
+                "storage_service.flush_failed",
+                candles=len(candles),
+                trades=len(trades),
+                funding_rates=len(funding),
+                open_interest=len(open_interest),
+                mark_prices=len(mark_prices),
+            )
+
+    async def _ensure_partitions(self) -> None:
+        try:
+            async with self._database.session() as session:
+                for table in ("candles", "trades"):
+                    await ensure_future_partitions(session, table=table, months_ahead=2)
+        except Exception:
+            log.exception("storage_service.partition_maintenance_failed")

@@ -26,6 +26,7 @@ from core.events import EventBus
 from core.lifecycle import Runtime
 from core.logging import configure_logging, get_logger
 from market.market_service import MarketService
+from storage.persistence_service import StorageService
 
 log = get_logger(__name__)
 
@@ -60,11 +61,18 @@ async def run() -> None:
 
     database = Database(config.resolved_database_url)
     event_bus = EventBus()
+    storage_service = StorageService(event_bus, database)
     market_service = MarketService(event_bus, config)
 
     runtime = Runtime()
     runtime.register(database)
     runtime.register(event_bus)
+    # storage_service must be registered (and therefore started) before
+    # market_service: it subscribes to CandleClosedEvent/MarketTickEvent/
+    # FundingRateEvent/OpenInterestEvent, and those subscriptions need to
+    # exist before market_service starts publishing anything. See
+    # storage/persistence_service.py's module docstring.
+    runtime.register(storage_service)
     runtime.register(market_service)
 
     await runtime.start_all()

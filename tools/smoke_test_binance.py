@@ -29,6 +29,12 @@ import websockets
 
 REST_URL = "https://demo-fapi.binance.com/fapi/v1/exchangeInfo"
 WS_URL = "wss://fstream.binancefuture.com/market/stream?streams=btcusdt@aggTrade"
+PREMIUM_INDEX_URL = "https://demo-fapi.binance.com/fapi/v1/premiumIndex"
+# Mark Price array stream -- the route (/market vs /public) is the one
+# assumption in market/websocket.py::_MarkPriceStream that could not be
+# verified from the dev sandbox, so both are probed and reported.
+MARK_WS_BASE = "wss://fstream.binancefuture.com"
+MARK_STREAM = "!markPrice@arr"
 
 
 async def check_rest() -> bool:
@@ -72,12 +78,71 @@ async def check_websocket() -> bool:
         return False
 
 
+async def check_premium_index() -> bool:
+    """Confirms /fapi/v1/premiumIndex still returns markPrice/indexPrice
+    alongside lastFundingRate -- the fields _poll_premium_index extracts."""
+    print(f"[MARK-REST] GET {PREMIUM_INDEX_URL} ...")
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(PREMIUM_INDEX_URL, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status != 200:
+                    print(f"[MARK-REST] FAILED -- HTTP {resp.status}: {(await resp.text())[:300]}")
+                    return False
+                data = await resp.json()
+                if not isinstance(data, list) or not data:
+                    print(f"[MARK-REST] FAILED -- unexpected shape: {str(data)[:300]}")
+                    return False
+                missing = {"markPrice", "indexPrice", "lastFundingRate"} - set(data[0])
+                if missing:
+                    print(f"[MARK-REST] FAILED -- fields missing from response: {sorted(missing)}")
+                    return False
+                print(f"[MARK-REST] OK -- {len(data)} symbols, e.g. {data[0]['symbol']} "
+                      f"markPrice={data[0]['markPrice']} indexPrice={data[0]['indexPrice']}")
+                return True
+    except Exception as exc:
+        print(f"[MARK-REST] FAILED -- {exc!r}")
+        return False
+
+
+async def _try_mark_route(route: str) -> bool:
+    url = f"{MARK_WS_BASE}/{route}/stream?streams={MARK_STREAM}"
+    try:
+        async with websockets.connect(url, open_timeout=10) as ws:
+            raw = await asyncio.wait_for(ws.recv(), timeout=15)
+            msg = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            data = msg.get("data")
+            if isinstance(data, list) and data and {"s", "p"} <= set(data[0]):
+                print(f"[MARK-WS] OK on /{route} -- array of {len(data)} symbols, e.g. "
+                      f"{data[0]['s']} p={data[0]['p']}")
+                return True
+            print(f"[MARK-WS] /{route} connected but payload not as expected: {str(msg)[:300]}")
+            return False
+    except Exception as exc:
+        print(f"[MARK-WS] /{route} failed -- {exc!r}")
+        return False
+
+
+async def check_mark_price_ws() -> bool:
+    """Probes /market first (what market/websocket.py currently uses),
+    then /public. If only /public works, _MarkPriceStream._build_url()
+    must be changed to match."""
+    print(f"[MARK-WS] probing {MARK_STREAM} ...")
+    if await _try_mark_route("market"):
+        return True
+    if await _try_mark_route("public"):
+        print("[MARK-WS] >>> ACTION: works on /public, NOT /market. Change "
+              "_MarkPriceStream._build_url() in market/websocket.py to use /public.")
+    return False
+
+
 async def main() -> None:
     rest_ok = await check_rest()
     ws_ok = await check_websocket()
+    mark_rest_ok = await check_premium_index()
+    mark_ws_ok = await check_mark_price_ws()
 
     print()
-    if rest_ok and ws_ok:
+    if rest_ok and ws_ok and mark_rest_ok and mark_ws_ok:
         print("ALL CHECKS PASSED -- safe to start the 24h run.")
         sys.exit(0)
     else:
@@ -85,6 +150,8 @@ async def main() -> None:
         print("If REST failed: check market/rest_client.py's TESTNET_BASE_URL.")
         print("If WS failed: check market/websocket.py's _BASE_URL_TESTNET and _build_url().")
         print("Both docstrings cite the Binance docs pages to re-check against.")
+        print("If MARK-REST failed: check _poll_premium_index in market/market_service.py.")
+        print("If MARK-WS failed: see the ACTION line above, and _MarkPriceStream in market/websocket.py.")
         sys.exit(1)
 
 

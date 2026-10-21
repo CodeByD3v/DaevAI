@@ -56,13 +56,52 @@ what "pass" and "fail" look like in the data.
 ## Phase 2 — Historical Data Store
 **Goal:** Persist everything needed for research, so nothing has to be re-collected later.
 
-- [ ] Postgres schema: `candles`, `trades`, `funding_rates`, `open_interest`
-- [ ] Alembic migrations from the first table onward
-- [ ] Backfill job for historical klines from Binance
-- [ ] Partitioning strategy for high-volume tables (by symbol/date)
+- [x] Postgres schema: `candles`, `trades`, `funding_rates`, `open_interest`
+      (`storage/models.py`)
+- [x] Alembic migration from the first table onward
+      (`storage/migrations/versions/9b6a9467dc07_phase2_market_data_tables.py`)
+- [x] Backfill job for historical klines from Binance (`tools/backfill_history.py`,
+      resumable per-symbol via `repository.get_latest_candle_time`)
+- [x] Partitioning strategy for high-volume tables (`candles`, `trades` partitioned
+      monthly by RANGE in Postgres -- see `storage/partitions.py`; `funding_rates`/
+      `open_interest` stay plain, low-volume tables)
+- [x] Live persistence path: `storage/persistence_service.py`'s `StorageService`
+      subscribes to `CandleClosedEvent`/`MarketTickEvent`/`FundingRateEvent`/
+      `OpenInterestEvent` and batches writes, wired into `main.py`'s `Runtime`
+      ahead of `MarketService` so subscriptions exist before anything publishes
+- [x] Mark Price collection (`DESIGN.md` §9): `MarkPriceUpdateEvent` from the
+      `premiumIndex` poll (renamed `_poll_premium_index`; one call now yields funding
+      rate *and* mark/index price) plus a dedicated `!markPrice@arr` WebSocket stream
+      (`market/websocket.py::_MarkPriceStream`); `mark_prices` and `mark_price_klines`
+      tables (migration `ad4f9623a602`); `--data-type mark_price` backfill mode
 
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
+
+**Verified:** 197 tests passing (67 new for this phase, incl. mark price), mypy clean, ruff clean on new code. All of
+this was tested against SQLite and via mocked repository calls -- consistent with the
+Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
+against a real database yet. Specifically still unverified:
+- `alembic upgrade head` actually applying the partitioned-table DDL to real Postgres
+- The `ON CONFLICT DO NOTHING` upsert behavior in `storage/repository.py` (compiled
+  and asserted on, never executed -- Postgres-only, can't run on SQLite)
+- `storage/partitions.py`'s `ensure_future_partitions()` against a live DB
+  (and the new `ensure_partitions_covering()` the backfill calls so history older than the
+  migration's "now"-centred partition window doesn't fail on insert)
+- The `!markPrice@arr` WebSocket route (`/market` path assumed, see `DESIGN.md` §9) and
+  the `/fapi/v1/markPriceKlines` fetch path — neither could be reached from the
+  development sandbox
+- `tools/backfill_history.py`'s actual Binance fetch path (only its pure parsing
+  logic, `_parse_klines`/`_parse_date`, is unit-tested -- same gap pattern as
+  `tools/smoke_test_binance.py` and `tools/test_dynamic_subscriptions.py`)
+
+**Next step before treating Phase 2 as closed:** `python tools/smoke_test_binance.py`
+(now also probes the Mark Price REST fields and the `!markPrice@arr` route, and says which
+route to use if `/market` is wrong), then `docker compose up`, then
+`alembic upgrade head`, then a real `python tools/backfill_history.py --symbols
+BTCUSDT --timeframe 1h --days-back 7` run, then confirm `main.py` boots with
+`StorageService` healthy and rows actually land in `candles`/`trades`/`mark_prices` during a short
+live run.
 
 ## Phase 3 — Backtesting Engine
 **Goal:** Replay historical data and evaluate strategies realistically.

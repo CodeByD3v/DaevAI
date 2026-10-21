@@ -1,11 +1,159 @@
 """
-SQLAlchemy ORM models (storage layer). Empty until Phase 2 -- Historical
-Data Store -- defines the actual tables (candles, trades, funding_rates,
-open_interest, signals, features, orders, positions, executions,
-decision_audit, model_registry). See docs/ROADMAP.md Phase 2 and
-docs/ARCHITECTURE.md §7.
+SQLAlchemy ORM models (storage layer) -- Phase 2, Historical Data Store.
+See docs/ROADMAP.md Phase 2 and docs/ARCHITECTURE.md §7.
+
+Four tables land in this phase (the other eight listed in
+ARCHITECTURE.md §7 -- signals, predictions, features, orders,
+positions, executions, decision_audit, model_registry -- belong to
+later phases and aren't defined here yet):
+
+    candles         one OHLCV bar per symbol/timeframe/open_time
+    trades          one executed-trade tick per symbol/trade_id
+    funding_rates   one funding snapshot per symbol/funding_time
+    open_interest   one OI snapshot per symbol/poll timestamp
 
 Every model here extends core.database.Base so Alembic's autogenerate
 picks it up automatically -- this file just needs to be imported
 (storage/migrations/env.py already does this).
+
+IMPORTANT -- partitioning split responsibility: ``candles`` and
+``trades`` are partitioned by month in production Postgres (see
+storage/partitions.py for why and how), but the ``Table`` objects
+below are declared as plain, unpartitioned tables. This is
+intentional, not an oversight:
+
+- It keeps this module portable, so ``Database.create_all()`` still
+  works against SQLite for local dev/tests (see core/database.py --
+  SQLite has no concept of ``PARTITION BY``).
+- Alembic's autogenerate cannot cleanly diff partitioned DDL. Keeping
+  the ORM metadata "plain" avoids autogenerate ever proposing to
+  collapse the real partitioned table back to a single one; the actual
+  partitioned CREATE TABLE lives in the Phase 2 migration as explicit
+  DDL, not something diffed against these classes.
+- The columns, types, and primary keys declared here MUST stay in sync
+  with the migration's raw DDL by hand. If you add/remove a column on
+  ``CandleRecord`` or ``TradeRecord``, you also need a hand-written
+  migration touching the real partitioned table -- autogenerate will
+  not catch drift on these two tables. (``FundingRateRecord`` and
+  ``OpenInterestRecord`` are plain tables in both places and autogenerate
+  works normally for them.)
 """
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from sqlalchemy import BigInteger, Boolean, Integer, Numeric, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from core.database import Base
+
+# Binance futures prices/quantities comfortably fit in this precision;
+# generous headroom over any realistic tick size or position size.
+_PRICE = Numeric(24, 10)
+_QTY = Numeric(24, 10)
+
+
+class CandleRecord(Base):
+    """One OHLCV bar for a symbol/timeframe. Partitioned by month on
+    ``open_time_ms`` in production -- see module docstring."""
+
+    __tablename__ = "candles"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    timeframe: Mapped[str] = mapped_column(String(8), primary_key=True)
+    open_time_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    open: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    high: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    low: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    close: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    volume: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
+    quote_volume: Mapped[Decimal] = mapped_column(_QTY, nullable=False, default="0")
+    trade_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class TradeRecord(Base):
+    """One executed-trade tick (Binance aggTrade) for a symbol.
+    Partitioned by month on ``timestamp_ms`` in production -- see
+    module docstring."""
+
+    __tablename__ = "trades"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trade_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    timestamp_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    price: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
+    is_buyer_maker: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class FundingRateRecord(Base):
+    """One funding-rate snapshot per symbol per funding period."""
+
+    __tablename__ = "funding_rates"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    funding_time_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    funding_rate: Mapped[Decimal] = mapped_column(Numeric(12, 10), nullable=False)
+    next_funding_time_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class OpenInterestRecord(Base):
+    """One open-interest snapshot per symbol per poll cycle."""
+
+    __tablename__ = "open_interest"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    timestamp_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    open_interest: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
+    open_interest_value: Mapped[Decimal] = mapped_column(_QTY, nullable=False, default="0")
+
+
+class MarkPriceRecord(Base):
+    """One mark-price snapshot per symbol per observation.
+
+    Deliberately a separate table from ``candles``/``trades``, not a
+    column bolted onto either -- Mark Price and Last (traded) Price
+    are NOT the same series and must stay independently queryable
+    (see market/events.py's MarkPriceUpdateEvent docstring and
+    docs/DESIGN.md §9 for why both exist). Every observation is kept
+    as its own row (same reasoning as OpenInterestRecord, not
+    collapsed like FundingRateRecord) because both the REST poll
+    (~60s cadence) and the live WebSocket array stream (~3s cadence,
+    see market/websocket.py's _MarkPriceStream) write into this same
+    table -- two different, equally valid observation frequencies, not
+    duplicates of each other."""
+
+    __tablename__ = "mark_prices"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    timestamp_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    mark_price: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    index_price: Mapped[Decimal] = mapped_column(_PRICE, nullable=False, default="0")
+    estimated_settle_price: Mapped[Decimal] = mapped_column(_PRICE, nullable=False, default="0")
+
+
+class MarkPriceKlineRecord(Base):
+    """Historical Mark Price OHLC bar (backfilled from Binance's
+    ``/fapi/v1/markPriceKlines``). Separate from ``mark_prices`` (point
+    snapshots collected live) because the shapes differ: bars have
+    open/high/low/close over an interval, snapshots are a single
+    value at an instant. Together they let backtests replay both
+    long history (klines) and fine-grained recent history (snapshots)
+    of the price Binance actually liquidates against."""
+
+    __tablename__ = "mark_price_klines"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    timeframe: Mapped[str] = mapped_column(String(8), primary_key=True)
+    open_time_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    open: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    high: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    low: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    close: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
