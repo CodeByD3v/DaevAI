@@ -48,10 +48,10 @@ erDiagram
         varchar symbol PK "32 chars"
         varchar timeframe PK "1m, 5m, 15m, 1h, 4h"
         bigint open_time_ms PK "bar open, epoch ms; PARTITION KEY (monthly)"
-        numeric open "24,10"
-        numeric high "24,10"
-        numeric low "24,10"
-        numeric close "24,10"
+        numeric open "38,10"
+        numeric high "38,10"
+        numeric low "38,10"
+        numeric close "38,10"
         numeric volume "base-asset volume"
         numeric quote_volume "USDT volume, default 0"
         int trade_count "default 0"
@@ -61,8 +61,8 @@ erDiagram
         varchar symbol PK
         bigint trade_id PK "Binance aggTrade id"
         bigint timestamp_ms PK "epoch ms; PARTITION KEY (monthly)"
-        numeric price "24,10"
-        numeric quantity "24,10"
+        numeric price "38,10"
+        numeric quantity "38,10"
         boolean is_buyer_maker "true = seller was the aggressor"
     }
 
@@ -73,19 +73,19 @@ erDiagram
     mark_prices {
         varchar symbol PK
         bigint timestamp_ms PK "observation time, epoch ms"
-        numeric mark_price "24,10"
-        numeric index_price "24,10, default 0"
-        numeric estimated_settle_price "24,10, default 0"
+        numeric mark_price "38,10"
+        numeric index_price "38,10, default 0"
+        numeric estimated_settle_price "38,10, default 0"
     }
 
     mark_price_klines {
         varchar symbol PK
         varchar timeframe PK "1m, 5m, 15m, 1h, 4h"
         bigint open_time_ms PK "bar open, epoch ms"
-        numeric open "24,10"
-        numeric high "24,10"
-        numeric low "24,10"
-        numeric close "24,10"
+        numeric open "38,10"
+        numeric high "38,10"
+        numeric low "38,10"
+        numeric close "38,10"
     }
 
     %% ------------------------------------------------------------------
@@ -101,8 +101,8 @@ erDiagram
     open_interest {
         varchar symbol PK
         bigint timestamp_ms PK "poll time, epoch ms"
-        numeric open_interest "24,10, contracts"
-        numeric open_interest_value "24,10, USDT notional, default 0"
+        numeric open_interest "38,10, contracts"
+        numeric open_interest_value "38,10, USDT notional, default 0"
     }
 
     %% ------------------------------------------------------------------

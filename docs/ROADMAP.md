@@ -78,7 +78,7 @@ what "pass" and "fail" look like in the data.
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
 
-**Verified:** 201 tests passing (71 new for this phase, incl. mark price), mypy clean, ruff clean on new code. All of
+**Verified:** 214 tests passing (84 new for this phase, incl. mark price and the overflow regression tests), mypy clean, ruff clean on new code. All of
 this was tested against SQLite and via mocked repository calls -- consistent with the
 Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
 against a real database yet. Specifically still unverified:
@@ -88,17 +88,49 @@ against a real database yet. Specifically still unverified:
 - `storage/partitions.py`'s `ensure_future_partitions()` against a live DB
   (and the new `ensure_partitions_covering()` the backfill calls so history older than the
   migration's "now"-centred partition window doesn't fail on insert)
-- The `!markPrice@arr` WebSocket route (`/market` path assumed, see `DESIGN.md` §9) and
-  the `/fapi/v1/markPriceKlines` fetch path — neither could be reached from the
-  development sandbox
+- The `/fapi/v1/markPriceKlines` fetch path (could not be reached from the development
+  sandbox)
 - `tools/backfill_history.py`'s actual Binance fetch path (only its pure parsing
   logic, `_parse_klines`/`_parse_date`, is unit-tested -- same gap pattern as
   `tools/smoke_test_binance.py` and `tools/test_dynamic_subscriptions.py`)
 
+**Verified on a real testnet run (user, not the sandbox):** the `!markPrice@arr` stream
+connects on the `/market` route and rows land in all tables.
+
+**Bug found by that run, fixed:** `NUMERIC(24, 10)` (14 integer digits) overflowed on
+high-supply tokens (DOGE open interest ~2.6e14 -> "numeric field overflow"), and because
+`flush()` used one transaction for all tables, the one bad table aborted the whole batch and
+silently dropped trades/candles/mark prices for that window too. Fixes:
+- price/quantity columns widened to `NUMERIC(38, 10)`; existing DBs need migration
+  `c3e8a1f5d927` (`alembic upgrade head`; metadata-only, brief lock -- stop `main.py` first)
+- `StorageService.flush()` now writes each table in its own transaction, logs
+  `storage_service.flush_failed` with `table=` / `rows_dropped=`, and `health()` names the
+  failing table
+- `tests/test_numeric_precision.py` fails if the migration's column list drifts from the ORM
+Rows dropped by the earlier failed flushes are not recoverable from the live path (candles
+and mark-price klines can be backfilled).
+
+**Verified against a real Postgres 16.15 (sandbox, 2026-10-22):** `alembic upgrade head`
+through all four migrations; `ON CONFLICT DO NOTHING` upserts (a duplicate write leaves one
+row); inserts routed into the monthly partitions; `ensure_future_partitions` /
+`ensure_partitions_covering` (old and future months, idempotent); the original
+`numeric field overflow` reproduced on `NUMERIC(24,10)` and gone after migration
+`c3e8a1f5d927`; setup with a non-superuser role that owns the database. Still not run
+against *your* machine's native install, and `markPriceKlines` / the backfill's Binance
+fetch path remain unexercised.
+
+**Database setup is native-first** (Docker optional, see README "Database setup"): a
+laptop crash (Windows `BugCheck 1001`, cause not yet established) happened while only
+Docker was running, so the recommended path avoids the Docker/WSL2 layer for 24/7
+collection. This is a precaution, not a confirmed diagnosis. `tools/check_database.py`
+verifies either setup (connect, version, migrations at head, partitions, rolled-back
+write/read round-trip); `tests/test_check_database.py` has opt-in real-DB tests
+(`DAEVAI_RUN_DB_TESTS=1`).
+
 **Next step before treating Phase 2 as closed:** `python tools/smoke_test_binance.py`
 (now also probes the Mark Price REST fields and the `!markPrice@arr` route, and says which
-route to use if `/market` is wrong), then `docker compose up`, then
-`alembic upgrade head`, then a real `python tools/backfill_history.py --symbols
+route to use if `/market` is wrong), then set up Postgres (README "Database setup"),
+`alembic upgrade head`, `python tools/check_database.py`, then a real `python tools/backfill_history.py --symbols
 BTCUSDT --timeframe 1h --days-back 7` run, then confirm `main.py` boots with
 `StorageService` healthy and rows actually land in `candles`/`trades`/`mark_prices` during a short
 live run.

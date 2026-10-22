@@ -7,10 +7,9 @@ Follow this top to bottom. Every command is PowerShell, run from the project roo
 
 ## 0. One-time decision
 
-You're using **Docker Postgres on port 5433** (recommended — isolated, disposable,
-matches what this whole project assumes). If you're using your native Windows
-Postgres instead, swap the `.env` values in step 3 accordingly and skip the
-`docker compose` commands.
+Pick where Postgres runs. **Native Windows PostgreSQL on port 5432 is recommended**
+for the long run (no Docker/WSL2 layer). Docker on port 5433 is the optional
+alternative -- fine for development. Steps 3 and 4 below cover both; do one.
 
 ---
 
@@ -55,7 +54,7 @@ BINANCE_API_SECRET=<your Demo Trading API secret>
 BINANCE_TESTNET=true
 
 POSTGRES_HOST=localhost
-POSTGRES_PORT=5433
+POSTGRES_PORT=5432                  # native default; use 5433 if you chose Docker
 POSTGRES_DB=daevai
 POSTGRES_USER=daevai
 POSTGRES_PASSWORD=<make up a password>
@@ -69,7 +68,19 @@ logs. Get Binance keys at https://demo.binance.com/en/my/settings/api-management
 
 ---
 
-## 4. Start Postgres (Docker)
+## 4. Start Postgres
+
+**4a. Native (recommended).** Install PostgreSQL 15+ from the official installer, then in
+"SQL Shell (psql)" as the `postgres` user (use the same password you put in `.env`):
+
+```sql
+CREATE ROLE daevai LOGIN PASSWORD '<same password as .env>';
+CREATE DATABASE daevai OWNER daevai;
+```
+
+The installer registers a Windows service that starts on boot -- nothing else to run.
+
+**4b. Docker (optional).**
 
 ```powershell
 docker compose down -v                    # wipe any old container/volume from earlier mismatched credentials
@@ -78,6 +89,13 @@ docker compose ps                         # confirm it shows "healthy", not "sta
 ```
 
 If `docker compose ps` doesn't settle to healthy within ~30s, check `docker compose logs postgres`.
+
+**Then, for either option -- create the tables and verify:**
+
+```powershell
+alembic upgrade head
+python tools/check_database.py            # every line should say [ OK ]; a [FAIL] prints an ACTION to follow
+```
 
 ---
 
@@ -160,7 +178,7 @@ Note the start time somewhere. Also disable Windows sleep for this stretch
 
 ## 10. During the run (check in occasionally, doesn't need constant attention)
 
-- `docker compose ps` — confirm Postgres is still healthy
+- `python tools/check_database.py` — confirm the database is still reachable and at the latest migration (Docker users: `docker compose ps` too)
 - Watch Terminal 2's live output — each line ending in `-- ok` is good;
   `WATCH:` or `FAIL:` lines are worth noting the timestamp of
 - If anything looks wrong, don't kill it — let it keep running and send me the

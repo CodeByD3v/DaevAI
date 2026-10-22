@@ -1,0 +1,348 @@
+"""
+Database check -- answers one question: "is my Postgres set up correctly
+for DaevAI?" Works the same whether Postgres is installed natively on
+the machine (the recommended way for 24/7 data collection) or started
+with ``docker compose up -d`` (convenient for development).
+
+Run from the project root, after ``alembic upgrade head``:
+
+    python tools/check_database.py
+
+What it checks, in order (each prints [ OK ] / [FAIL] / [WARN]; a failure
+prints an ACTION line saying what to do):
+
+  1. Config      -- the DB settings in .env resolve (password never printed).
+  2. Connect     -- the server answers and is a supported version (15+).
+  3. Migrations  -- the database is at the latest Alembic revision.
+  4. Tables      -- all six tables exist; ``candles`` and ``trades`` are
+                    partitioned and the current month has a partition.
+  5. Round-trip  -- writes and reads back real rows through the same
+                    repository code the app uses, including (a) a value
+                    that overflowed the old NUMERIC(24,10) columns, (b)
+                    the same row twice to prove ON CONFLICT DO NOTHING
+                    de-duplicates, and (c) a trade row, which exercises
+                    the monthly partition routing.
+
+Nothing is left behind: the round-trip runs inside a transaction that is
+rolled back. Exit code is 0 only if nothing failed, so it can gate a
+script or CI job.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+
+from core.config import get_config
+from core.database import Database
+from market.events import MarketTickEvent, OpenInterestEvent
+from storage import repository
+
+MIN_SERVER_VERSION = 150000  # Postgres 15, as stated in README.md
+EXPECTED_TABLES = (
+    "candles",
+    "trades",
+    "funding_rates",
+    "open_interest",
+    "mark_prices",
+    "mark_price_klines",
+)
+PARTITIONED = ("candles", "trades")
+
+# A value with 15 integer digits: DOGE's open interest on testnet, which
+# overflowed NUMERIC(24, 10) in a real run (see docs/ROADMAP.md Phase 2).
+_BIG_VALUE = Decimal("257669452451910.1234567890")
+_SENTINEL_SYMBOL = "ZZCHECKUSDT"
+
+OK, FAIL, WARN = "OK", "FAIL", "WARN"
+
+
+@dataclass
+class CheckResult:
+    name: str
+    status: str
+    detail: str = ""
+    action: str = ""
+
+
+# ── helpers (pure, unit-tested) ──────────────────────────────────────────────
+
+
+def describe_url(url: str) -> str:
+    """host:port/database as user -- never includes the password."""
+    u = make_url(url)
+    return f"{u.host}:{u.port}/{u.database} as {u.username}"
+
+
+def explain_connect_error(exc: BaseException, url: str) -> str:
+    """Turn a raw driver exception into a plain-language ACTION line."""
+    u = make_url(url)
+    name = type(exc).__name__
+    msg = str(exc).lower()
+    if name == "InvalidPasswordError" or "password authentication failed" in msg:
+        return (
+            f"Wrong password or user. Make POSTGRES_USER / POSTGRES_PASSWORD in .env "
+            f"match the Postgres role '{u.username}' (in psql: "
+            f"ALTER USER {u.username} PASSWORD '...';)."
+        )
+    if name == "InvalidCatalogNameError" or ("database" in msg and "does not exist" in msg):
+        return (
+            f"The database '{u.database}' doesn't exist yet. Create it once in psql: "
+            f"CREATE DATABASE {u.database} OWNER {u.username};"
+        )
+    if isinstance(exc, (ConnectionRefusedError, OSError)) or "connect call failed" in msg:
+        return (
+            f"Nothing is listening on {u.host}:{u.port}. Is Postgres running? "
+            f"Native install: check the 'postgresql-x64-*' service in Windows Services. "
+            f"Docker: run `docker compose up -d`. Also check POSTGRES_PORT in .env "
+            f"(native default is 5432; this project's docker-compose uses 5433)."
+        )
+    return f"Unexpected error ({name}). See the message above and check your .env database settings."
+
+
+# ── checks ───────────────────────────────────────────────────────────────────
+
+
+async def check_connect(db: Database, url: str) -> CheckResult:
+    try:
+        async with db.session() as session:
+            version = (await session.execute(text("SHOW server_version"))).scalar_one()
+            num = int((await session.execute(text("SHOW server_version_num"))).scalar_one())
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        return CheckResult("Connect", FAIL, f"{type(exc).__name__}: {exc}", explain_connect_error(exc, url))
+    if num < MIN_SERVER_VERSION:
+        return CheckResult(
+            "Connect", FAIL, f"Postgres {version} is too old",
+            "Install Postgres 15 or newer (16+ recommended; matches docker-compose.yml).",
+        )
+    return CheckResult("Connect", OK, f"Postgres {version}")
+
+
+def _alembic_head() -> str:
+    cfg = AlembicConfig(str(ROOT / "alembic.ini"))
+    return ScriptDirectory.from_config(cfg).get_current_head() or ""
+
+
+async def check_migrations(db: Database) -> CheckResult:
+    head = _alembic_head()
+    async with db.session() as session:
+        has_table = (
+            await session.execute(text("SELECT to_regclass('public.alembic_version') IS NOT NULL"))
+        ).scalar_one()
+        current = (
+            (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one_or_none()
+            if has_table
+            else None
+        )
+    if current == head:
+        return CheckResult("Migrations", OK, f"at head ({head})")
+    return CheckResult(
+        "Migrations", FAIL, f"database is at {current or 'no migrations'}, code expects {head}",
+        "Run `alembic upgrade head` (stop main.py first if it is running).",
+    )
+
+
+async def check_tables(db: Database) -> list[CheckResult]:
+    results: list[CheckResult] = []
+    async with db.session() as session:
+        rows = await session.execute(
+            text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        )
+        present = {r[0] for r in rows}
+        missing = [t for t in EXPECTED_TABLES if t not in present]
+        if missing:
+            return [CheckResult(
+                "Tables", FAIL, f"missing: {', '.join(missing)}", "Run `alembic upgrade head`.",
+            )]
+        results.append(CheckResult("Tables", OK, f"all {len(EXPECTED_TABLES)} present"))
+
+        for table in PARTITIONED:
+            n = (
+                await session.execute(
+                    text(
+                        "SELECT count(*) FROM pg_inherits "
+                        "WHERE inhparent = to_regclass(:t)"
+                    ),
+                    {"t": f"public.{table}"},
+                )
+            ).scalar_one()
+            if n == 0:
+                results.append(CheckResult(
+                    f"Partitions ({table})", FAIL, "no partitions found",
+                    "Run `alembic upgrade head`; if it is already at head, the table was "
+                    "created unpartitioned (e.g. via create_all) -- recreate the database.",
+                ))
+                continue
+            now_ms = int(time.time() * 1000)
+            has_current = await _has_partition_for(session, table, now_ms)
+            if has_current:
+                results.append(CheckResult(f"Partitions ({table})", OK, f"{n} partitions, current month covered"))
+            else:
+                results.append(CheckResult(
+                    f"Partitions ({table})", FAIL, f"{n} partitions, none covers this month",
+                    "Start main.py (its maintenance job creates upcoming partitions) or run "
+                    "`alembic upgrade head`. Inserts for this month will fail until then.",
+                ))
+    return results
+
+
+async def _has_partition_for(session, table: str, ms: int) -> bool:
+    """True if some child partition's bounds contain ``ms`` (read from
+    Postgres's own partition-bound expressions)."""
+    rows = await session.execute(
+        text(
+            "SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i "
+            "JOIN pg_class c ON c.oid = i.inhrelid "
+            "WHERE i.inhparent = to_regclass(:t)"
+        ),
+        {"t": f"public.{table}"},
+    )
+    for (bound,) in rows:
+        # e.g. "FOR VALUES FROM ('1788220800000') TO ('1790812800000')"
+        nums = [int(x) for x in "".join(c if c.isdigit() else " " for c in bound).split()]
+        if len(nums) >= 2 and nums[0] <= ms < nums[1]:
+            return True
+    return False
+
+
+async def check_roundtrip(db: Database) -> CheckResult:
+    now_ms = int(time.time() * 1000)
+    oi = OpenInterestEvent(
+        timestamp_ms=now_ms, symbol=_SENTINEL_SYMBOL,
+        open_interest=_BIG_VALUE, open_interest_value=Decimal("1.5"),
+    )
+    trade = MarketTickEvent(
+        timestamp_ms=now_ms, symbol=_SENTINEL_SYMBOL, price=Decimal("0.2"),
+        quantity=Decimal(3), is_buyer_maker=False, trade_id=1,
+    )
+    try:
+        async with db.session() as session:
+            try:
+                await repository.upsert_open_interest(session, [oi])
+                await repository.upsert_open_interest(session, [oi])  # duplicate on purpose
+                await repository.upsert_trades(session, [trade])
+                n_oi = (
+                    await session.execute(
+                        text("SELECT count(*) FROM open_interest WHERE symbol = :s"),
+                        {"s": _SENTINEL_SYMBOL},
+                    )
+                ).scalar_one()
+                back = (
+                    await session.execute(
+                        text("SELECT open_interest FROM open_interest WHERE symbol = :s"),
+                        {"s": _SENTINEL_SYMBOL},
+                    )
+                ).scalar_one()
+                n_tr = (
+                    await session.execute(
+                        text("SELECT count(*) FROM trades WHERE symbol = :s"), {"s": _SENTINEL_SYMBOL},
+                    )
+                ).scalar_one()
+            finally:
+                await session.rollback()  # leave nothing behind, pass or fail
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        hint = "Run `alembic upgrade head`."
+        if "numeric field overflow" in str(exc):
+            hint = "Columns are still NUMERIC(24,10). Run `alembic upgrade head` (migration c3e8a1f5d927)."
+        elif "no partition of relation" in str(exc):
+            hint = "No partition covers the current month for trades. See the Partitions check above."
+        return CheckResult("Round-trip", FAIL, f"{type(exc).__name__}: {exc}", hint)
+
+    problems = []
+    if n_oi != 1:
+        problems.append(f"duplicate insert produced {n_oi} rows, expected 1 (ON CONFLICT not de-duplicating)")
+    if Decimal(back) != _BIG_VALUE:
+        problems.append(f"large value read back as {back}, wrote {_BIG_VALUE}")
+    if n_tr != 1:
+        problems.append(f"trade row count {n_tr}, expected 1")
+    if problems:
+        return CheckResult("Round-trip", FAIL, "; ".join(problems), "Run `alembic upgrade head`; if it persists, report it.")
+    return CheckResult(
+        "Round-trip", OK, "wrote/read open_interest (15-digit value, duplicate ignored) and a trade; rolled back",
+    )
+
+
+# ── driver ───────────────────────────────────────────────────────────────────
+
+
+def _print(result: CheckResult) -> None:
+    tag = {OK: "[ OK ]", FAIL: "[FAIL]", WARN: "[WARN]"}[result.status]
+    print(f"{tag} {result.name}: {result.detail}")
+    if result.action:
+        print(f"       ACTION: {result.action}")
+
+
+async def run_checks() -> list[CheckResult]:
+    results: list[CheckResult] = []
+
+    try:
+        url = get_config().resolved_database_url
+    except Exception as exc:  # noqa: BLE001 - ConfigError carries a readable message
+        r = CheckResult("Config", FAIL, str(exc), "Copy .env.example to .env and fill in the POSTGRES_* values.")
+        _print(r)
+        return [r]
+    r = CheckResult("Config", OK, describe_url(url))
+    _print(r)
+    results.append(r)
+
+    db = Database(url)
+    try:
+        await db.start()
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        r = CheckResult("Connect", FAIL, f"{type(exc).__name__}: {exc}", explain_connect_error(exc, url))
+        _print(r)
+        return [*results, r]
+
+    try:
+        connect = await check_connect(db, url)
+        _print(connect)
+        results.append(connect)
+        if connect.status == FAIL:
+            return results
+
+        mig = await check_migrations(db)
+        _print(mig)
+        results.append(mig)
+        if mig.status == FAIL:
+            return results  # tables/round-trip would only repeat the same root cause
+
+        for r in await check_tables(db):
+            _print(r)
+            results.append(r)
+        if any(r.status == FAIL for r in results):
+            return results
+
+        rt = await check_roundtrip(db)
+        _print(rt)
+        results.append(rt)
+    finally:
+        await db.stop()
+    return results
+
+
+def main() -> int:
+    print(f"DaevAI database check ({ROOT.name})\n")
+    results = asyncio.run(run_checks())
+    failed = [r for r in results if r.status == FAIL]
+    print()
+    if failed:
+        print(f"FAILED: {len(failed)} check(s). Fix the ACTION lines above and run this again.")
+        return 1
+    print("All checks passed -- the database is ready for DaevAI.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

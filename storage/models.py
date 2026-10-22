@@ -48,10 +48,20 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
 
-# Binance futures prices/quantities comfortably fit in this precision;
-# generous headroom over any realistic tick size or position size.
-_PRICE = Numeric(24, 10)
-_QTY = Numeric(24, 10)
+# NUMERIC(38, 10) = up to 28 integer digits. This was NUMERIC(24, 10)
+# (only 14 integer digits, i.e. values < 10^14), which a real run
+# overflowed: high-supply tokens (DOGE, 1000PEPE, 1000SHIB, ...) report
+# open interest/volume in the hundreds of trillions of units, and
+# Postgres raised "numeric field overflow", rejecting the whole batch.
+# Postgres NUMERIC precision is only a constraint, not a storage
+# reservation (values are variable-length), so there is no cost to
+# generous headroom -- applied to prices too, since a rejected row costs
+# far more than the wider limit. Existing databases are widened by
+# migration c3e8a1f5d927; keep that migration's column list in sync with
+# every column that uses _PRICE/_QTY (tests/test_numeric_precision.py
+# fails if they drift).
+_PRICE = Numeric(38, 10)
+_QTY = Numeric(38, 10)
 
 
 class CandleRecord(Base):

@@ -286,10 +286,10 @@ last-based variants, and the margin/liquidation logic in `risk/`. `risk/engine.p
 consumers exist would be guesswork. What *could not* wait was the data: Mark Price
 history cannot be recovered for a period in which it was never stored.
 
-### Known unverified assumption
+### Verified: mark-price stream route
 
-The `!markPrice@arr` stream is connected on the same routed `/market` path as
-`aggTrade`/`kline`. Binance's 2026-04-23 routing change documents that path explicitly
-for those streams but not as explicitly for mark price. If the stream never connects or
-never receives data, try `/public/stream?streams=!markPrice@arr` first. The REST poll
-and the backfill are unaffected either way.
+The `!markPrice@arr` stream connects on the routed `/market` path (same as
+`aggTrade`/`kline`); confirmed on a real testnet run (`mark_price_stream.connected`, rows
+landing in `mark_prices`). `tools/smoke_test_binance.py` still probes `/public` as a
+fallback and prints an ACTION line if only that route works. The REST poll and the
+backfill do not depend on the stream.

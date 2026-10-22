@@ -177,3 +177,69 @@ class TestStopFlushesRemainingBuffer:
         await service.stop()
 
         ps.repository.upsert_candles.assert_awaited_once()
+
+
+class TestFlushIsolatesTables:
+    """Regression: flush() used one transaction for all five tables, so a
+    single bad row in one (a real numeric overflow on open_interest) made
+    Postgres abort everything, dropping that window's trades, candles and
+    mark prices too. Each table must now succeed or fail on its own."""
+
+    async def _load_all(self, service: ps.StorageService) -> None:
+        await service._on_candle_closed(_candle_event())
+        await service._on_market_tick(_tick_event())
+        await service._on_funding_rate(_funding_event())
+        await service._on_open_interest(_oi_event())
+
+    async def test_failing_table_does_not_block_the_others(self, service: ps.StorageService) -> None:
+        ps.repository.upsert_open_interest.side_effect = RuntimeError("numeric field overflow")
+        await self._load_all(service)
+
+        await service.flush()
+
+        ps.repository.upsert_candles.assert_awaited_once()
+        ps.repository.upsert_trades.assert_awaited_once()
+        ps.repository.upsert_funding_rates.assert_awaited_once()
+        ps.repository.upsert_open_interest.assert_awaited_once()  # attempted, failed
+        assert set(service._last_flush_counts) == {"candles", "trades", "funding_rates"}
+
+    async def test_error_names_the_failing_table_and_health_reports_it(self, service: ps.StorageService) -> None:
+        await service.start()
+        try:
+            ps.repository.upsert_open_interest.side_effect = RuntimeError("numeric field overflow")
+            await self._load_all(service)
+            await service.flush()
+
+            assert service._last_flush_error is not None
+            assert "open_interest: numeric field overflow" in service._last_flush_error
+            assert "candles" not in service._last_flush_error
+            status = await service.health()
+            assert status.healthy is False and "open_interest" in status.detail
+        finally:
+            await service.stop()
+
+    async def test_error_clears_when_that_table_next_succeeds(self, service: ps.StorageService) -> None:
+        ps.repository.upsert_open_interest.side_effect = RuntimeError("boom")
+        await service._on_open_interest(_oi_event())
+        await service.flush()
+        assert service._last_flush_error is not None
+
+        ps.repository.upsert_open_interest.side_effect = None
+        await service._on_open_interest(_oi_event(timestamp_ms=2000))
+        await service.flush()
+        assert service._last_flush_error is None
+
+    async def test_unrelated_table_success_does_not_clear_another_tables_error(self, service: ps.StorageService) -> None:
+        ps.repository.upsert_open_interest.side_effect = RuntimeError("boom")
+        await service._on_open_interest(_oi_event())
+        await service.flush()
+
+        await service._on_market_tick(_tick_event())  # only trades this time
+        await service.flush()
+        assert service._last_flush_error is not None and "open_interest" in service._last_flush_error
+
+    async def test_each_table_gets_its_own_session(self, service: ps.StorageService) -> None:
+        await self._load_all(service)
+        before = service._database.session_entries
+        await service.flush()
+        assert service._database.session_entries - before == 4  # candles, trades, funding, oi

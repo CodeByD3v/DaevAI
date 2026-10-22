@@ -61,7 +61,7 @@ daevai/
 ## Prerequisites
 
 - Python 3.13+
-- PostgreSQL 15+ (local via Docker is fine)
+- PostgreSQL 15+ -- installed natively (recommended) or via the optional Docker setup below
 - Binance account with **Futures Demo Trading** (formerly "Testnet") API key/secret
   to start — https://demo.binance.com/en/my/settings/api-management
   (see `docs/API_KEYS.md` for details on this 2026 rename)
@@ -82,14 +82,75 @@ pip install -r requirements.txt
 # 4. Copy env template and fill in your keys
 cp .env.example .env
 
-# 5. Start Postgres locally
-docker compose up -d
+# 5. Set up Postgres -- pick ONE of the two options in "Database setup" below
 
-# 6. Run database migrations
+# 6. Create the tables, then confirm the database is ready
 alembic upgrade head
+python tools/check_database.py
 
 # 7. Run the market data ingestion service (first working component)
 python -m market.market_service
+```
+
+## Database setup
+
+Pick one. Both end the same way: `alembic upgrade head`, then
+`python tools/check_database.py` (it prints `[ OK ]` / `[FAIL]` per check with an
+`ACTION:` line telling you what to fix).
+
+### Option A -- native PostgreSQL (recommended for long-running data collection)
+
+Fewest moving parts: Postgres runs as a normal OS service, with no Docker/WSL2 layer
+underneath. Install PostgreSQL 15 or newer from the official installer
+(https://www.postgresql.org/download/), then create a role and database once.
+Use `psql` (on Windows: "SQL Shell (psql)" from the Start menu), connected as the
+`postgres` superuser:
+
+```sql
+CREATE ROLE daevai LOGIN PASSWORD 'choose-a-password';
+CREATE DATABASE daevai OWNER daevai;
+```
+
+Then in `.env` (native Postgres listens on **5432** by default):
+
+```
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_DB=daevai
+POSTGRES_USER=daevai
+POSTGRES_PASSWORD=choose-a-password
+```
+
+Optional: for heavy 24/7 collection, put the data directory on a drive other than your
+boot drive (choose it in the installer's "Data Directory" step).
+
+### Option B -- Docker (convenient for development and for contributors)
+
+```bash
+docker compose up -d          # reads POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_PORT from .env
+docker compose ps             # wait until it shows "healthy"
+```
+
+Set the same `POSTGRES_*` values in `.env`. The compose file maps the container to host
+port **5433** unless you set `POSTGRES_PORT`, so it won't collide with a native Postgres
+on 5432 -- set `POSTGRES_PORT=5433` in `.env` to match. Don't run both on the same port.
+
+### Check your setup
+
+```bash
+python tools/check_database.py
+```
+
+Checks, in order: config -> connection and Postgres version -> migrations at latest ->
+all tables present with monthly partitions for the current month -> a real write/read
+round-trip (rolled back, nothing left behind). Exit code is 0 only if everything passed.
+
+To also run the database integration tests against your Postgres (opt-in; they roll
+back everything they write):
+
+```bash
+DAEVAI_RUN_DB_TESTS=1 pytest tests/test_check_database.py          # bash
+$env:DAEVAI_RUN_DB_TESTS=1; pytest tests/test_check_database.py    # PowerShell
 ```
 
 ## Roadmap (short version)

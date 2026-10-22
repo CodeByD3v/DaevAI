@@ -85,7 +85,10 @@ class StorageService:
 
         self._scheduler = Scheduler()
         self._started = False
-        self._last_flush_error: str | None = None
+        # Per-table last-flush error. A table's entry is set when its
+        # write fails and cleared the next time that table writes
+        # successfully -- see flush() for why tables are isolated.
+        self._table_errors: dict[str, str] = {}
         self._last_flush_counts: dict[str, int] = {}
 
     # ── Service lifecycle protocol ──────────────────────────────────────
@@ -121,6 +124,14 @@ class StorageService:
             log.exception("storage_service.final_flush_failed")
         self._started = False
         log.info("storage_service.stopped")
+
+    @property
+    def _last_flush_error(self) -> str | None:
+        """Combined view of any table currently failing to flush
+        (``"open_interest: numeric field overflow; ..."``), or None."""
+        if not self._table_errors:
+            return None
+        return "; ".join(f"{t}: {e}" for t, e in sorted(self._table_errors.items()))
 
     async def health(self) -> HealthStatus:
         if not self._started:
@@ -182,43 +193,39 @@ class StorageService:
         if not (candles or trades or funding or open_interest or mark_prices):
             return
 
+        # One session (= one transaction) PER TABLE, not one for all five.
+        # With a shared transaction, a single bad row in any table (a real
+        # run hit a numeric overflow on open_interest) made Postgres abort
+        # the whole transaction, silently discarding that window's trades,
+        # candles and mark prices too. Isolated, a failing table loses only
+        # its own batch. Still dropped-not-retried per the module docstring.
+        writes = (
+            ("candles", candles, repository.upsert_candles),
+            ("trades", trades, repository.upsert_trades),
+            ("funding_rates", funding, repository.upsert_funding_rates),
+            ("open_interest", open_interest, repository.upsert_open_interest),
+            ("mark_prices", mark_prices, repository.upsert_mark_prices),
+        )
         counts: dict[str, int] = {}
-        try:
-            async with self._database.session() as session:
-                for batch in repository.chunk(candles, _WRITE_CHUNK_SIZE):
-                    await repository.upsert_candles(session, batch)
-                for batch in repository.chunk(trades, _WRITE_CHUNK_SIZE):
-                    await repository.upsert_trades(session, batch)
-                for batch in repository.chunk(funding, _WRITE_CHUNK_SIZE):
-                    await repository.upsert_funding_rates(session, batch)
-                for batch in repository.chunk(open_interest, _WRITE_CHUNK_SIZE):
-                    await repository.upsert_open_interest(session, batch)
-                for batch in repository.chunk(mark_prices, _WRITE_CHUNK_SIZE):
-                    await repository.upsert_mark_prices(session, batch)
-            counts = {
-                "candles": len(candles),
-                "trades": len(trades),
-                "funding_rates": len(funding),
-                "open_interest": len(open_interest),
-                "mark_prices": len(mark_prices),
-            }
-            self._last_flush_error = None
-            self._last_flush_counts = counts
+        for table, events, upsert in writes:
+            if not events:
+                continue
+            try:
+                async with self._database.session() as session:
+                    for batch in repository.chunk(events, _WRITE_CHUNK_SIZE):
+                        await upsert(session, batch)
+            except Exception as exc:
+                # Logged loudly: this is real data loss, unlike most other
+                # "log and continue" spots in this codebase.
+                self._table_errors[table] = str(exc)
+                log.exception("storage_service.flush_failed", table=table, rows_dropped=len(events))
+            else:
+                self._table_errors.pop(table, None)
+                counts[table] = len(events)
+
+        self._last_flush_counts = counts
+        if counts:
             log.debug("storage_service.flushed", **counts)
-        except Exception as exc:
-            # See module docstring: dropped, not retried, to bound memory
-            # growth during an outage. Logged loudly since this is real
-            # data loss, unlike most other "log and continue" spots in
-            # this codebase.
-            self._last_flush_error = str(exc)
-            log.exception(
-                "storage_service.flush_failed",
-                candles=len(candles),
-                trades=len(trades),
-                funding_rates=len(funding),
-                open_interest=len(open_interest),
-                mark_prices=len(mark_prices),
-            )
 
     async def _ensure_partitions(self) -> None:
         try:
