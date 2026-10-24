@@ -1,6 +1,7 @@
 """
-Quick, standalone connectivity check against Binance's testnet endpoints
--- run this BEFORE starting the 24h unattended run (see
+Quick connectivity check against Binance's futures endpoints -- testnet
+or mainnet, chosen by BINANCE_TESTNET in your .env (or forced with
+--testnet / --mainnet) -- run this BEFORE starting the 24h unattended run (see
 docs/ROADMAP.md, Phase 1 exit criteria).
 
 Why this exists: the base URLs in market/rest_client.py and
@@ -12,7 +13,13 @@ before committing to a full day of runtime -- much cheaper than
 discovering a bad URL 6 hours into the real run.
 
 Usage:
-    python tools/smoke_test_binance.py
+    python tools/smoke_test_binance.py              # target follows BINANCE_TESTNET in .env
+    python tools/smoke_test_binance.py --mainnet    # force mainnet, no .env needed
+    python tools/smoke_test_binance.py --testnet    # force testnet / Demo Trading
+
+The URLs come from market/rest_client.py and market/websocket.py -- the
+same constants the app uses -- so a pass here means the app's own URLs
+work. The first output line says which target was tested.
 
 Exits 0 and prints "ALL CHECKS PASSED" if both REST and WebSocket
 connectivity work. Exits 1 with a specific error otherwise.
@@ -20,21 +27,60 @@ connectivity work. Exits 1 with a specific error otherwise.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 import aiohttp
 import websockets
 
-REST_URL = "https://demo-fapi.binance.com/fapi/v1/exchangeInfo"
-WS_URL = "wss://fstream.binancefuture.com/market/stream?streams=btcusdt@aggTrade"
-PREMIUM_INDEX_URL = "https://demo-fapi.binance.com/fapi/v1/premiumIndex"
+from market.rest_client import MAINNET_BASE_URL, TESTNET_BASE_URL
+from market.websocket import _BASE_URL_MAINNET, _BASE_URL_TESTNET
+
 # Mark Price array stream -- the route (/market vs /public) is the one
 # assumption in market/websocket.py::_MarkPriceStream that could not be
 # verified from the dev sandbox, so both are probed and reported.
-MARK_WS_BASE = "wss://fstream.binancefuture.com"
+# (Verified on /market for both testnet and mainnet in real runs.)
 MARK_STREAM = "!markPrice@arr"
+
+# Set by configure(); defaults to testnet so importing this module is safe.
+REST_URL = WS_URL = PREMIUM_INDEX_URL = MARK_WS_BASE = TARGET = ""
+
+
+def configure(testnet: bool) -> None:
+    """Point every check at testnet or mainnet, using the app's own URL constants."""
+    global REST_URL, WS_URL, PREMIUM_INDEX_URL, MARK_WS_BASE, TARGET
+    rest = TESTNET_BASE_URL if testnet else MAINNET_BASE_URL
+    ws = _BASE_URL_TESTNET if testnet else _BASE_URL_MAINNET
+    REST_URL = f"{rest}/fapi/v1/exchangeInfo"
+    PREMIUM_INDEX_URL = f"{rest}/fapi/v1/premiumIndex"
+    WS_URL = f"{ws}/market/stream?streams=btcusdt@aggTrade"
+    MARK_WS_BASE = ws
+    TARGET = "TESTNET (Demo Trading)" if testnet else "MAINNET (real exchange)"
+
+
+configure(True)
+
+
+def resolve_testnet(argv: list[str]) -> bool:
+    """--testnet / --mainnet win; otherwise follow BINANCE_TESTNET from config."""
+    parser = argparse.ArgumentParser(description="Binance futures connectivity check")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--testnet", action="store_true", help="force testnet / Demo Trading")
+    group.add_argument("--mainnet", action="store_true", help="force mainnet")
+    args = parser.parse_args(argv)
+    if args.testnet:
+        return True
+    if args.mainnet:
+        return False
+    from core.config import get_config
+
+    return get_config().binance_testnet
 
 
 async def check_rest() -> bool:
@@ -71,7 +117,7 @@ async def check_websocket() -> bool:
     except asyncio.TimeoutError:
         print("[WS]   FAILED -- connected but no message arrived within 15s "
               "(connection succeeded, so the URL is probably right, but "
-              "check whether BTCUSDT aggTrade is actually trading on testnet right now)")
+              "check whether BTCUSDT aggTrade is actually trading on this target right now)")
         return False
     except Exception as exc:
         print(f"[WS]   FAILED -- {exc!r}")
@@ -135,7 +181,15 @@ async def check_mark_price_ws() -> bool:
     return False
 
 
-async def main() -> None:
+async def main(argv: list[str] | None = None) -> None:
+    try:
+        configure(resolve_testnet(sys.argv[1:] if argv is None else argv))
+    except Exception as exc:  # noqa: BLE001 - ConfigError carries a readable message
+        print(f"Could not read BINANCE_TESTNET from your config: {exc}")
+        print("Pass --mainnet or --testnet to choose explicitly.")
+        sys.exit(2)
+    print(f"Target: {TARGET} -- {REST_URL.split('/fapi')[0]}\n")
+
     rest_ok = await check_rest()
     ws_ok = await check_websocket()
     mark_rest_ok = await check_premium_index()
@@ -147,8 +201,8 @@ async def main() -> None:
         sys.exit(0)
     else:
         print("ONE OR MORE CHECKS FAILED -- do not start the 24h run yet.")
-        print("If REST failed: check market/rest_client.py's TESTNET_BASE_URL.")
-        print("If WS failed: check market/websocket.py's _BASE_URL_TESTNET and _build_url().")
+        print("If REST failed: check market/rest_client.py's TESTNET_BASE_URL / MAINNET_BASE_URL.")
+        print("If WS failed: check market/websocket.py's _BASE_URL_TESTNET / _BASE_URL_MAINNET and _build_url().")
         print("Both docstrings cite the Binance docs pages to re-check against.")
         print("If MARK-REST failed: check _poll_premium_index in market/market_service.py.")
         print("If MARK-WS failed: see the ACTION line above, and _MarkPriceStream in market/websocket.py.")

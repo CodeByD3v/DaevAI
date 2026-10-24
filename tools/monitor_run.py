@@ -115,7 +115,30 @@ _EVENT_COUNTERS = {
 }
 
 
-def _find_main_py_process() -> "psutil.Process | None":
+def choose_process(candidates: list) -> psutil.Process | None:
+    """Pick the process to sample from those whose command line mentions main.py.
+
+    One match: that one. On Windows a venv's ``python.exe`` is a small
+    launcher that starts the real interpreter as a CHILD process, so
+    ``python main.py`` shows up twice (launcher and child). The child is
+    the one holding the memory, so when exactly one candidate has another
+    candidate as its parent, that is the one. Anything else is ambiguous
+    -> None (the caller asks for --pid).
+    """
+    if len(candidates) == 1:
+        return candidates[0]
+    pids = {p.pid for p in candidates}
+    children = []
+    for proc in candidates:
+        try:
+            if proc.ppid() in pids:
+                children.append(proc)
+        except Exception:  # noqa: BLE001, S112 - process vanished/denied: just not a pick
+            continue
+    return children[0] if len(children) == 1 else None
+
+
+def _find_main_py_process() -> psutil.Process | None:
     """Best-effort: locate the running `python main.py` process by
     scanning command lines. Returns None if not found (or ambiguous),
     in which case memory sampling is skipped but log-based monitoring
@@ -129,8 +152,9 @@ def _find_main_py_process() -> "psutil.Process | None":
         if any("main.py" in part for part in cmdline):
             candidates.append(proc)
 
-    if len(candidates) == 1:
-        return candidates[0]
+    chosen = choose_process(candidates)
+    if chosen is not None:
+        return chosen
     if len(candidates) > 1:
         print(
             f"Warning: found {len(candidates)} processes matching 'main.py', "
@@ -178,7 +202,7 @@ def _tail_new_lines(log_path: Path, position: int) -> tuple[list[str], int]:
     return lines, new_position
 
 
-def _sample_memory_cpu(proc: "psutil.Process | None") -> tuple[float | None, float | None]:
+def _sample_memory_cpu(proc: psutil.Process | None) -> tuple[float | None, float | None]:
     if proc is None:
         return None, None
     try:

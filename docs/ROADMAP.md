@@ -127,6 +127,16 @@ verifies either setup (connect, version, migrations at head, partitions, rolled-
 write/read round-trip); `tests/test_check_database.py` has opt-in real-DB tests
 (`DAEVAI_RUN_DB_TESTS=1`).
 
+**Verified on a real mainnet run (user, 2026-10-23, 35 minutes):** `main.py` with
+`BINANCE_TESTNET=false` against native Postgres -- 931 symbols (794 active), 1,588 streams over
+27 connections, mark-price stream connected, no `flush_failed`, no disconnects, health OK
+throughout. Found and fixed from that run: `smoke_test_binance.py` ignored `BINANCE_TESTNET`
+(hardcoded testnet URLs); `monitor_run.py` left memory columns empty on Windows venvs
+(launcher + child both match `main.py`); `check_database.py` now also requires a UTF-8
+database (the universe includes Chinese symbol names). Open question: 48 of the 794 are not
+USDT perpetuals (38 USDC, 3 USD1, 4 dated delivery contracts, 3 others) -- decide whether to
+filter to `PERPETUAL` + `USDT`.
+
 **Next step before treating Phase 2 as closed:** `python tools/smoke_test_binance.py`
 (now also probes the Mark Price REST fields and the `!markPrice@arr` route, and says which
 route to use if `/market` is wrong), then set up Postgres (README "Database setup"),

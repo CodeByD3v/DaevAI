@@ -135,10 +135,12 @@ nothing to inspect afterward yet.
 ## 7. Smoke-test real Binance connectivity — do not skip this
 
 ```powershell
-python tools\smoke_test_binance.py
+python tools\smoke_test_binance.py              # follows BINANCE_TESTNET in .env
+python tools\smoke_test_binance.py --mainnet    # or force a target
 ```
 
-Expect `ALL CHECKS PASSED` within ~10-15 seconds. If this fails, fix it now — it's a
+The first output line says which target was tested (`TESTNET` or `MAINNET`) -- make sure it is
+the one you intend to collect from. Expect `ALL CHECKS PASSED` within ~10-15 seconds. If this fails, fix it now — it's a
 10-second check versus discovering the same problem 6 hours into the real run.
 
 ---

@@ -64,7 +64,10 @@ PARTITIONED = ("candles", "trades")
 # A value with 15 integer digits: DOGE's open interest on testnet, which
 # overflowed NUMERIC(24, 10) in a real run (see docs/ROADMAP.md Phase 2).
 _BIG_VALUE = Decimal("257669452451910.1234567890")
-_SENTINEL_SYMBOL = "ZZCHECKUSDT"
+# Deliberately non-ASCII: Binance lists symbols with Chinese names (e.g.
+# 币安人生USDT), and a database that is not UTF-8 cannot store them -- which
+# would make a whole table's flush fail. Writing one proves it can.
+_SENTINEL_SYMBOL = "ZZ检查USDT"
 
 OK, FAIL, WARN = "OK", "FAIL", "WARN"
 
@@ -112,6 +115,25 @@ def explain_connect_error(exc: BaseException, url: str) -> str:
     return f"Unexpected error ({name}). See the message above and check your .env database settings."
 
 
+_UTF8_FIX = (
+    "Create the database with UTF8: in psql, "
+    "CREATE DATABASE daevai OWNER daevai ENCODING 'UTF8' TEMPLATE template0; "
+    "(on Windows you may also need LC_COLLATE/LC_CTYPE set, e.g. 'en-US'), "
+    "then run `alembic upgrade head` again."
+)
+
+
+def encoding_problem(encoding: str) -> str | None:
+    """None if the database encoding can store Binance symbol names, else an ACTION line."""
+    if encoding.upper() == "UTF8":
+        return None
+    return (
+        f"The database encoding is {encoding}, not UTF8. Binance lists symbols with Chinese "
+        "names, which this database cannot store, so those rows (and the whole batch they are "
+        f"in) would be rejected. {_UTF8_FIX}"
+    )
+
+
 # ── checks ───────────────────────────────────────────────────────────────────
 
 
@@ -127,7 +149,12 @@ async def check_connect(db: Database, url: str) -> CheckResult:
             "Connect", FAIL, f"Postgres {version} is too old",
             "Install Postgres 15 or newer (16+ recommended; matches docker-compose.yml).",
         )
-    return CheckResult("Connect", OK, f"Postgres {version}")
+    async with db.session() as session:
+        encoding = (await session.execute(text("SHOW server_encoding"))).scalar_one()
+    problem = encoding_problem(encoding)
+    if problem:
+        return CheckResult("Connect", FAIL, f"Postgres {version}, database encoding {encoding}", problem)
+    return CheckResult("Connect", OK, f"Postgres {version}, encoding {encoding}")
 
 
 def _alembic_head() -> str:
@@ -256,6 +283,8 @@ async def check_roundtrip(db: Database) -> CheckResult:
         hint = "Run `alembic upgrade head`."
         if "numeric field overflow" in str(exc):
             hint = "Columns are still NUMERIC(24,10). Run `alembic upgrade head` (migration c3e8a1f5d927)."
+        elif "encoding" in str(exc).lower() or "no equivalent in encoding" in str(exc):
+            hint = f"The database cannot store non-ASCII symbol names -- it is probably not UTF8. {_UTF8_FIX}"
         elif "no partition of relation" in str(exc):
             hint = "No partition covers the current month for trades. See the Partitions check above."
         return CheckResult("Round-trip", FAIL, f"{type(exc).__name__}: {exc}", hint)
@@ -270,7 +299,8 @@ async def check_roundtrip(db: Database) -> CheckResult:
     if problems:
         return CheckResult("Round-trip", FAIL, "; ".join(problems), "Run `alembic upgrade head`; if it persists, report it.")
     return CheckResult(
-        "Round-trip", OK, "wrote/read open_interest (15-digit value, duplicate ignored) and a trade; rolled back",
+        "Round-trip", OK,
+        "wrote/read open_interest (15-digit value, non-ASCII symbol, duplicate ignored) and a trade; rolled back",
     )
 
 

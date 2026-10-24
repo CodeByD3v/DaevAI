@@ -63,6 +63,19 @@ class TestHelpers:
 
         assert set(cd.EXPECTED_TABLES) == set(Base.metadata.tables)
 
+    def test_utf8_passes_the_encoding_check(self) -> None:
+        assert cd.encoding_problem("UTF8") is None
+        assert cd.encoding_problem("utf8") is None
+
+    @pytest.mark.parametrize("enc", ["LATIN1", "WIN1252", "SQL_ASCII"])
+    def test_non_utf8_fails_with_a_create_database_fix(self, enc: str) -> None:
+        msg = cd.encoding_problem(enc)
+        assert msg and enc in msg and "ENCODING 'UTF8' TEMPLATE template0" in msg
+
+    def test_sentinel_symbol_is_non_ascii_like_real_binance_symbols(self) -> None:
+        assert not cd._SENTINEL_SYMBOL.isascii()
+        assert len(cd._SENTINEL_SYMBOL) <= 32
+
     def test_sentinel_value_would_have_overflowed_the_old_columns(self) -> None:
         assert cd._BIG_VALUE >= 10 ** (24 - 10)
         assert cd._BIG_VALUE < 10 ** (38 - 10)
