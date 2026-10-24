@@ -54,8 +54,20 @@ class TestHelpers:
     def test_unknown_error_still_returns_guidance(self) -> None:
         assert "Unexpected error" in cd.explain_connect_error(ValueError("??"), URL)
 
-    def test_alembic_head_matches_the_latest_migration(self) -> None:
-        assert cd._alembic_head() == "c3e8a1f5d927"
+    def test_alembic_head_is_the_newest_migration_file(self) -> None:
+        """The head must be a revision no other migration lists as its down_revision."""
+        import re
+
+        versions = Path(__file__).resolve().parents[1] / "storage" / "migrations" / "versions"
+        revs, downs = set(), set()
+        for f in versions.glob("*.py"):
+            text = f.read_text(encoding="utf-8")
+            rev = re.search(r"^revision[^=]*=\s*['\"]([0-9a-f]+)['\"]", text, re.MULTILINE)
+            down = re.search(r"^down_revision[^=]*=\s*['\"]([0-9a-f]+)['\"]", text, re.MULTILINE)
+            revs.add(rev.group(1))
+            if down:
+                downs.add(down.group(1))
+        assert revs - downs == {cd._alembic_head()}
 
     def test_expected_tables_match_the_orm(self) -> None:
         import storage.models  # noqa: F401

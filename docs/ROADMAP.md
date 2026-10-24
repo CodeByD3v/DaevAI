@@ -78,7 +78,7 @@ what "pass" and "fail" look like in the data.
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
 
-**Verified:** 214 tests passing (84 new for this phase, incl. mark price and the overflow regression tests), mypy clean, ruff clean on new code. All of
+**Verified:** 262 tests passing (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
 this was tested against SQLite and via mocked repository calls -- consistent with the
 Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
 against a real database yet. Specifically still unverified:
@@ -136,6 +136,43 @@ throughout. Found and fixed from that run: `smoke_test_binance.py` ignored `BINA
 database (the universe includes Chinese symbol names). Open question: 48 of the 794 are not
 USDT perpetuals (38 USDC, 3 USD1, 4 dated delivery contracts, 3 others) -- decide whether to
 filter to `PERPETUAL` + `USDT`.
+
+**Measured on the user's native Postgres after a ~134-minute mainnet run** (duration inferred
+from 106,396 one-minute candles = 794 symbols x 134 bars): `trades` 7.86M rows / 1,291 MB
+(~980 ticks/s), `mark_prices` 2.10M / 274 MB, `candles` 106k / 17 MB, `funding_rates` 97k / 10 MB,
+`open_interest` 4.5k / 0.6 MB; database 1,602 MB, UTF8. **Projection: ~17 GB/day (~520 GB/month),
+about 80% of it `trades`.** That is the real bottleneck and needs a decision before leaving the
+collector running unattended -- see "Volume decision" below. (Extrapolated linearly from one
+2-hour window; market activity varies across the day.)
+
+**Bugs found from those numbers, fixed:**
+- `funding_rates` wrote one row per symbol per poll (97k rows instead of ~1 per symbol per funding
+  period): premiumIndex's `time` is the response timestamp, not a funding time. The key is now the
+  period's `nextFundingTime`. `funding_rate` is Binance's `lastFundingRate` (the previous period's
+  settled rate); for exact per-settlement history, backfill `/fapi/v1/fundingRate`. Existing
+  duplicate rows can be collapsed with the cleanup SQL in docs/RUNBOOK.md "Upgrading an existing
+  database" (run it BEFORE restarting the app on the new code).
+- Open-interest poll failures were debug-only (a third of the expected rows were missing and the
+  log said nothing). A failing cycle now logs `market_service.oi_poll_errors` at WARNING with the
+  first error. Also fixed: with fewer than 50 active symbols the rotating window polled each
+  symbol twice per cycle.
+
+**New: `symbols` reference table** (migration `d5f2b7a9c314`; `storage/models.py::SymbolRecord`).
+One row per symbol ever seen in `exchangeInfo`: base/quote/margin asset, contract type, status,
+underlying type, listing and delivery dates, `first_seen_ms` (set once) and `last_seen_ms`
+(advances every refresh; frozen once a symbol is delisted -- this is what lets training avoid
+survivorship bias). Populated from `SymbolsRefreshedEvent`, published by `MarketService` after every
+registry refresh (~15 min) and persisted by `StorageService`. All 794+ symbols are still collected
+(USDC, USD1 and dated contracts included, by decision); the table is how research filters them
+afterwards, e.g. `quote_asset = 'USDT' AND contract_type = 'PERPETUAL'`.
+Verified on real Postgres 16: migration up/down path, 1,204-row chunked upsert, status change with
+`first_seen_ms` preserved, a Chinese-named symbol, delisting visible as frozen `last_seen_ms`.
+
+**Volume decision (open):** options, cheapest first -- (1) sample `mark_prices` to one row per
+symbol per minute instead of every 3 s (~2.9 GB/day -> ~0.1 GB/day; the 3 s detail is not
+recoverable but mark-price klines can be backfilled), (2) store trade ticks only for the top-N
+symbols by volume while keeping `kline_1m` for all (the bulk of the 13.9 GB/day), (3) keep
+everything and move the database to a larger or separate disk. Nothing is changed yet.
 
 **Next step before treating Phase 2 as closed:** `python tools/smoke_test_binance.py`
 (now also probes the Mark Price REST fields and the `!markPrice@arr` route, and says which

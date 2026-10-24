@@ -100,7 +100,13 @@ class TradeRecord(Base):
 
 
 class FundingRateRecord(Base):
-    """One funding-rate snapshot per symbol per funding period."""
+    """One funding-rate snapshot per symbol per funding period.
+
+    ``funding_time_ms`` is the period's upcoming settlement time
+    (``nextFundingTime``) -- constant within a period, so repeated polls
+    de-duplicate. ``funding_rate`` is the LAST SETTLED rate (the one that
+    settled at the end of the previous period). See
+    storage/repository.py::upsert_funding_rates."""
 
     __tablename__ = "funding_rates"
 
@@ -167,3 +173,40 @@ class MarkPriceKlineRecord(Base):
     high: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
     low: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
     close: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+
+
+class SymbolRecord(Base):
+    """One row per symbol ever seen in Binance's exchangeInfo -- the
+    reference table that labels every other table's ``symbol`` column.
+
+    Why it exists: the data tables store only the symbol name
+    (``BTCUSDC``, ``BTCUSDT_261225``). Without this table, filtering
+    "USDT perpetuals only" would mean guessing from the name, and a
+    backtest over only today's symbols would silently ignore delisted
+    ones (survivorship bias).
+
+    Updated by upsert on every refresh (about every 15 minutes), not
+    insert-only: attributes (status, contract type...) take the latest
+    values; ``first_seen_ms`` is set once, ``last_seen_ms`` advances every
+    time the symbol appears. A symbol that is no longer listed keeps its
+    row with a frozen ``last_seen_ms`` -- that is how delisting shows up.
+    No foreign keys (same convention as the other tables).
+    """
+
+    __tablename__ = "symbols"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+    base_asset: Mapped[str] = mapped_column(String(32), nullable=False)
+    quote_asset: Mapped[str] = mapped_column(String(32), nullable=False)
+    margin_asset: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    contract_type: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    underlying_type: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    underlying_sub_type: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+
+    onboard_date_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    delivery_date_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+    first_seen_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    last_seen_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)

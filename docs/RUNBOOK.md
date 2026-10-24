@@ -237,3 +237,37 @@ If all of that holds, Phase 1 is genuinely done — not just "didn't crash," but
 proven against real Binance data for a full day. Send me the CSV (or just the
 `WATCH`/`FAIL` rows plus corresponding log lines, if any) and we'll either close out
 Phase 1 or fix whatever it found.
+
+---
+
+## Upgrading an existing database (after pulling new code)
+
+Stop `main.py` first, then:
+
+```powershell
+alembic upgrade head
+python tools/check_database.py
+```
+
+**One-time cleanup of duplicate `funding_rates` rows** -- only if you collected data before the
+funding-key fix (the old code wrote one row per symbol per poll). Run this in psql **before
+restarting `main.py`** on the new code; it keeps one row per symbol per funding period and
+re-keys it the way the new code does (tested on real Postgres):
+
+```sql
+BEGIN;
+DELETE FROM funding_rates f USING (
+  SELECT symbol, funding_time_ms,
+         row_number() OVER (PARTITION BY symbol, next_funding_time_ms ORDER BY funding_time_ms DESC) AS rn
+  FROM funding_rates) d
+WHERE f.symbol = d.symbol AND f.funding_time_ms = d.funding_time_ms AND d.rn > 1;
+UPDATE funding_rates SET funding_time_ms = next_funding_time_ms;
+COMMIT;
+```
+
+The new `symbols` table fills itself on the first symbol refresh after `main.py` starts (within
+seconds of boot, then every ~15 minutes). Check it with:
+
+```sql
+SELECT quote_asset, contract_type, status, count(*) FROM symbols GROUP BY 1,2,3 ORDER BY 4 DESC;
+```

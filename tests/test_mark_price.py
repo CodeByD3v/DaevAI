@@ -104,6 +104,58 @@ class TestPollPremiumIndex:
         assert btc.index_price == Decimal("68535.10")
         assert btc.estimated_settle_price == Decimal("68538.00")
 
+    async def test_funding_key_is_the_period_not_the_poll_time(self, service) -> None:
+        """Regression: premiumIndex's "time" changes every poll. Keying
+        funding_rates on it wrote one row per symbol per poll."""
+        svc, bus = service
+        polls = iter([
+            [_premium_record(time=1721012345000)],
+            [_premium_record(time=1721012405000)],  # 60s later, same funding period
+        ])
+
+        async def fake_get(path, params=None, weight=1):
+            return next(polls)
+
+        svc._rest_client.get = fake_get  # type: ignore[method-assign]
+        await svc._poll_premium_index()
+        await svc._poll_premium_index()
+
+        funding = [e for e in bus.events if isinstance(e, FundingRateEvent)]
+        assert len(funding) == 2
+        assert funding[0].funding_time_ms == funding[1].funding_time_ms == 1721030400000
+        assert funding[0].next_funding_time_ms == 1721030400000
+
+    async def test_funding_period_advances_when_the_period_rolls_over(self, service) -> None:
+        svc, bus = service
+        polls = iter([
+            [_premium_record(nextFundingTime=1721030400000)],
+            [_premium_record(nextFundingTime=1721059200000)],  # next 8h period
+        ])
+
+        async def fake_get(path, params=None, weight=1):
+            return next(polls)
+
+        svc._rest_client.get = fake_get  # type: ignore[method-assign]
+        await svc._poll_premium_index()
+        await svc._poll_premium_index()
+
+        funding = [e for e in bus.events if isinstance(e, FundingRateEvent)]
+        assert funding[0].funding_time_ms != funding[1].funding_time_ms
+
+    async def test_falls_back_to_time_only_if_next_funding_time_missing(self, service) -> None:
+        svc, bus = service
+        rec = _premium_record()
+        del rec["nextFundingTime"]
+
+        async def fake_get(path, params=None, weight=1):
+            return [rec]
+
+        svc._rest_client.get = fake_get  # type: ignore[method-assign]
+        await svc._poll_premium_index()
+
+        funding = [e for e in bus.events if isinstance(e, FundingRateEvent)]
+        assert funding[0].funding_time_ms == 1721012345000
+
     async def test_bad_mark_price_does_not_block_funding_rate(self, service) -> None:
         svc, bus = service
 

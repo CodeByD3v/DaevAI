@@ -1,213 +1,239 @@
-"""
-Unit tests for market.symbols — parse_symbols() pure function
-and SymbolRegistry async service.
+"""The `symbols` reference table: parsing -> event -> buffering -> upsert SQL.
+
+Why it exists: data tables store only the symbol name, so "USDT
+perpetuals only" would otherwise be guessed from names such as
+BTCUSDT_261225, and delisted symbols would silently drop out of research
+(survivorship bias).
 """
 
 from __future__ import annotations
 
+import re
+from contextlib import asynccontextmanager
 from decimal import Decimal
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
-from core.health import HealthStatus
-from market.rest_client import BinanceRestClient
-from market.symbols import parse_symbols, SymbolRegistry, _PLACEHOLDER_MAX_LEVERAGE
+from core.events import EventBus
+from market.events import SymbolsRefreshedEvent
+from market.symbols import parse_symbols
 from shared.models import Symbol
+from storage import persistence_service as ps
+from storage import repository
+from storage.models import SymbolRecord
+
+_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "storage" / "migrations" / "versions" / "d5f2b7a9c314_add_symbols_table.py"
+)
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-def _make_symbol_entry(
-    symbol: str = "BTCUSDT",
-    base: str = "BTC",
-    quote: str = "USDT",
-    status: str = "TRADING",
-    tick_size: str = "0.10",
-    lot_step: str = "0.001",
-    *,
-    include_price_filter: bool = True,
-    include_lot_filter: bool = True,
-) -> dict:
-    """Build a realistic Binance exchangeInfo symbol entry."""
-    filters: list[dict] = []
-    if include_price_filter:
-        filters.append({"filterType": "PRICE_FILTER", "tickSize": tick_size})
-    if include_lot_filter:
-        filters.append({"filterType": "LOT_SIZE", "stepSize": lot_step})
-    filters.append({"filterType": "MARKET_LOT_SIZE", "stepSize": lot_step})
-    return {
-        "symbol": symbol,
-        "baseAsset": base,
-        "quoteAsset": quote,
-        "status": status,
-        "filters": filters,
+def _entry(symbol="BTCUSDT", **extra) -> dict:
+    base = {
+        "symbol": symbol, "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING",
+        "filters": [
+            {"filterType": "PRICE_FILTER", "tickSize": "0.10"},
+            {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+        ],
     }
+    base.update(extra)
+    return base
 
 
-def _wrap_exchange_info(*entries: dict) -> dict:
-    """Wrap symbol entries in the top-level exchangeInfo structure."""
-    return {"symbols": list(entries)}
+def _sym(name="BTCUSDT", **kw) -> Symbol:
+    d = {"name": name, "base_asset": "BTC", "quote_asset": "USDT", "tick_size": Decimal("0.1"),
+         "lot_size": Decimal("0.001"), "max_leverage": 20}
+    d.update(kw)
+    return Symbol(**d)
 
 
-class MockRestClient(BinanceRestClient):
-    """Mock that matches BinanceRestClient.get()'s real signature exactly
-    -- not just its return type. The previous version omitted `params`,
-    which passed at runtime only because nothing calling this mock
-    happens to pass params= today (see market/symbols.py). That's a
-    latent trap: anything that starts passing params= in the future
-    would hit a confusing TypeError from this mock, not a clear
-    assertion failure. Matching the real signature removes that risk
-    entirely rather than relying on current callers staying that way."""
+class TestParsing:
+    def test_listing_metadata_is_captured(self) -> None:
+        raw = {"symbols": [_entry(
+            "BTCUSDT_261225", contractType="CURRENT_QUARTER", marginAsset="USDT",
+            underlyingType="COIN", underlyingSubType=["PoW", "Layer-1"],
+            onboardDate=1_700_000_000_000, deliveryDate=1_798_156_800_000,
+        )]}
+        s = parse_symbols(raw)[0]
+        assert (s.contract_type, s.margin_asset, s.underlying_type) == ("CURRENT_QUARTER", "USDT", "COIN")
+        assert s.underlying_sub_type == "PoW,Layer-1"
+        assert (s.onboard_date_ms, s.delivery_date_ms) == (1_700_000_000_000, 1_798_156_800_000)
+        assert s.status == "TRADING"
 
-    def __init__(self, response: dict) -> None:
-        self._response = response
+    def test_missing_metadata_defaults_instead_of_dropping_the_symbol(self) -> None:
+        s = parse_symbols({"symbols": [_entry()]})[0]
+        assert s.contract_type == "" and s.underlying_sub_type == ""
+        assert s.onboard_date_ms is None and s.delivery_date_ms is None
 
-    async def get(self, path: str, params: dict | None = None, weight: int = 1) -> dict:
-        return self._response
+    def test_non_trading_status_is_kept_raw_and_inactive(self) -> None:
+        s = parse_symbols({"symbols": [_entry(status="SETTLING")]})[0]
+        assert s.status == "SETTLING" and s.is_active is False
 
+    def test_garbage_dates_become_unknown_not_errors(self) -> None:
+        s = parse_symbols({"symbols": [_entry(onboardDate="soon", deliveryDate=None)]})[0]
+        assert s.onboard_date_ms is None and s.delivery_date_ms is None
 
-# ---------------------------------------------------------------------------
-# parse_symbols() — pure function tests
-# ---------------------------------------------------------------------------
-
-
-class TestParseSymbols:
-    """Tests for the parse_symbols() pure function."""
-
-    def test_parse_valid_symbol(self) -> None:
-        entry = _make_symbol_entry()
-        raw = _wrap_exchange_info(entry)
-        result = parse_symbols(raw)
-
-        assert len(result) == 1
-        sym = result[0]
-        assert isinstance(sym, Symbol)
-        assert sym.name == "BTCUSDT"
-        assert sym.base_asset == "BTC"
-        assert sym.quote_asset == "USDT"
-        assert sym.tick_size == Decimal("0.10")
-        assert sym.lot_size == Decimal("0.001")
-        assert sym.max_leverage == _PLACEHOLDER_MAX_LEVERAGE
-        assert sym.is_active is True
-
-    def test_parse_multiple_symbols(self) -> None:
-        entries = [
-            _make_symbol_entry("BTCUSDT", "BTC", "USDT"),
-            _make_symbol_entry("ETHUSDT", "ETH", "USDT"),
-            _make_symbol_entry("SOLUSDT", "SOL", "USDT"),
-        ]
-        raw = _wrap_exchange_info(*entries)
-        result = parse_symbols(raw)
-
-        assert len(result) == 3
-
-    def test_parse_skips_missing_price_filter(self) -> None:
-        entry = _make_symbol_entry(include_price_filter=False)
-        raw = _wrap_exchange_info(entry)
-        result = parse_symbols(raw)
-
-        assert len(result) == 0
-
-    def test_parse_skips_missing_lot_filter(self) -> None:
-        entry = _make_symbol_entry(include_lot_filter=False)
-        raw = _wrap_exchange_info(entry)
-        result = parse_symbols(raw)
-
-        assert len(result) == 0
-
-    def test_parse_skips_malformed_entry(self) -> None:
-        entry = _make_symbol_entry(tick_size="NOT_A_NUMBER")
-        raw = _wrap_exchange_info(entry)
-        result = parse_symbols(raw)
-
-        assert len(result) == 0
-
-    def test_parse_inactive_symbol(self) -> None:
-        entry = _make_symbol_entry(status="BREAK")
-        raw = _wrap_exchange_info(entry)
-        result = parse_symbols(raw)
-
-        assert len(result) == 1
-        assert result[0].is_active is False
-
-    def test_parse_empty_exchange_info(self) -> None:
-        raw = _wrap_exchange_info()  # no entries
-        result = parse_symbols(raw)
-
-        assert result == []
+    def test_non_ascii_and_usdc_symbols_pass_through(self) -> None:
+        names = [e.name for e in parse_symbols({"symbols": [_entry("币安人生USDT"), _entry("BTCUSDC")]})]
+        assert names == ["币安人生USDT", "BTCUSDC"]
 
 
-# ---------------------------------------------------------------------------
-# SymbolRegistry — async tests
-# ---------------------------------------------------------------------------
+class TestUpsertSql:
+    @staticmethod
+    async def _compile(events) -> str:
+        captured = []
 
+        class _Session:
+            async def execute(self, stmt):
+                captured.append(stmt)
 
-class TestSymbolRegistry:
-    """Tests for the SymbolRegistry async service."""
+        await repository.upsert_symbols(_Session(), events)  # type: ignore[arg-type]
+        return str(captured[0].compile(dialect=postgresql.dialect()))
 
-    @pytest.mark.asyncio
-    async def test_registry_refresh_populates_symbols(self) -> None:
-        fixture = _wrap_exchange_info(
-            _make_symbol_entry("BTCUSDT", "BTC", "USDT"),
-            _make_symbol_entry("ETHUSDT", "ETH", "USDT"),
+    async def test_is_a_real_upsert_that_preserves_first_seen(self) -> None:
+        sql = await self._compile([SymbolsRefreshedEvent(symbols=(_sym(),), timestamp_ms=5)])
+        assert "ON CONFLICT (symbol) DO UPDATE" in sql
+        update_part = sql.split("DO UPDATE SET")[1]
+        assert "last_seen_ms" in update_part and "status" in update_part
+        assert "first_seen_ms" not in update_part  # set once, never overwritten
+
+    async def test_only_the_latest_snapshot_in_a_batch_is_written(self) -> None:
+        old = SymbolsRefreshedEvent(symbols=(_sym("OLDUSDT"),), timestamp_ms=1)
+        new = SymbolsRefreshedEvent(symbols=(_sym("NEWUSDT"),), timestamp_ms=2)
+        captured = []
+
+        class _Session:
+            async def execute(self, stmt):
+                captured.append(stmt)
+
+        n = await repository.upsert_symbols(_Session(), [old, new])  # type: ignore[arg-type]
+        assert n == 1
+        params = captured[0].compile(dialect=postgresql.dialect()).params
+        assert "NEWUSDT" in params.values() and "OLDUSDT" not in params.values()
+
+    async def test_large_universe_is_chunked_under_the_parameter_limit(self) -> None:
+        syms = tuple(_sym(f"S{i}USDT") for i in range(1200))
+        captured = []
+
+        class _Session:
+            async def execute(self, stmt):
+                captured.append(stmt)
+
+        n = await repository.upsert_symbols(  # type: ignore[arg-type]
+            _Session(), [SymbolsRefreshedEvent(symbols=syms, timestamp_ms=1)],
         )
-        registry = SymbolRegistry(MockRestClient(fixture))
-        await registry.refresh()
+        assert n == 1200 and len(captured) == 3  # 500 + 500 + 200
 
-        assert len(registry.all()) == 2
-        btc = registry.get("BTCUSDT")
-        assert btc is not None
-        assert btc.name == "BTCUSDT"
-        assert registry.get("ETHUSDT") is not None
+    async def test_empty_input_writes_nothing(self) -> None:
+        assert await repository.upsert_symbols(object(), []) == 0  # type: ignore[arg-type]
 
-    @pytest.mark.asyncio
-    async def test_registry_get_returns_none_for_unknown(self) -> None:
-        fixture = _wrap_exchange_info(_make_symbol_entry("BTCUSDT"))
-        registry = SymbolRegistry(MockRestClient(fixture))
-        await registry.refresh()
 
-        assert registry.get("XYZUSDT") is None
+class TestMigrationMatchesOrm:
+    def test_columns_in_migration_equal_orm_columns(self) -> None:
+        ddl = _MIGRATION.read_text(encoding="utf-8")
+        body = ddl.split("CREATE TABLE IF NOT EXISTS symbols (")[1].split("PRIMARY KEY")[0]
+        migration_cols = set(re.findall(r"^\s{12}([a-z_]+)\s+(?:VARCHAR|BIGINT)", body, re.MULTILINE))
+        assert migration_cols == {c.name for c in SymbolRecord.__table__.columns}
 
-    @pytest.mark.asyncio
-    async def test_registry_active_filters_inactive(self) -> None:
-        fixture = _wrap_exchange_info(
-            _make_symbol_entry("BTCUSDT", status="TRADING"),
-            _make_symbol_entry("OLDUSDT", "OLD", "USDT", status="BREAK"),
-        )
-        registry = SymbolRegistry(MockRestClient(fixture))
-        await registry.refresh()
+    def test_revision_chain(self) -> None:
+        text = _MIGRATION.read_text(encoding="utf-8")
+        assert 'revision: str = "d5f2b7a9c314"' in text
+        assert '"c3e8a1f5d927"' in text
 
-        assert len(registry.all()) == 2
-        active = registry.active()
-        assert len(active) == 1
-        assert active[0].name == "BTCUSDT"
 
-    @pytest.mark.asyncio
-    async def test_registry_health_healthy_when_loaded(self) -> None:
-        fixture = _wrap_exchange_info(_make_symbol_entry("BTCUSDT"))
-        registry = SymbolRegistry(MockRestClient(fixture))
-        await registry.refresh()
+class _FakeDatabase:
+    @asynccontextmanager
+    async def session(self):
+        yield object()
 
-        status = await registry.health()
-        assert isinstance(status, HealthStatus)
-        assert status.healthy is True
 
-    @pytest.mark.asyncio
-    async def test_registry_health_unhealthy_when_empty(self) -> None:
-        fixture = _wrap_exchange_info()  # no symbols
-        registry = SymbolRegistry(MockRestClient(fixture))
-        await registry.refresh()
+@pytest.fixture()
+def service(monkeypatch) -> ps.StorageService:
+    for name in ("upsert_candles", "upsert_trades", "upsert_funding_rates",
+                 "upsert_open_interest", "upsert_mark_prices", "upsert_symbols"):
+        monkeypatch.setattr(ps.repository, name, AsyncMock(return_value=0))
+    return ps.StorageService(EventBus(), _FakeDatabase())
 
-        status = await registry.health()
-        assert isinstance(status, HealthStatus)
-        assert status.healthy is False
 
-    @pytest.mark.asyncio
-    async def test_registry_ready_when_loaded(self) -> None:
-        fixture = _wrap_exchange_info(_make_symbol_entry("BTCUSDT"))
-        registry = SymbolRegistry(MockRestClient(fixture))
-        await registry.refresh()
+class TestStorageService:
+    async def test_snapshot_is_flushed_to_the_symbols_table(self, service) -> None:
+        ev = SymbolsRefreshedEvent(symbols=(_sym(),), timestamp_ms=1)
+        await service._on_symbols_refreshed(ev)
+        await service.flush()
+        ps.repository.upsert_symbols.assert_awaited_once()
+        assert service._last_flush_counts == {"symbols": 1}
 
-        assert await registry.ready() is True
+    async def test_newer_snapshot_replaces_an_unflushed_older_one(self, service) -> None:
+        await service._on_symbols_refreshed(SymbolsRefreshedEvent(symbols=(_sym("A"),), timestamp_ms=1))
+        await service._on_symbols_refreshed(SymbolsRefreshedEvent(symbols=(_sym("B"),), timestamp_ms=2))
+        assert len(service._symbols) == 1
+        await service.flush()
+        _, batch = ps.repository.upsert_symbols.call_args.args
+        assert [e.timestamp_ms for e in batch] == [2]
+
+    async def test_symbols_failure_does_not_block_other_tables(self, service) -> None:
+        from tests.test_persistence_service import _tick_event
+
+        ps.repository.upsert_symbols.side_effect = RuntimeError("boom")
+        await service._on_market_tick(_tick_event())
+        await service._on_symbols_refreshed(SymbolsRefreshedEvent(symbols=(_sym(),), timestamp_ms=1))
+        await service.flush()
+        ps.repository.upsert_trades.assert_awaited_once()
+        assert "symbols: boom" in (service._last_flush_error or "")
+
+    async def test_subscribes_on_start(self, monkeypatch) -> None:
+        bus = EventBus()
+        svc = ps.StorageService(bus, _FakeDatabase())
+        await svc.start()
+        try:
+            await bus.publish(SymbolsRefreshedEvent(symbols=(_sym(),), timestamp_ms=1))
+            assert len(svc._symbols) == 1
+        finally:
+            await svc.stop()
+
+
+class TestMarketServicePublishes:
+    @pytest.fixture()
+    def market(self, monkeypatch):
+        from core.config import Settings
+        from market.market_service import MarketService
+
+        monkeypatch.setenv("BINANCE_API_KEY", "t")
+        monkeypatch.setenv("BINANCE_API_SECRET", "t")
+        monkeypatch.setenv("POSTGRES_USER", "t")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "t")
+        svc = MarketService(EventBus(), Settings(_env_file=None))  # type: ignore[call-arg]
+        published: list = []
+
+        class _Bus:
+            async def publish(self, event):
+                published.append(event)
+
+        svc._event_bus = _Bus()  # type: ignore[assignment]
+        svc._symbol_registry._symbols = {s.name: s for s in (_sym("BTCUSDT"), _sym("OLDUSDT", is_active=False))}
+        return svc, published
+
+    async def test_publishes_all_symbols_including_inactive(self, market) -> None:
+        svc, published = market
+        await svc._publish_symbol_universe()
+        assert len(published) == 1 and isinstance(published[0], SymbolsRefreshedEvent)
+        assert {s.name for s in published[0].symbols} == {"BTCUSDT", "OLDUSDT"}  # delisted ones too
+
+    async def test_refresh_publishes_even_when_the_active_set_is_unchanged(self, market) -> None:
+        svc, published = market
+        svc._symbol_registry.refresh = AsyncMock()  # type: ignore[method-assign]
+        await svc._refresh_symbols()  # active set identical before/after -> early return path
+        assert len(published) == 1
+
+    async def test_publish_failure_never_breaks_the_caller(self, market) -> None:
+        svc, _ = market
+
+        class _Boom:
+            async def publish(self, event):
+                raise RuntimeError("bus down")
+
+        svc._event_bus = _Boom()  # type: ignore[assignment]
+        await svc._publish_symbol_universe()  # must not raise

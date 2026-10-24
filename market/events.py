@@ -8,6 +8,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from core.events import Event
+from shared.models import Symbol
 
 # ── Tick / Trade ─────────────────────────────────────────────────────────────
 
@@ -60,7 +61,11 @@ class CandleUpdateEvent(Event):
 # ── Funding & OI ─────────────────────────────────────────────────────────────
 
 class FundingRateEvent(Event):
-    """Funding-rate snapshot obtained via REST polling."""
+    """Funding-rate snapshot obtained via REST polling.
+
+    ``funding_time_ms`` identifies the funding period (its upcoming
+    settlement time, ``nextFundingTime``); ``funding_rate`` is the last
+    settled rate. See storage/repository.py::upsert_funding_rates."""
 
     symbol: str
     funding_rate: Decimal
@@ -128,3 +133,16 @@ class OrderBookUpdateEvent(Event):
     bids: tuple[tuple[Decimal, Decimal], ...]  # (price, qty) pairs
     asks: tuple[tuple[Decimal, Decimal], ...]  # (price, qty) pairs
     last_update_id: int
+
+
+# ── Symbol universe ──────────────────────────────────────────────────────────
+
+class SymbolsRefreshedEvent(Event):
+    """A fresh snapshot of Binance's whole symbol list (exchangeInfo),
+    published after every successful registry refresh. Persisted to the
+    ``symbols`` table so every collected row can later be labeled with its
+    quote asset / contract type / listing date, and so delisted symbols
+    stay identifiable (a symbol that stops appearing here has a frozen
+    ``last_seen_ms`` in the table)."""
+
+    symbols: tuple[Symbol, ...]

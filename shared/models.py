@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from decimal import Decimal
 from enum import Enum
-from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -37,6 +36,17 @@ class Symbol(_Frozen):
     lot_size: Decimal
     max_leverage: int
     is_active: bool = True
+    # Listing metadata from exchangeInfo (persisted to the `symbols` table so
+    # research can filter by quote asset / contract type and avoid survivorship
+    # bias). Stored as Binance reports them, never mapped to our own enums, so
+    # a new contract type needs no code change. All optional/defaulted.
+    status: str = ""               # TRADING, SETTLING, PENDING_TRADING, ...
+    contract_type: str = ""        # PERPETUAL, CURRENT_QUARTER, ... (raw string)
+    margin_asset: str = ""         # e.g. "USDT", "USDC"
+    underlying_type: str = ""      # e.g. COIN (raw string)
+    underlying_sub_type: str = ""  # comma-joined, e.g. "DeFi,Layer-1"
+    onboard_date_ms: int | None = None    # listing time, epoch ms
+    delivery_date_ms: int | None = None   # expiry; Binance uses ~year 2100 for perpetuals
 
 
 class Candle(_Frozen):
@@ -106,10 +116,10 @@ class RiskDecision(_Frozen):
     symbol: str
     approved: bool
     reason: str
-    position_size_pct: Optional[Decimal] = None
-    leverage: Optional[int] = None
-    stop_loss: Optional[Decimal] = None
-    take_profit: Optional[Decimal] = None
+    position_size_pct: Decimal | None = None
+    leverage: int | None = None
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
 
 
 class Order(_Frozen):
@@ -120,8 +130,8 @@ class Order(_Frozen):
     quantity: Decimal
     order_type: str                 # "MARKET", "LIMIT", ...
     leverage: int
-    stop_loss: Optional[Decimal] = None
-    take_profit: Optional[Decimal] = None
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
 
 
 class Execution(_Frozen):
@@ -131,7 +141,7 @@ class Execution(_Frozen):
     symbol: str
     status: str                     # "FILLED", "PARTIALLY_FILLED", "REJECTED", ...
     filled_quantity: Decimal
-    avg_fill_price: Optional[Decimal] = None
+    avg_fill_price: Decimal | None = None
     timestamp_ms: int
 
 

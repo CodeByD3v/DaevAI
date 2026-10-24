@@ -10,12 +10,15 @@ erDiagram
 
 %% READ THIS FIRST -- how "relations" work here
 %% --------------------------------------------
-%% There are NO foreign keys in the database. The six implemented tables
-%% are independent, append-only market-data series. They are related only
+%% There are NO foreign keys in the database. The six market-data tables
+%% are independent, append-only series. They are related only
 %% by sharing the same `symbol` value (e.g. "BTCUSDT"), which is a
-%% *logical* join key, not an enforced constraint. There is also no
-%% `symbols` table: the symbol list/contract specs live in memory in
-%% market/symbols.py (SymbolRegistry), refreshed from Binance every 15 min.
+%% *logical* join key, not an enforced constraint. The seventh table,
+%% `symbols`, is the reference table for that key: one row per symbol ever
+%% seen in Binance's exchangeInfo (quote asset, contract type, status,
+%% listing date), refreshed about every 15 min. Use it to filter e.g.
+%% "USDT perpetuals only" instead of guessing from names like BTCUSDT_261225.
+%% A symbol that stops being listed keeps its row with a frozen last_seen_ms.
 %% Dotted lines below = logical link by `symbol`; no FK exists.
 %% A symbol that is delisted keeps its history rows -- nothing cascades.
 
@@ -35,10 +38,21 @@ erDiagram
 %% so replays / re-run backfills never create duplicates.
 
     %% ------------------------------------------------------------------
-    %% Logical hub -- NOT a table (in-memory SymbolRegistry)
+    %% Reference table -- labels every other table's symbol column
     %% ------------------------------------------------------------------
-    symbol_registry {
-        string symbol "e.g. BTCUSDT -- logical key only, NOT a DB table"
+    symbols {
+        varchar symbol PK "e.g. BTCUSDT, BTCUSDC, BTCUSDT_261225"
+        varchar base_asset "BTC"
+        varchar quote_asset "USDT, USDC, USD1"
+        varchar margin_asset
+        varchar contract_type "as Binance reports: PERPETUAL, CURRENT_QUARTER, ..."
+        varchar status "TRADING, SETTLING, ..."
+        varchar underlying_type
+        varchar underlying_sub_type "comma-joined"
+        bigint onboard_date_ms "listing time, nullable"
+        bigint delivery_date_ms "expiry, nullable; ~year 2100 = perpetual"
+        bigint first_seen_ms "set once"
+        bigint last_seen_ms "frozen once delisted"
     }
 
     %% ------------------------------------------------------------------
@@ -93,8 +107,8 @@ erDiagram
     %% ------------------------------------------------------------------
     funding_rates {
         varchar symbol PK
-        bigint funding_time_ms PK "one row per funding period (~8h)"
-        numeric funding_rate "12,10"
+        bigint funding_time_ms PK "funding PERIOD id = its upcoming settlement time (nextFundingTime)"
+        numeric funding_rate "12,10, last SETTLED rate (previous period)"
         bigint next_funding_time_ms
     }
 
@@ -108,12 +122,12 @@ erDiagram
     %% ------------------------------------------------------------------
     %% Logical relationships (no FKs). Cardinality: one symbol -> many rows.
     %% ------------------------------------------------------------------
-    symbol_registry ||..o{ candles : "symbol"
-    symbol_registry ||..o{ trades : "symbol"
-    symbol_registry ||..o{ mark_prices : "symbol"
-    symbol_registry ||..o{ mark_price_klines : "symbol"
-    symbol_registry ||..o{ funding_rates : "symbol"
-    symbol_registry ||..o{ open_interest : "symbol"
+    symbols ||..o{ candles : "symbol"
+    symbols ||..o{ trades : "symbol"
+    symbols ||..o{ mark_prices : "symbol"
+    symbols ||..o{ mark_price_klines : "symbol"
+    symbols ||..o{ funding_rates : "symbol"
+    symbols ||..o{ open_interest : "symbol"
 
     %% Parallel series: the same bar measured two ways. Join on all three
     %% key columns to compare Last Price vs Mark Price for one candle

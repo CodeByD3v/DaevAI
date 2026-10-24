@@ -28,6 +28,20 @@ EXCHANGE_INFO_WEIGHT = 1
 _PLACEHOLDER_MAX_LEVERAGE = 20
 
 
+def _opt_int(value: object) -> int | None:
+    """Binance sends dates as ints (ms); treat missing/garbage as unknown, not an error."""
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _join_sub_types(value: object) -> str:
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(v) for v in value)
+    return str(value) if value else ""
+
+
 def _extract_filter(filters: list[dict], filter_type: str) -> dict | None:
     for f in filters:
         if f.get("filterType") == filter_type:
@@ -63,6 +77,13 @@ def parse_symbols(raw_exchange_info: dict) -> list[Symbol]:
                     lot_size=Decimal(lot_filter["stepSize"]),
                     max_leverage=_PLACEHOLDER_MAX_LEVERAGE,
                     is_active=(entry.get("status") == "TRADING"),
+                    status=str(entry.get("status", "")),
+                    contract_type=str(entry.get("contractType", "")),
+                    margin_asset=str(entry.get("marginAsset", "")),
+                    underlying_type=str(entry.get("underlyingType", "")),
+                    underlying_sub_type=_join_sub_types(entry.get("underlyingSubType")),
+                    onboard_date_ms=_opt_int(entry.get("onboardDate")),
+                    delivery_date_ms=_opt_int(entry.get("deliveryDate")),
                 )
             )
         except (KeyError, InvalidOperation, TypeError) as exc:

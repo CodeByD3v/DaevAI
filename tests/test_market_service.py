@@ -19,7 +19,7 @@ import pytest
 
 from core.config import Settings
 from core.events import EventBus
-from market.market_service import MarketService, _MAX_OI_SYMBOLS
+from market.market_service import _MAX_OI_SYMBOLS, MarketService
 from market.symbols import Symbol
 
 
@@ -137,6 +137,65 @@ class TestOpenInterestRotation:
 
         for _ in range(10):  # far more than needed for 60 symbols / 50 per cycle
             await market_service._poll_open_interest()  # should never raise
+
+    @pytest.mark.asyncio
+    async def test_small_universe_is_polled_once_per_cycle_not_twice(
+        self, market_service: MarketService
+    ) -> None:
+        _seed_symbols(market_service, count=10)  # fewer than _MAX_OI_SYMBOLS
+        seen: list[str] = []
+
+        async def fake_get(path: str, params: dict | None = None, weight: int = 1) -> dict:
+            assert params is not None
+            seen.append(params["symbol"])
+            return {"openInterest": "1.0", "symbol": params["symbol"]}
+
+        market_service._rest_client.get = fake_get  # type: ignore[method-assign]
+        await market_service._poll_open_interest()
+        assert len(seen) == 10 and len(set(seen)) == 10
+
+    @pytest.mark.asyncio
+    async def test_failures_are_reported_at_warning_level(
+        self, market_service: MarketService
+    ) -> None:
+        """Regression: OI failures were debug-only, so a real run silently
+        collected ~2/3 of the expected rows with nothing in the log."""
+        from structlog.testing import capture_logs
+
+        _seed_symbols(market_service, count=10)
+
+        async def flaky_get(path: str, params: dict | None = None, weight: int = 1) -> dict:
+            assert params is not None
+            if int(params["symbol"].removeprefix("SYM").removesuffix("USDT") or 0) % 2:
+                raise TimeoutError("read timed out")
+            return {"openInterest": "1.0", "symbol": params["symbol"]}
+
+        market_service._rest_client.get = flaky_get  # type: ignore[method-assign]
+        with capture_logs() as logs:
+            await market_service._poll_open_interest()
+
+        warnings = [e for e in logs if e["event"] == "market_service.oi_poll_errors"]
+        assert len(warnings) == 1
+        assert warnings[0]["log_level"] == "warning"
+        assert warnings[0]["errors"] > 0 and warnings[0]["total"] == 10
+        assert "TimeoutError" in warnings[0]["first_error"]
+
+    @pytest.mark.asyncio
+    async def test_no_warning_when_every_call_succeeds(
+        self, market_service: MarketService
+    ) -> None:
+        from structlog.testing import capture_logs
+
+        _seed_symbols(market_service, count=5)
+
+        async def ok_get(path: str, params: dict | None = None, weight: int = 1) -> dict:
+            assert params is not None
+            return {"openInterest": "1.0", "symbol": params["symbol"]}
+
+        market_service._rest_client.get = ok_get  # type: ignore[method-assign]
+        with capture_logs() as logs:
+            await market_service._poll_open_interest()
+        assert not [e for e in logs if e["event"] == "market_service.oi_poll_errors"]
 
     @pytest.mark.asyncio
     async def test_cursor_self_corrects_when_active_list_shrinks(

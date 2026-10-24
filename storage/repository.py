@@ -36,6 +36,7 @@ from market.events import (
     MarkPriceKlineEvent,
     MarkPriceUpdateEvent,
     OpenInterestEvent,
+    SymbolsRefreshedEvent,
 )
 from storage.models import (
     CandleRecord,
@@ -43,6 +44,7 @@ from storage.models import (
     MarkPriceKlineRecord,
     MarkPriceRecord,
     OpenInterestRecord,
+    SymbolRecord,
     TradeRecord,
 )
 
@@ -99,10 +101,16 @@ async def upsert_trades(session: AsyncSession, events: Sequence[MarketTickEvent]
 
 async def upsert_funding_rates(session: AsyncSession, events: Sequence[FundingRateEvent]) -> int:
     """Idempotently persist a batch of funding-rate snapshots. Keyed on
-    (symbol, funding_time_ms) so repeated 60s polls of the same
-    still-current funding period collapse to one row, not one row per
-    poll -- funding_time_ms only advances once per actual funding
-    period (typically every 8h), unlike the poll interval."""
+    (symbol, funding_time_ms), where funding_time_ms identifies the
+    funding PERIOD the snapshot was observed in -- it is the period's
+    upcoming settlement time (Binance's ``nextFundingTime``), which stays
+    constant for the whole period (typically 8h, 4h or 1h per symbol). So
+    the repeated 60s polls inside one period collapse to a single row, not
+    one row per poll. ``funding_rate`` is Binance's ``lastFundingRate``,
+    i.e. the rate that was SETTLED at the end of the previous period --
+    so a row is "the rate in force during the period ending at
+    funding_time_ms", not the rate that settles at funding_time_ms. For
+    exact per-settlement history use a ``/fapi/v1/fundingRate`` backfill."""
     if not events:
         return 0
     rows = [
@@ -187,6 +195,57 @@ async def upsert_mark_price_klines(session: AsyncSession, events: Sequence[MarkP
 # Exists so "reconstruct the full market state for any symbol at any past
 # timestamp from the DB alone" (Phase 2 exit criteria, docs/ROADMAP.md) is
 # something this module can actually do, not just write data nobody reads back.
+
+async def upsert_symbols(session: AsyncSession, events: Sequence[SymbolsRefreshedEvent]) -> int:
+    """Persist the LATEST symbol-universe snapshot (only ``events[-1]`` is
+    used -- an older snapshot in the same batch is superseded).
+
+    Unlike every other writer here this is a real upsert, not
+    ``DO NOTHING``: a symbol's attributes (status, contract type...) can
+    change and the table must reflect the latest. ``first_seen_ms`` is
+    deliberately left out of the ``DO UPDATE`` set so it keeps the original
+    value; ``last_seen_ms`` advances every time."""
+    if not events:
+        return 0
+    snapshot = events[-1]
+    now_ms = snapshot.timestamp_ms
+    rows = [
+        {
+            "symbol": s.name,
+            "base_asset": s.base_asset,
+            "quote_asset": s.quote_asset,
+            "margin_asset": s.margin_asset,
+            "contract_type": s.contract_type,
+            "status": s.status,
+            "underlying_type": s.underlying_type,
+            "underlying_sub_type": s.underlying_sub_type,
+            "onboard_date_ms": s.onboard_date_ms,
+            "delivery_date_ms": s.delivery_date_ms,
+            "first_seen_ms": now_ms,
+            "last_seen_ms": now_ms,
+        }
+        for s in snapshot.symbols
+    ]
+    for batch in chunk(rows, 500):
+        stmt = pg_insert(SymbolRecord).values(list(batch))
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["symbol"],
+            set_={
+                "base_asset": stmt.excluded.base_asset,
+                "quote_asset": stmt.excluded.quote_asset,
+                "margin_asset": stmt.excluded.margin_asset,
+                "contract_type": stmt.excluded.contract_type,
+                "status": stmt.excluded.status,
+                "underlying_type": stmt.excluded.underlying_type,
+                "underlying_sub_type": stmt.excluded.underlying_sub_type,
+                "onboard_date_ms": stmt.excluded.onboard_date_ms,
+                "delivery_date_ms": stmt.excluded.delivery_date_ms,
+                "last_seen_ms": stmt.excluded.last_seen_ms,
+            },
+        )
+        await session.execute(stmt)
+    return len(rows)
+
 
 async def get_candles(
     session: AsyncSession,

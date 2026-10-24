@@ -47,7 +47,8 @@ from sqlalchemy.engine import make_url
 
 from core.config import get_config
 from core.database import Database
-from market.events import MarketTickEvent, OpenInterestEvent
+from market.events import MarketTickEvent, OpenInterestEvent, SymbolsRefreshedEvent
+from shared.models import Symbol
 from storage import repository
 
 MIN_SERVER_VERSION = 150000  # Postgres 15, as stated in README.md
@@ -58,6 +59,7 @@ EXPECTED_TABLES = (
     "open_interest",
     "mark_prices",
     "mark_price_klines",
+    "symbols",
 )
 PARTITIONED = ("candles", "trades")
 
@@ -254,9 +256,24 @@ async def check_roundtrip(db: Database) -> CheckResult:
         timestamp_ms=now_ms, symbol=_SENTINEL_SYMBOL, price=Decimal("0.2"),
         quantity=Decimal(3), is_buyer_maker=False, trade_id=1,
     )
+    def _snapshot(status: str, ts: int) -> SymbolsRefreshedEvent:
+        sym = Symbol(
+            name=_SENTINEL_SYMBOL, base_asset="ZZ", quote_asset="USDT", tick_size=Decimal("0.1"),
+            lot_size=Decimal("0.001"), max_leverage=20, status=status, contract_type="PERPETUAL",
+        )
+        return SymbolsRefreshedEvent(symbols=(sym,), timestamp_ms=ts)
+
     try:
         async with db.session() as session:
             try:
+                await repository.upsert_symbols(session, [_snapshot("TRADING", now_ms)])
+                await repository.upsert_symbols(session, [_snapshot("BREAK", now_ms + 5)])  # same symbol, later
+                sym_row = (
+                    await session.execute(
+                        text("SELECT status, first_seen_ms, last_seen_ms, count(*) OVER () FROM symbols WHERE symbol = :s"),
+                        {"s": _SENTINEL_SYMBOL},
+                    )
+                ).one()
                 await repository.upsert_open_interest(session, [oi])
                 await repository.upsert_open_interest(session, [oi])  # duplicate on purpose
                 await repository.upsert_trades(session, [trade])
@@ -296,11 +313,17 @@ async def check_roundtrip(db: Database) -> CheckResult:
         problems.append(f"large value read back as {back}, wrote {_BIG_VALUE}")
     if n_tr != 1:
         problems.append(f"trade row count {n_tr}, expected 1")
+    status, first_seen, last_seen, n_sym = sym_row
+    if n_sym != 1 or status != "BREAK" or first_seen != now_ms or last_seen != now_ms + 5:
+        problems.append(
+            f"symbols upsert wrong: rows={n_sym} status={status} first_seen_ms={first_seen} "
+            f"last_seen_ms={last_seen} (expected 1 row, BREAK, first={now_ms}, last={now_ms + 5})"
+        )
     if problems:
         return CheckResult("Round-trip", FAIL, "; ".join(problems), "Run `alembic upgrade head`; if it persists, report it.")
     return CheckResult(
         "Round-trip", OK,
-        "wrote/read open_interest (15-digit value, non-ASCII symbol, duplicate ignored) and a trade; rolled back",
+        "wrote/read open_interest (15-digit value, non-ASCII symbol, duplicate ignored), a trade and a symbols upsert; rolled back",
     )
 
 

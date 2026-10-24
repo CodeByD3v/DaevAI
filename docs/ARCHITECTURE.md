@@ -297,12 +297,12 @@ Core tables (see `storage/` for SQLAlchemy models):
 ```
 candles          trades            funding_rates
 open_interest    mark_prices       mark_price_klines
-signals          predictions       features
+symbols          signals          predictions       features
 orders           positions         executions
 decision_audit   model_registry
 ```
 
-The first six are implemented (Phase 2). `candles`/`trades` carry **Last Price**;
+The first seven are implemented (Phase 2); `symbols` is the reference table (quote asset, contract type, status, listing date) that labels every other table's `symbol` column and keeps delisted symbols identifiable. `candles`/`trades` carry **Last Price**;
 `mark_prices` (live snapshots, REST + WebSocket sources) and `mark_price_klines`
 (historical OHLC backfilled from `/fapi/v1/markPriceKlines`) carry **Mark Price**.
 They are deliberately separate tables, not columns on `candles`, so the two series

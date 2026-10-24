@@ -36,6 +36,7 @@ from market.events import (
     FundingRateEvent,
     MarkPriceUpdateEvent,
     OpenInterestEvent,
+    SymbolsRefreshedEvent,
 )
 from market.rest_client import BinanceRestClient
 from market.symbols import SymbolRegistry
@@ -157,6 +158,7 @@ class MarketService:
 
         # 2. Symbol registry (first fetch of exchange info)
         await self._symbol_registry.start()
+        await self._publish_symbol_universe()
         active_symbols = self._symbol_registry.active()
         log.info(
             "market_service.symbol_registry_started",
@@ -294,6 +296,20 @@ class MarketService:
 
     # ── periodic job callbacks ───────────────────────────────────────────
 
+    async def _publish_symbol_universe(self) -> None:
+        """Publish the full symbol list (all statuses, not just active) so
+        StorageService can persist it. Never allowed to break startup or
+        the refresh job: the reference table is valuable but not critical."""
+        try:
+            await self._event_bus.publish(
+                SymbolsRefreshedEvent(
+                    symbols=self._symbol_registry.all(),
+                    timestamp_ms=int(time.time() * 1000),
+                )
+            )
+        except Exception:
+            log.exception("market_service.symbol_universe_publish_failed")
+
     async def _refresh_symbols(self) -> None:
         """Re-fetch exchange info, log the new active count, and sync
         WebSocket subscriptions for any symbol that newly became active
@@ -319,6 +335,8 @@ class MarketService:
         except Exception:
             log.exception("market_service.symbol_refresh_failed")
             return
+
+        await self._publish_symbol_universe()  # persist every refresh, even when nothing changed
 
         active_after = {s.name for s in self._symbol_registry.active()}
         log.info(
@@ -423,8 +441,16 @@ class MarketService:
             try:
                 symbol = record["symbol"]
                 funding_rate = Decimal(record.get("lastFundingRate", "0"))
-                funding_time = int(record.get("time", now_ms))
                 next_funding_time = int(record.get("nextFundingTime", 0))
+                # IMPORTANT: a premiumIndex record's "time" is the server
+                # timestamp of THIS response, so it differs on every poll.
+                # Used as the funding_rates key it created one row per
+                # symbol per poll (97k rows in ~2h on a real run, instead
+                # of ~1 per symbol per funding period). nextFundingTime
+                # is constant for the whole funding period, so it
+                # identifies the period: repeated polls collapse to one
+                # row. "time" is only a fallback if it is absent.
+                funding_time = next_funding_time or int(record.get("time", now_ms))
 
                 funding_event = FundingRateEvent(
                     symbol=symbol,
@@ -517,17 +543,22 @@ class MarketService:
         # assuming it stays valid -- this also self-corrects if the list
         # shrinks below the old cursor position.
         n = len(active)
+        # Never wider than the list itself: with fewer than _MAX_OI_SYMBOLS
+        # symbols the wrap-around below would otherwise poll the same
+        # symbols more than once per cycle.
+        window = min(_MAX_OI_SYMBOLS, n)
         start = self._oi_poll_cursor % n
-        if start + _MAX_OI_SYMBOLS <= n:
-            targets = active[start : start + _MAX_OI_SYMBOLS]
+        if start + window <= n:
+            targets = active[start : start + window]
         else:
             # Window wraps around the end of the list back to the start.
-            targets = active[start:] + active[: (start + _MAX_OI_SYMBOLS) - n]
-        self._oi_poll_cursor = (start + _MAX_OI_SYMBOLS) % n
+            targets = active[start:] + active[: (start + window) - n]
+        self._oi_poll_cursor = (start + window) % n
 
         now_ms = int(time.time() * 1000)
         published = 0
         errors = 0
+        first_error = ""
 
         for sym in targets:
             try:
@@ -552,14 +583,25 @@ class MarketService:
                 )
                 await self._event_bus.publish(event)
                 published += 1
-            except Exception:
+            except Exception as exc:
                 errors += 1
+                first_error = first_error or f"{sym.name}: {type(exc).__name__}: {exc}"
                 log.debug(
                     "market_service.oi_poll_error",
                     symbol=sym.name,
                     exc_info=True,
                 )
 
+        if errors:
+            # Visible at the default INFO level on purpose: a real run got
+            # only ~2/3 of the expected open-interest rows and nothing in
+            # the log said why, because failures were debug-only.
+            log.warning(
+                "market_service.oi_poll_errors",
+                errors=errors,
+                total=len(targets),
+                first_error=first_error,
+            )
         log.debug(
             "market_service.oi_published",
             published=published,

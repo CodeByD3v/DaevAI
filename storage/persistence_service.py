@@ -2,7 +2,7 @@
 StorageService -- the Phase 2 component that actually makes market
 data durable. Subscribes to the event bus (CandleClosedEvent,
 MarketTickEvent, FundingRateEvent, OpenInterestEvent,
-MarkPriceUpdateEvent) and persists each into the corresponding
+MarkPriceUpdateEvent, SymbolsRefreshedEvent) and persists each into the corresponding
 Postgres table via storage/repository.py.
 
 Implements the Service lifecycle protocol so the Runtime can boot/stop
@@ -48,6 +48,7 @@ from market.events import (
     MarketTickEvent,
     MarkPriceUpdateEvent,
     OpenInterestEvent,
+    SymbolsRefreshedEvent,
 )
 from storage import repository
 from storage.partitions import ensure_future_partitions
@@ -81,6 +82,9 @@ class StorageService:
         self._funding: list[FundingRateEvent] = []
         self._open_interest: list[OpenInterestEvent] = []
         self._mark_prices: list[MarkPriceUpdateEvent] = []
+        # Holds at most ONE event: only the newest symbol-universe snapshot
+        # matters, so a newer one replaces an unflushed older one.
+        self._symbols: list[SymbolsRefreshedEvent] = []
         self._buffer_lock = asyncio.Lock()
 
         self._scheduler = Scheduler()
@@ -99,6 +103,7 @@ class StorageService:
         self._event_bus.subscribe(FundingRateEvent, self._on_funding_rate)
         self._event_bus.subscribe(OpenInterestEvent, self._on_open_interest)
         self._event_bus.subscribe(MarkPriceUpdateEvent, self._on_mark_price_update)
+        self._event_bus.subscribe(SymbolsRefreshedEvent, self._on_symbols_refreshed)
 
         self._scheduler.add_job(
             name="storage_flush",
@@ -163,6 +168,10 @@ class StorageService:
     async def _on_mark_price_update(self, event: MarkPriceUpdateEvent) -> None:
         await self._append(self._mark_prices, event)
 
+    async def _on_symbols_refreshed(self, event: SymbolsRefreshedEvent) -> None:
+        async with self._buffer_lock:
+            self._symbols = [event]  # latest snapshot wins; no size-triggered flush needed
+
     async def _append(self, buffer: list, event: object) -> None:
         trigger_flush = False
         async with self._buffer_lock:
@@ -180,7 +189,7 @@ class StorageService:
     # ── flush ────────────────────────────────────────────────────────────
 
     async def flush(self) -> None:
-        """Drain all five buffers and persist them. Safe to call
+        """Drain all six buffers and persist them. Safe to call
         concurrently (scheduled job + threshold trigger can race) --
         the lock ensures each event is drained into exactly one flush."""
         async with self._buffer_lock:
@@ -189,8 +198,9 @@ class StorageService:
             funding, self._funding = self._funding, []
             open_interest, self._open_interest = self._open_interest, []
             mark_prices, self._mark_prices = self._mark_prices, []
+            symbols, self._symbols = self._symbols, []
 
-        if not (candles or trades or funding or open_interest or mark_prices):
+        if not (candles or trades or funding or open_interest or mark_prices or symbols):
             return
 
         # One session (= one transaction) PER TABLE, not one for all five.
@@ -205,6 +215,7 @@ class StorageService:
             ("funding_rates", funding, repository.upsert_funding_rates),
             ("open_interest", open_interest, repository.upsert_open_interest),
             ("mark_prices", mark_prices, repository.upsert_mark_prices),
+            ("symbols", symbols, repository.upsert_symbols),
         )
         counts: dict[str, int] = {}
         for table, events, upsert in writes:
