@@ -27,6 +27,7 @@ from core.lifecycle import Runtime
 from core.logging import configure_logging, get_logger
 from market.market_service import MarketService
 from storage.persistence_service import StorageService
+from storage.run_log import RunLog
 
 log = get_logger(__name__)
 
@@ -61,12 +62,21 @@ async def run() -> None:
 
     database = Database(config.resolved_database_url)
     event_bus = EventBus()
+    run_log = RunLog(
+        database,
+        network="testnet" if config.binance_testnet else "mainnet",
+        environment=config.environment.value,
+    )
     storage_service = StorageService(event_bus, database)
     market_service = MarketService(event_bus, config)
 
     runtime = Runtime()
     runtime.register(database)
     runtime.register(event_bus)
+    # run_log goes right after the platform layer so the run row exists
+    # before any data is written, and (stopping in reverse) is closed
+    # after the last flush. It never raises into the app.
+    runtime.register(run_log)
     # storage_service must be registered (and therefore started) before
     # market_service: it subscribes to CandleClosedEvent/MarketTickEvent/
     # FundingRateEvent/OpenInterestEvent, and those subscriptions need to

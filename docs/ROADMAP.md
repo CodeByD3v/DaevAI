@@ -78,7 +78,7 @@ what "pass" and "fail" look like in the data.
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
 
-**Verified:** 262 tests passing (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
+**Verified:** 272 tests passing (+2 opt-in live-DB tests) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
 this was tested against SQLite and via mocked repository calls -- consistent with the
 Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
 against a real database yet. Specifically still unverified:
@@ -168,6 +168,16 @@ afterwards, e.g. `quote_asset = 'USDT' AND contract_type = 'PERPETUAL'`.
 Verified on real Postgres 16: migration up/down path, 1,204-row chunked upsert, status change with
 `first_seen_ms` preserved, a Chinese-named symbol, delisting visible as frozen `last_seen_ms`.
 
+**New: `collection_runs` run log** (migration `e7a4c9d2b581`; `storage/run_log.py`). One row per
+`main.py` run: network (mainnet/testnet), environment, git code version, host, start, last
+heartbeat (every 60 s) and end. A clean Ctrl+C sets `end_reason='clean'`; a run found still open at
+the next start (power loss, laptop crash) is closed at its last heartbeat with
+`end_reason='crashed'`. Use it to tell an outage (gap between runs) from a real data hole (gap
+inside a run), and to keep testnet rows from being mistaken for mainnet. It never raises into the
+app: with the table missing it logs `run_log.start_failed` and collection carries on. Rows written
+before this migration have no run record. Verified on real Postgres 16 (migration up/down, crash
+closure, clean stop).
+
 **Volume decision (open):** options, cheapest first -- (1) sample `mark_prices` to one row per
 symbol per minute instead of every 3 s (~2.9 GB/day -> ~0.1 GB/day; the 3 s detail is not
 recoverable but mark-price klines can be backfilled), (2) store trade ticks only for the top-N
@@ -181,6 +191,22 @@ route to use if `/market` is wrong), then set up Postgres (README "Database setu
 BTCUSDT --timeframe 1h --days-back 7` run, then confirm `main.py` boots with
 `StorageService` healthy and rows actually land in `candles`/`trades`/`mark_prices` during a short
 live run.
+
+**Deferred Phase 2 follow-ups** (decided Oct 2026 after reviewing an open-source NSE collector's schema; recorded
+so they are scheduled, not forgotten). In order:
+1. **Trade-volume decision (open, blocks long runs):** sample `mark_prices` to 1 row/symbol/min and/or store
+   trade ticks for top-N symbols only (N~30) and/or keep everything for a fixed number of days (old months of
+   `trades` can be dropped cheaply because it is partitioned). Implement as `.env` settings; with nothing set,
+   behaviour is unchanged. Raw mark price ticks cannot be re-fetched from Binance later (only mark price
+   klines can); open interest history is only about 30 days.
+2. **Backfill stage -- database-first sync:** when `tools/backfill_history.py` is first run against live Binance,
+   make it follow: query what is already stored -> detect the missing range -> fetch only that delta -> upsert
+   -> reread the full range. Its Binance fetch path has not been exercised live yet.
+3. **`tools/audit_gaps.py`:** interior candle-gap detection (and repair through the backfill). Built after the
+   first real data exists (the 30-minute trial or first long run); use `collection_runs` to tell an app outage
+   from a real data hole.
+4. **Market-context collection (later phase, after 1-3):** Binance long/short ratios, taker buy/sell volume and
+   liquidations, as context data beside prices. Exact endpoints must be verified before building.
 
 ## Phase 3 — Backtesting Engine
 **Goal:** Replay historical data and evaluate strategies realistically.
@@ -199,6 +225,7 @@ through backtest and produces a metrics report.
 - [ ] Fake exchange implementing the same interface as the real Execution Service
 - [ ] Realistic order handling (partial fills, latency simulation)
 - [ ] Portfolio tracking (balance, equity, margin, PnL) identical to live path
+- [ ] Signals and outcomes records: each signal stores entry, target, stop and expiry; a later outcome row stores result, exit price and verification source, so signals are scored honestly (see `signals` in `ARCHITECTURE.md` §7)
 
 **Exit criteria:** the Strategy → Risk → Execution chain runs unmodified against the
 paper exchange instead of Binance.

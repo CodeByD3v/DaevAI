@@ -56,6 +56,21 @@ erDiagram
     }
 
     %% ------------------------------------------------------------------
+    %% Bookkeeping -- one row per collector process run
+    %% ------------------------------------------------------------------
+    collection_runs {
+        varchar run_id PK "uuid"
+        varchar network "mainnet or testnet"
+        varchar environment
+        varchar code_version "git short sha, -dirty if edited"
+        varchar host
+        bigint started_ms
+        bigint last_heartbeat_ms "refreshed about once a minute"
+        bigint ended_ms "nullable while running"
+        varchar end_reason "clean, crashed, or empty while running"
+    }
+
+    %% ------------------------------------------------------------------
     %% LAST PRICE series (what trades actually executed at)
     %% ------------------------------------------------------------------
     candles {

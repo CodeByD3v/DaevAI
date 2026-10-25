@@ -210,3 +210,32 @@ class SymbolRecord(Base):
 
     first_seen_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     last_seen_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class CollectionRunRecord(Base):
+    """One row per process run of the collector (``main.py``).
+
+    Answers "was the app even running?" for any gap in the data tables:
+    a gap inside a run is a real data hole; a gap between runs is an
+    outage. ``network`` ('mainnet' / 'testnet') also keeps testnet rows
+    from being mistaken for mainnet ones.
+
+    ``last_heartbeat_ms`` is refreshed about once a minute while the app
+    runs. A run that ended without ``ended_ms`` (power loss, kill -9,
+    laptop crash) is closed by the next start: ``ended_ms`` becomes the
+    last heartbeat and ``end_reason`` becomes 'crashed'. No foreign keys
+    (same convention as the other tables).
+    """
+
+    __tablename__ = "collection_runs"
+
+    run_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    network: Mapped[str] = mapped_column(String(16), nullable=False)
+    environment: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    code_version: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    host: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+
+    started_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    last_heartbeat_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    end_reason: Mapped[str] = mapped_column(String(16), nullable=False, default="")

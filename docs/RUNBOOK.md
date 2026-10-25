@@ -271,3 +271,17 @@ seconds of boot, then every ~15 minutes). Check it with:
 ```sql
 SELECT quote_asset, contract_type, status, count(*) FROM symbols GROUP BY 1,2,3 ORDER BY 4 DESC;
 ```
+
+The `collection_runs` table (added by migration `e7a4c9d2b581`) gets one row per `main.py` run.
+After any run, list recent runs and how each ended:
+
+```sql
+SELECT left(run_id, 8) AS run, network, code_version,
+       to_timestamp(started_ms / 1000) AS started,
+       round((COALESCE(ended_ms, last_heartbeat_ms) - started_ms) / 60000.0, 1) AS minutes,
+       end_reason
+FROM collection_runs ORDER BY started_ms DESC LIMIT 10;
+```
+
+An empty `end_reason` means the run is still going (or was killed and not yet followed by a new
+start); `crashed` means the next start found it open and closed it at its last heartbeat.

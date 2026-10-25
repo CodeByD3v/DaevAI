@@ -60,6 +60,7 @@ EXPECTED_TABLES = (
     "mark_prices",
     "mark_price_klines",
     "symbols",
+    "collection_runs",
 )
 PARTITIONED = ("candles", "trades")
 
