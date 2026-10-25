@@ -36,6 +36,8 @@ practice, per docs/ROADMAP.md's "verify before treating as done" norm.
 from __future__ import annotations
 
 import asyncio
+import time
+from collections.abc import Callable
 
 from core.database import Database
 from core.events import EventBus
@@ -51,12 +53,13 @@ from market.events import (
     SymbolsRefreshedEvent,
 )
 from storage import repository
-from storage.partitions import ensure_future_partitions
+from storage.partitions import DAY_MS, drop_expired_partitions, ensure_future_partitions
 
 log = get_logger(__name__)
 
 _FLUSH_INTERVAL_S = 10.0
 _PARTITION_CHECK_INTERVAL_S = 6 * 60 * 60  # 6 hours -- cheap, idempotent, no need to run often
+_RETENTION_CHECK_INTERVAL_S = 60 * 60  # hourly; dropping a partition is instant
 _MAX_BUFFER_SIZE = 2000  # per event type; triggers an out-of-cycle flush if exceeded
 _WRITE_CHUNK_SIZE = 500  # rows per INSERT statement, see repository.chunk()
 
@@ -71,11 +74,16 @@ class StorageService:
         *,
         flush_interval_seconds: float = _FLUSH_INTERVAL_S,
         max_buffer_size: int = _MAX_BUFFER_SIZE,
+        trades_retention_days: int = 0,
+        clock_ms: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
         self._event_bus = event_bus
         self._database = database
         self._flush_interval_seconds = flush_interval_seconds
         self._max_buffer_size = max_buffer_size
+        # 0 = keep every trade. See core/config.py trades_retention_days.
+        self._trades_retention_days = trades_retention_days
+        self._clock_ms = clock_ms
 
         self._candles: list[CandleClosedEvent] = []
         self._trades: list[MarketTickEvent] = []
@@ -115,9 +123,19 @@ class StorageService:
             coro_factory=self._ensure_partitions,
             interval_seconds=_PARTITION_CHECK_INTERVAL_S,
         )
+        if self._trades_retention_days > 0:
+            self._scheduler.add_job(
+                name="trades_retention",
+                coro_factory=self._apply_trades_retention,
+                interval_seconds=_RETENTION_CHECK_INTERVAL_S,
+            )
         await self._scheduler.start()
         self._started = True
-        log.info("storage_service.started", flush_interval_s=self._flush_interval_seconds)
+        log.info(
+            "storage_service.started",
+            flush_interval_s=self._flush_interval_seconds,
+            trades_retention_days=self._trades_retention_days or "keep forever",
+        )
 
     async def stop(self) -> None:
         await self._scheduler.stop()
@@ -245,3 +263,28 @@ class StorageService:
                     await ensure_future_partitions(session, table=table, months_ahead=2)
         except Exception:
             log.exception("storage_service.partition_maintenance_failed")
+
+    async def _apply_trades_retention(self) -> None:
+        """Drop daily ``trades`` partitions that lie entirely older than
+        the retention window. Instant, and returns the disk to the OS
+        (unlike deleting rows). Never raises: a failure is logged and
+        retried at the next hourly run."""
+        if self._trades_retention_days <= 0:
+            return
+        now_ms = self._clock_ms()
+        cutoff_ms = now_ms - self._trades_retention_days * DAY_MS
+        try:
+            async with self._database.session() as session:
+                dropped = await drop_expired_partitions(
+                    session, table="trades", cutoff_ms=cutoff_ms, now_ms=now_ms,
+                )
+        except Exception:
+            log.exception("storage_service.retention_failed")
+            return
+        if dropped:
+            log.info(
+                "storage_service.retention_dropped",
+                retention_days=self._trades_retention_days,
+                partitions=[name for name, _ in dropped],
+                bytes_freed=sum(size for _, size in dropped),
+            )

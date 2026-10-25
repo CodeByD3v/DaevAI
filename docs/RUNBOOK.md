@@ -285,3 +285,41 @@ FROM collection_runs ORDER BY started_ms DESC LIMIT 10;
 
 An empty `end_reason` means the run is still going (or was killed and not yet followed by a new
 start); `crashed` means the next start found it open and closed it at its last heartbeat.
+
+## Keeping disk use in check (trade retention)
+
+Raw trade ticks are about 80% of what the collector stores (roughly 13 GB/day measured on mainnet).
+To cap them, set in `.env`:
+
+```
+TRADES_RETENTION_DAYS=14
+```
+
+`0` (the default) keeps every trade forever. With `N > 0`, an hourly job drops whole daily `trades`
+partitions that lie entirely older than N days, so the table holds between N and N+1 days of ticks. It
+only touches `trades`: candles, funding, open interest, mark prices and the `symbols` table are kept.
+`main.py` logs the setting at start (`trades_retention`) and each drop as `storage_service.retention_dropped`
+(partition names and bytes freed). Rough size: N days x ~13 GB/day, plus the other tables.
+
+Upgrading an existing database: run `alembic upgrade head` (migration `f2c6e8b1d493` converts `trades` to
+daily partitions; rows stay where they are). Do not run older code against the upgraded database. The
+partition holding the day you upgrade, and any older month partitions, only expire once their whole range
+is older than the cutoff -- so a legacy month partition is kept until it is entirely outside the window.
+
+Not covered: `mark_prices` (about 2.9 GB/day) is a plain table and keeps growing; sampling it is the
+deferred option A in `docs/ROADMAP.md`. Before deciding on option A, measure how much of the trade rows the
+top 30 symbols hold (run before truncating or while you still have data):
+
+```sql
+WITH c AS (SELECT symbol, count(*) AS n FROM trades GROUP BY 1)
+SELECT round(100.0 * sum(n) FILTER (WHERE rk <= 30) / sum(n), 1) AS top30_share_pct
+FROM (SELECT n, rank() OVER (ORDER BY n DESC) AS rk FROM c) x;
+```
+
+Check which `trades` partitions exist:
+
+```sql
+SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) AS bounds
+FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+WHERE i.inhparent = 'trades'::regclass ORDER BY 1;
+```

@@ -62,8 +62,8 @@ what "pass" and "fail" look like in the data.
       (`storage/migrations/versions/9b6a9467dc07_phase2_market_data_tables.py`)
 - [x] Backfill job for historical klines from Binance (`tools/backfill_history.py`,
       resumable per-symbol via `repository.get_latest_candle_time`)
-- [x] Partitioning strategy for high-volume tables (`candles`, `trades` partitioned
-      monthly by RANGE in Postgres -- see `storage/partitions.py`; `funding_rates`/
+- [x] Partitioning strategy for high-volume tables (`candles` partitioned monthly,
+      `trades` daily (since migration `f2c6e8b1d493`), both by RANGE in Postgres -- see `storage/partitions.py`; `funding_rates`/
       `open_interest` stay plain, low-volume tables)
 - [x] Live persistence path: `storage/persistence_service.py`'s `StorageService`
       subscribes to `CandleClosedEvent`/`MarketTickEvent`/`FundingRateEvent`/
@@ -78,7 +78,7 @@ what "pass" and "fail" look like in the data.
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
 
-**Verified:** 272 tests passing (+2 opt-in live-DB tests) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
+**Verified:** 294 tests passing (+3 opt-in live-DB tests; 297 with them on) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
 this was tested against SQLite and via mocked repository calls -- consistent with the
 Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
 against a real database yet. Specifically still unverified:
@@ -178,11 +178,23 @@ app: with the table missing it logs `run_log.start_failed` and collection carrie
 before this migration have no run record. Verified on real Postgres 16 (migration up/down, crash
 closure, clean stop).
 
-**Volume decision (open):** options, cheapest first -- (1) sample `mark_prices` to one row per
-symbol per minute instead of every 3 s (~2.9 GB/day -> ~0.1 GB/day; the 3 s detail is not
-recoverable but mark-price klines can be backfilled), (2) store trade ticks only for the top-N
-symbols by volume while keeping `kline_1m` for all (the bulk of the 13.9 GB/day), (3) keep
-everything and move the database to a larger or separate disk. Nothing is changed yet.
+**Volume decision (decided Oct 2026): option B now, option A only if a bottleneck appears.**
+- **B -- trade retention (built):** `TRADES_RETENTION_DAYS=N` in `.env` (default `0` = keep everything,
+  i.e. behaviour unchanged). An hourly job in `StorageService` drops whole daily `trades` partitions that lie
+  entirely older than N days, so the table holds between N and N+1 days of ticks. Dropping a partition is
+  instant and returns the disk to the OS; deleting rows would not. This needed `trades` to move from monthly to
+  daily partitions (migration `f2c6e8b1d493`: it shrinks the partition holding today to end at the next UTC
+  midnight, drops empty future month partitions, creates a week of daily ones; older month partitions are
+  untouched and expire as a whole). It only ever touches `trades` -- candles, funding, open interest, mark
+  prices, mark price klines and symbols are kept. Logs `storage_service.retention_dropped` with the partition
+  names and bytes freed. Verified on real Postgres 16: migration on a populated table, drop with a simulated
+  clock, a future cutoff refused.
+- **A -- deferred until needed (not built):** sample `mark_prices` to 1 row/symbol/min (~2.9 GB/day -> ~0.1)
+  and/or store trade ticks for the top ~30 symbols only while keeping `kline_1m` for all. Before building,
+  measure how much of the trade rows the top 30 symbols hold (query in `docs/RUNBOOK.md`). Note `mark_prices`
+  (~2.9 GB/day, ~17% of volume) is NOT covered by B: it is a plain table that keeps growing until sampled or
+  partitioned.
+- (3) keeping everything on a bigger or separate disk remains available (`TRADES_RETENTION_DAYS=0`).
 
 **Next step before treating Phase 2 as closed:** `python tools/smoke_test_binance.py`
 (now also probes the Mark Price REST fields and the `!markPrice@arr` route, and says which
@@ -194,11 +206,10 @@ live run.
 
 **Deferred Phase 2 follow-ups** (decided Oct 2026 after reviewing an open-source NSE collector's schema; recorded
 so they are scheduled, not forgotten). In order:
-1. **Trade-volume decision (open, blocks long runs):** sample `mark_prices` to 1 row/symbol/min and/or store
-   trade ticks for top-N symbols only (N~30) and/or keep everything for a fixed number of days (old months of
-   `trades` can be dropped cheaply because it is partitioned). Implement as `.env` settings; with nothing set,
-   behaviour is unchanged. Raw mark price ticks cannot be re-fetched from Binance later (only mark price
-   klines can); open interest history is only about 30 days.
+1. **Trade-volume plan:** option B (trade retention) is built -- see "Volume decision" above; set
+   `TRADES_RETENTION_DAYS` before a long run. Option A (mark price sampling / top-N trades) waits for a real
+   bottleneck. Raw mark price ticks cannot be re-fetched from Binance later (only mark price klines can);
+   open interest history is only about 30 days.
 2. **Backfill stage -- database-first sync:** when `tools/backfill_history.py` is first run against live Binance,
    make it follow: query what is already stored -> detect the missing range -> fetch only that delta -> upsert
    -> reread the full range. Its Binance fetch path has not been exercised live yet.

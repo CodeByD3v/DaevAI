@@ -67,7 +67,9 @@ async def run() -> None:
         network="testnet" if config.binance_testnet else "mainnet",
         environment=config.environment.value,
     )
-    storage_service = StorageService(event_bus, database)
+    storage_service = StorageService(
+        event_bus, database, trades_retention_days=config.trades_retention_days,
+    )
     market_service = MarketService(event_bus, config)
 
     runtime = Runtime()

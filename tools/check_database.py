@@ -15,7 +15,7 @@ prints an ACTION line saying what to do):
   2. Connect     -- the server answers and is a supported version (15+).
   3. Migrations  -- the database is at the latest Alembic revision.
   4. Tables      -- all six tables exist; ``candles`` and ``trades`` are
-                    partitioned and the current month has a partition.
+                    partitioned and the current period (day for trades, month for candles) has a partition.
   5. Round-trip  -- writes and reads back real rows through the same
                     repository code the app uses, including (a) a value
                     that overflowed the old NUMERIC(24,10) columns, (b)
@@ -218,12 +218,12 @@ async def check_tables(db: Database) -> list[CheckResult]:
             now_ms = int(time.time() * 1000)
             has_current = await _has_partition_for(session, table, now_ms)
             if has_current:
-                results.append(CheckResult(f"Partitions ({table})", OK, f"{n} partitions, current month covered"))
+                results.append(CheckResult(f"Partitions ({table})", OK, f"{n} partitions, current period covered"))
             else:
                 results.append(CheckResult(
-                    f"Partitions ({table})", FAIL, f"{n} partitions, none covers this month",
+                    f"Partitions ({table})", FAIL, f"{n} partitions, none covers the current period",
                     "Start main.py (its maintenance job creates upcoming partitions) or run "
-                    "`alembic upgrade head`. Inserts for this month will fail until then.",
+                    "`alembic upgrade head`. Inserts for the current period will fail until then.",
                 ))
     return results
 
@@ -304,7 +304,7 @@ async def check_roundtrip(db: Database) -> CheckResult:
         elif "encoding" in str(exc).lower() or "no equivalent in encoding" in str(exc):
             hint = f"The database cannot store non-ASCII symbol names -- it is probably not UTF8. {_UTF8_FIX}"
         elif "no partition of relation" in str(exc):
-            hint = "No partition covers the current month for trades. See the Partitions check above."
+            hint = "No partition covers the current day for trades. See the Partitions check above."
         return CheckResult("Round-trip", FAIL, f"{type(exc).__name__}: {exc}", hint)
 
     problems = []

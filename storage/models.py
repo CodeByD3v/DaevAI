@@ -17,7 +17,7 @@ picks it up automatically -- this file just needs to be imported
 (storage/migrations/env.py already does this).
 
 IMPORTANT -- partitioning split responsibility: ``candles`` and
-``trades`` are partitioned by month in production Postgres (see
+``trades`` (daily) are partitioned in production Postgres (see
 storage/partitions.py for why and how), but the ``Table`` objects
 below are declared as plain, unpartitioned tables. This is
 intentional, not an oversight:

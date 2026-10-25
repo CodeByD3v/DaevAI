@@ -84,9 +84,15 @@ class TestMonthBoundsBetween:
 
 
 class TestEnsurePartitionsCovering:
-    async def test_executes_one_ddl_per_month(self) -> None:
+    async def test_executes_one_ddl_per_month(self, monkeypatch) -> None:
         from unittest.mock import AsyncMock
 
+        from storage import partitions
+
+        async def _none(*_a, **_k):
+            return []
+
+        monkeypatch.setattr(partitions, "list_partitions", _none)
         session = AsyncMock()
         start = int(datetime(2025, 11, 5, tzinfo=timezone.utc).timestamp() * 1000)
         end = int(datetime(2026, 2, 5, tzinfo=timezone.utc).timestamp() * 1000)

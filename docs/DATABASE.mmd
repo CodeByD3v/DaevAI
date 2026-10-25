@@ -89,7 +89,7 @@ erDiagram
     trades {
         varchar symbol PK
         bigint trade_id PK "Binance aggTrade id"
-        bigint timestamp_ms PK "epoch ms; PARTITION KEY (monthly)"
+        bigint timestamp_ms PK "epoch ms; PARTITION KEY (daily; old days dropped by TRADES_RETENTION_DAYS)"
         numeric price "38,10"
         numeric quantity "38,10"
         boolean is_buyer_maker "true = seller was the aggressor"

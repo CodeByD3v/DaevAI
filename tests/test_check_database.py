@@ -145,13 +145,18 @@ class TestAgainstRealPostgres:
         try:
             async with db.session() as session:
                 try:
-                    n = await ensure_partitions_covering(
-                        session, table="trades", start_ms=jan_2021_ms, end_ms=feb_2021_ms,
+                    n = await ensure_partitions_covering(  # candles: monthly
+                        session, table="candles", start_ms=jan_2021_ms, end_ms=feb_2021_ms,
                     )
                     assert n == 2
                     assert await ensure_partitions_covering(  # idempotent
-                        session, table="trades", start_ms=jan_2021_ms, end_ms=feb_2021_ms,
+                        session, table="candles", start_ms=jan_2021_ms, end_ms=feb_2021_ms,
                     ) == 2
+                    assert await cd._has_partition_for(session, "candles", jan_2021_ms)
+                    # trades: one partition per day
+                    assert await ensure_partitions_covering(
+                        session, table="trades", start_ms=jan_2021_ms, end_ms=jan_2021_ms + 2 * 86_400_000,
+                    ) == 3
                     assert await cd._has_partition_for(session, "trades", jan_2021_ms)
                     assert await ensure_future_partitions(session, table="candles", months_ahead=2) == 3
                     assert await cd._has_partition_for(session, "candles", int(time.time() * 1000))

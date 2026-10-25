@@ -142,7 +142,7 @@ python tools/check_database.py
 ```
 
 Checks, in order: config -> connection and Postgres version -> migrations at latest ->
-all tables present with monthly partitions for the current month -> a real write/read
+all tables present with partitions covering the current period (a day for `trades`, a month for `candles`) -> a real write/read
 round-trip (rolled back, nothing left behind). Exit code is 0 only if everything passed.
 
 To also run the database integration tests against your Postgres (opt-in; they roll

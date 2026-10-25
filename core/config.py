@@ -88,6 +88,13 @@ class Settings(BaseSettings):
     # Optional full override -- if set, wins over the postgres_* fields above.
     database_url: SecretStr = SecretStr("")
 
+    # -- Data retention --
+    # Raw trade ticks are ~80% of stored volume. 0 (default) keeps every
+    # trade forever; N > 0 drops whole daily trade partitions that lie
+    # entirely older than N days (checked hourly). Candles, funding, open
+    # interest, mark prices and symbols are never touched by this setting.
+    trades_retention_days: int = 0
+
     # -- Logging --
     log_level: str = "INFO"
     log_format: str = "json"
@@ -115,6 +122,15 @@ class Settings(BaseSettings):
             raise ValueError("risk percentages must be positive")
         return v
 
+    @field_validator("trades_retention_days")
+    @classmethod
+    def _sane_retention(cls, v: int) -> int:
+        if v != 0 and not (1 <= v <= 3650):
+            raise ValueError(
+                "trades_retention_days must be 0 (keep forever) or between 1 and 3650"
+            )
+        return v
+
     @field_validator("max_leverage")
     @classmethod
     def _sane_leverage(cls, v: int) -> int:
@@ -123,7 +139,7 @@ class Settings(BaseSettings):
         return v
 
     @model_validator(mode="after")
-    def _require_a_complete_database_config(self) -> "Settings":
+    def _require_a_complete_database_config(self) -> Settings:
         """Exactly one of two things must fully specify the database
         connection: DATABASE_URL on its own, or both POSTGRES_USER and
         POSTGRES_PASSWORD together. Enforced here (after all fields are
@@ -200,6 +216,9 @@ class Settings(BaseSettings):
             "binance_market_data_key": "set" if self.binance_api_key.get_secret_value() else "MISSING",
             "binance_execution_key": "set" if self.binance_execution_api_key.get_secret_value() else "not set (ok before Phase 6)",
             "database": "set" if (self.postgres_password.get_secret_value() or self.database_url.get_secret_value()) else "MISSING",
+            "trades_retention": (
+                f"{self.trades_retention_days} days" if self.trades_retention_days else "keep forever"
+            ),
             "telegram_alerts": "set" if self.telegram_bot_token.get_secret_value() else "not set (optional)",
             "discord_alerts": "set" if self.discord_webhook_url.get_secret_value() else "not set (optional)",
         }
