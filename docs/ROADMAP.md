@@ -78,7 +78,7 @@ what "pass" and "fail" look like in the data.
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
 
-**Verified:** 309 tests passing (+4 opt-in live-DB tests; 313 with them on) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
+**Verified:** 320 tests passing (+4 opt-in live-DB tests; 324 with them on) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
 this was tested against SQLite and via mocked repository calls -- consistent with the
 Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
 against a real database yet. Specifically still unverified:
@@ -203,7 +203,10 @@ closure, clean stop).
   save about 53% of trades (~4.6 GB/day), not the ~80% first assumed.
 - **Consequence:** with `TRADES_RETENTION_DAYS=14`, `trades` is capped at roughly 120-190 GB, but
   `mark_prices` is not capped and grows ~3.8 GB/day (~115 GB per month). Sampling `mark_prices` to one row per
-  symbol per minute (~0.13 GB/day) is the next volume step; it is recommended before any multi-week run.
+  symbol per minute (~0.13 GB/day) is the next volume step -- BUILT: `MARK_PRICE_SAMPLE_SECONDS` in `.env`
+  (default `0` = store every update; `60` = first update per symbol per wall-clock minute). Verified on real
+  Postgres 16 (2 symbols x 2 minutes of 3 s updates -> 4 rows stored, 76 skipped). Recommended before any
+  multi-week run.
 - Open interest: `_MAX_OI_SYMBOLS = 50` symbols per minute, so each symbol is sampled about every 16 minutes
   (795/50). 1,850 rows over ~41 min is ~90% of the 50/min ceiling and no `oi_poll_errors` were logged.
 - (3) keeping everything on a bigger or separate disk remains available (`TRADES_RETENTION_DAYS=0`).

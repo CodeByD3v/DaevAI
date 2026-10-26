@@ -94,6 +94,13 @@ class Settings(BaseSettings):
     # entirely older than N days (checked hourly). Candles, funding, open
     # interest, mark prices and symbols are never touched by this setting.
     trades_retention_days: int = 0
+    # Mark price snapshots arrive about every 3 s per symbol (~3.8 GB/day
+    # for ~800 symbols). 0 (default) stores every update; N > 0 stores at
+    # most one per symbol per N seconds (the first update seen in each
+    # wall-clock N-second window), e.g. 60 -> ~0.13 GB/day. The 3 s detail
+    # cannot be re-fetched from Binance later; minute-level mark price
+    # history can (tools/backfill_history.py --data-type mark_price).
+    mark_price_sample_seconds: int = 0
 
     # -- Logging --
     log_level: str = "INFO"
@@ -128,6 +135,15 @@ class Settings(BaseSettings):
         if v != 0 and not (1 <= v <= 3650):
             raise ValueError(
                 "trades_retention_days must be 0 (keep forever) or between 1 and 3650"
+            )
+        return v
+
+    @field_validator("mark_price_sample_seconds")
+    @classmethod
+    def _sane_mark_sampling(cls, v: int) -> int:
+        if v != 0 and not (1 <= v <= 3600):
+            raise ValueError(
+                "mark_price_sample_seconds must be 0 (store every update) or between 1 and 3600"
             )
         return v
 
@@ -218,6 +234,10 @@ class Settings(BaseSettings):
             "database": "set" if (self.postgres_password.get_secret_value() or self.database_url.get_secret_value()) else "MISSING",
             "trades_retention": (
                 f"{self.trades_retention_days} days" if self.trades_retention_days else "keep forever"
+            ),
+            "mark_price_sampling": (
+                f"one per symbol per {self.mark_price_sample_seconds}s"
+                if self.mark_price_sample_seconds else "every update"
             ),
             "telegram_alerts": "set" if self.telegram_bot_token.get_secret_value() else "not set (optional)",
             "discord_alerts": "set" if self.discord_webhook_url.get_secret_value() else "not set (optional)",

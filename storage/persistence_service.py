@@ -75,6 +75,7 @@ class StorageService:
         flush_interval_seconds: float = _FLUSH_INTERVAL_S,
         max_buffer_size: int = _MAX_BUFFER_SIZE,
         trades_retention_days: int = 0,
+        mark_price_sample_seconds: int = 0,
         clock_ms: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
         self._event_bus = event_bus
@@ -83,6 +84,10 @@ class StorageService:
         self._max_buffer_size = max_buffer_size
         # 0 = keep every trade. See core/config.py trades_retention_days.
         self._trades_retention_days = trades_retention_days
+        # 0 = store every mark price update. See core/config.py.
+        self._mark_sample_ms = max(0, mark_price_sample_seconds) * 1000
+        self._mark_last_bucket: dict[str, int] = {}
+        self._mark_prices_skipped = 0
         self._clock_ms = clock_ms
 
         self._candles: list[CandleClosedEvent] = []
@@ -135,6 +140,7 @@ class StorageService:
             "storage_service.started",
             flush_interval_s=self._flush_interval_seconds,
             trades_retention_days=self._trades_retention_days or "keep forever",
+            mark_price_sample_seconds=self._mark_sample_ms // 1000 or "every update",
         )
 
     async def stop(self) -> None:
@@ -146,7 +152,7 @@ class StorageService:
         except Exception:
             log.exception("storage_service.final_flush_failed")
         self._started = False
-        log.info("storage_service.stopped")
+        log.info("storage_service.stopped", mark_prices_skipped=self._mark_prices_skipped)
 
     @property
     def _last_flush_error(self) -> str | None:
@@ -184,6 +190,15 @@ class StorageService:
         await self._append(self._open_interest, event)
 
     async def _on_mark_price_update(self, event: MarkPriceUpdateEvent) -> None:
+        if self._mark_sample_ms:
+            # Keep the first update each symbol sends in every wall-clock
+            # window of N seconds; drop the rest. Decided per symbol, so
+            # nothing is buffered and nothing is lost on shutdown.
+            bucket = event.timestamp_ms // self._mark_sample_ms
+            if self._mark_last_bucket.get(event.symbol) == bucket:
+                self._mark_prices_skipped += 1
+                return
+            self._mark_last_bucket[event.symbol] = bucket
         await self._append(self._mark_prices, event)
 
     async def _on_symbols_refreshed(self, event: SymbolsRefreshedEvent) -> None:

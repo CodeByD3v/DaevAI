@@ -68,7 +68,9 @@ async def run() -> None:
         environment=config.environment.value,
     )
     storage_service = StorageService(
-        event_bus, database, trades_retention_days=config.trades_retention_days,
+        event_bus, database,
+        trades_retention_days=config.trades_retention_days,
+        mark_price_sample_seconds=config.mark_price_sample_seconds,
     )
     market_service = MarketService(event_bus, config)
 

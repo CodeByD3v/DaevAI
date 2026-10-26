@@ -306,8 +306,8 @@ daily partitions; rows stay where they are). Do not run older code against the u
 partition holding the day you upgrade, and any older month partitions, only expire once their whole range
 is older than the cutoff -- so a legacy month partition is kept until it is entirely outside the window.
 
-Not covered: `mark_prices` (about 2.9 GB/day) is a plain table and keeps growing; sampling it is the
-deferred option A in `docs/ROADMAP.md`. Before deciding on option A, measure how much of the trade rows the
+`mark_prices` (about 3.8 GB/day) is a plain table and is not touched by the retention setting; reduce it with
+`MARK_PRICE_SAMPLE_SECONDS` below. Before deciding on option A, measure how much of the trade rows the
 top 30 symbols hold (run before truncating or while you still have data):
 
 ```sql
@@ -340,3 +340,19 @@ fewer bars. `--start YYYY-MM-DD` forces a refetch of the whole window (existing 
 Request budget: one page (1500 bars) costs weight 10 and the Binance limit is 2400 per minute, so 7 days of
 1m bars (7 pages) for all ~794 active symbols is about 55,000 weight, i.e. roughly 25 minutes at the limit.
 Start with one symbol (`--symbols BTCUSDT --days-back 1`) to see it work against live Binance first.
+
+### Sampling mark prices
+
+Binance sends a mark price for every symbol about every 3 seconds, and by default every update is stored
+(about 3.8 GB/day for ~800 symbols). To store fewer, set in `.env`:
+
+```
+MARK_PRICE_SAMPLE_SECONDS=60
+```
+
+`0` (default) stores every update. With `N > 0` the first update each symbol sends in every wall-clock
+N-second window is stored and the rest are dropped (60 -> one row per symbol per minute, about 0.13 GB/day).
+`main.py` logs the setting at start, and `storage_service.stopped` reports how many updates were skipped.
+The 3-second detail cannot be re-fetched from Binance later; minute-level mark price history can:
+`python tools/backfill_history.py --symbols BTCUSDT --timeframe 1m --data-type mark_price --days-back 7`.
+The setting only affects `mark_prices`; the `mark_price_klines` table and all other tables are unchanged.
