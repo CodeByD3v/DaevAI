@@ -78,7 +78,7 @@ what "pass" and "fail" look like in the data.
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
 
-**Verified:** 294 tests passing (+3 opt-in live-DB tests; 297 with them on) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
+**Verified:** 309 tests passing (+4 opt-in live-DB tests; 313 with them on) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
 this was tested against SQLite and via mocked repository calls -- consistent with the
 Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
 against a real database yet. Specifically still unverified:
@@ -210,9 +210,15 @@ so they are scheduled, not forgotten). In order:
    `TRADES_RETENTION_DAYS` before a long run. Option A (mark price sampling / top-N trades) waits for a real
    bottleneck. Raw mark price ticks cannot be re-fetched from Binance later (only mark price klines can);
    open interest history is only about 30 days.
-2. **Backfill stage -- database-first sync:** when `tools/backfill_history.py` is first run against live Binance,
-   make it follow: query what is already stored -> detect the missing range -> fetch only that delta -> upsert
-   -> reread the full range. Its Binance fetch path has not been exercised live yet.
+2. **Backfill -- database-first sync (code done Oct 2026; live Binance run still pending):**
+   `tools/backfill_history.py` now asks the database for the earliest/latest stored bar, fetches only the
+   missing stretch before the earliest and after the latest, upserts, then re-counts the stored bars in the
+   window and prints coverage (exit status 1 if any page fetch failed). Two bugs fixed on the way: after the
+   live collector had stored candles, the old "resume after the latest" logic skipped all earlier history, and
+   the bar still in progress was stored as if closed (and never corrected, because the upsert keeps the first
+   row). Holes strictly inside the stored range are reported by the coverage check but not refetched --
+   that is `tools/audit_gaps.py` below. Verified against a fake Binance and real Postgres; the real Binance
+   fetch path (`/fapi/v1/klines`, `/fapi/v1/markPriceKlines`) has still not been exercised.
 3. **`tools/audit_gaps.py`:** interior candle-gap detection (and repair through the backfill). Built after the
    first real data exists (the 30-minute trial or first long run); use `collection_runs` to tell an app outage
    from a real data hole.

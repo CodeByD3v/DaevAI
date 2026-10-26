@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -320,6 +320,56 @@ async def get_latest_mark_price_kline_time(session: AsyncSession, *, symbol: str
     )
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
+
+
+async def _time_range(session: AsyncSession, model, *, symbol: str, timeframe: str) -> tuple[int, int] | None:
+    stmt = select(func.min(model.open_time_ms), func.max(model.open_time_ms)).where(
+        model.symbol == symbol, model.timeframe == timeframe,
+    )
+    first, last = (await session.execute(stmt)).one()
+    return None if first is None else (int(first), int(last))
+
+
+async def _count_between(
+    session: AsyncSession, model, *, symbol: str, timeframe: str, start_ms: int, end_ms: int,
+) -> int:
+    stmt = select(func.count()).where(
+        model.symbol == symbol, model.timeframe == timeframe,
+        model.open_time_ms >= start_ms, model.open_time_ms <= end_ms,
+    )
+    return int((await session.execute(stmt)).scalar_one())
+
+
+async def get_candle_time_range(session: AsyncSession, *, symbol: str, timeframe: str) -> tuple[int, int] | None:
+    """``(earliest, latest)`` stored ``open_time_ms`` for *symbol*/*timeframe*,
+    or ``None`` if nothing is stored. The backfill uses it to find what is
+    missing before the earliest and after the latest stored bar."""
+    return await _time_range(session, CandleRecord, symbol=symbol, timeframe=timeframe)
+
+
+async def get_mark_price_kline_time_range(
+    session: AsyncSession, *, symbol: str, timeframe: str,
+) -> tuple[int, int] | None:
+    """Same as get_candle_time_range() for mark price klines."""
+    return await _time_range(session, MarkPriceKlineRecord, symbol=symbol, timeframe=timeframe)
+
+
+async def count_candles_between(
+    session: AsyncSession, *, symbol: str, timeframe: str, start_ms: int, end_ms: int,
+) -> int:
+    """Stored candles with ``open_time_ms`` in ``[start_ms, end_ms]``
+    (inclusive). Used to verify backfill coverage."""
+    return await _count_between(
+        session, CandleRecord, symbol=symbol, timeframe=timeframe, start_ms=start_ms, end_ms=end_ms,
+    )
+
+
+async def count_mark_price_klines_between(
+    session: AsyncSession, *, symbol: str, timeframe: str, start_ms: int, end_ms: int,
+) -> int:
+    return await _count_between(
+        session, MarkPriceKlineRecord, symbol=symbol, timeframe=timeframe, start_ms=start_ms, end_ms=end_ms,
+    )
 
 
 def chunk(items: Sequence, size: int) -> Iterable[Sequence]:

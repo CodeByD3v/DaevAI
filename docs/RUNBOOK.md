@@ -323,3 +323,20 @@ SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) AS bounds
 FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
 WHERE i.inhparent = 'trades'::regclass ORDER BY 1;
 ```
+
+## Backfilling history
+
+```
+python tools/backfill_history.py --symbols BTCUSDT,ETHUSDT --timeframe 1m --days-back 7
+python tools/backfill_history.py --symbols BTCUSDT --timeframe 1h --data-type mark_price --days-back 30
+```
+
+Without `--start` it is database-first: it fetches only what is missing before the earliest and after the
+latest stored bar, so it is safe to run while `main.py` is collecting, and to re-run. Only closed bars are
+stored. At the end it prints coverage of the window (symbols complete / with missing bars) and exits with
+status 1 if any page fetch failed -- re-run to retry. A symbol listed inside the window legitimately has
+fewer bars. `--start YYYY-MM-DD` forces a refetch of the whole window (existing rows are kept as they are).
+
+Request budget: one page (1500 bars) costs weight 10 and the Binance limit is 2400 per minute, so 7 days of
+1m bars (7 pages) for all ~794 active symbols is about 55,000 weight, i.e. roughly 25 minutes at the limit.
+Start with one symbol (`--symbols BTCUSDT --days-back 1`) to see it work against live Binance first.

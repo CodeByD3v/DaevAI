@@ -16,12 +16,22 @@ this same endpoint, so there's no reason to redo CandleAggregator's
 work for historical data that's already timeframe-complete on
 Binance's side.
 
-Resumable by default: for each symbol, if --start isn't given, backfill
-starts from the most recent candle already stored (via
-repository.get_latest_candle_time), not from scratch -- so re-running
-this after a gap (or on a schedule) only fetches what's missing. Pass
---start explicitly to force a specific window regardless of what's
-already stored (upserts make this safe to overlap).
+Database-first by default: for each symbol, if --start isn't given, the
+tool asks the database what it already has (earliest and latest stored
+bar), works out which parts of the requested window are missing -- the
+stretch BEFORE the earliest stored bar (typical: you started the live
+collector first and now want history) and the stretch AFTER the latest --
+fetches only those, upserts, then re-counts the stored bars in the window
+and reports coverage. Holes strictly inside the stored range are not
+refetched here; the coverage report shows them (tools/audit_gaps.py is
+the planned repair tool). Pass --start explicitly to force the whole
+window regardless of what's stored (upserts make overlap safe).
+
+Only CLOSED bars are stored: the bar still in progress when you run is
+skipped, because a partial bar written here would never be corrected
+(the upsert keeps the first row written for a bar).
+
+Exit status is 1 if any symbol had a failed page fetch.
 
 Usage:
     python tools/backfill_history.py --symbols BTCUSDT,ETHUSDT --timeframe 1h \\
@@ -82,6 +92,49 @@ def _parse_date(s: str) -> int:
     return int(dt.timestamp() * 1000)
 
 
+def _is_closed(row: list, now_ms: int) -> bool:
+    """A kline row is final once its close time (index 6) is in the past."""
+    return int(row[6]) < now_ms
+
+
+def plan_missing_ranges(
+    stored: tuple[int, int] | None, start_ms: int, end_ms: int, bar_ms: int,
+) -> list[tuple[int, int]]:
+    """Fetch windows ``[(from_ms, to_ms), ...]`` (``to_ms`` is the
+    inclusive endTime to request) that cover the part of
+    ``[start_ms, end_ms]`` not already stored, given the stored
+    ``(earliest, latest)`` open times (``None`` = nothing stored).
+
+    Only the stretch before the earliest and after the latest stored bar
+    is planned; holes inside the stored range are left to the coverage
+    report / audit tool.
+    """
+    if end_ms < start_ms:
+        return []
+    if stored is None:
+        return [(start_ms, end_ms)]
+    first, last = stored
+    windows: list[tuple[int, int]] = []
+    front_end = min(end_ms, first - 1)
+    if front_end - start_ms >= bar_ms - 1:  # room for at least one whole bar
+        windows.append((start_ms, front_end))
+    tail_start = max(start_ms, last + bar_ms)
+    if tail_start <= end_ms:
+        windows.append((tail_start, end_ms))
+    return windows
+
+
+def expected_bar_count(start_ms: int, end_ms: int, bar_ms: int) -> tuple[int, int, int]:
+    """``(first_bar_open, last_bar_open, expected_count)`` of whole bars
+    in the window: the first bar opening at or after ``start_ms`` through
+    the last bar that has fully closed by ``end_ms``."""
+    first_bar = -(-start_ms // bar_ms) * bar_ms  # ceil to a bar boundary
+    last_bar = ((end_ms - bar_ms) // bar_ms) * bar_ms
+    if last_bar < first_bar:
+        return first_bar, last_bar, 0
+    return first_bar, last_bar, (last_bar - first_bar) // bar_ms + 1
+
+
 def _parse_klines(symbol: str, timeframe: str, raw: list) -> list[CandleClosedEvent]:
     """Convert Binance's raw kline arrays into CandleClosedEvent instances
     so they can go through the exact same repository.upsert_candles()
@@ -90,6 +143,8 @@ def _parse_klines(symbol: str, timeframe: str, raw: list) -> list[CandleClosedEv
     events = []
     for row in raw:
         try:
+            if not _is_closed(row, now_ms):
+                continue  # still forming -- never store a partial bar
             events.append(
                 CandleClosedEvent(
                     symbol=symbol,
@@ -119,6 +174,8 @@ def _parse_mark_price_klines(symbol: str, timeframe: str, raw: list) -> list[Mar
     events = []
     for row in raw:
         try:
+            if not _is_closed(row, now_ms):
+                continue  # still forming -- never store a partial bar
             events.append(
                 MarkPriceKlineEvent(
                     symbol=symbol,
@@ -145,6 +202,7 @@ async def _backfill_symbol(
     start_ms: int,
     end_ms: int,
     data_type: str = "candles",
+    failures: list[str] | None = None,
 ) -> int:
     path = _MARK_PRICE_KLINES_PATH if data_type == "mark_price" else _KLINES_PATH
     bar_ms = _TIMEFRAME_MS[timeframe]
@@ -166,6 +224,8 @@ async def _backfill_symbol(
             )
         except Exception:
             log.exception("backfill.page_fetch_failed", symbol=symbol, timeframe=timeframe, cursor=cursor)
+            if failures is not None:
+                failures.append(symbol)
             break
 
         if not raw:
@@ -263,33 +323,68 @@ async def run(args: argparse.Namespace) -> None:
             async with database.session() as session:
                 await ensure_partitions_covering(session, table="candles", start_ms=start_ms, end_ms=end_ms)
 
+        bar_ms = bar_ms_for(args.timeframe)
+        first_bar, last_bar, expected = expected_bar_count(start_ms, end_ms, bar_ms)
+        failures: list[str] = []
+        incomplete: list[tuple[str, int]] = []
         grand_total = 0
         for symbol in symbols:
-            symbol_start = start_ms
-            if not args.start:
-                # Resume from where this symbol left off, if anything is
-                # already stored -- see module docstring.
+            if args.start:
+                # Forced window: fetch all of it, whatever is stored.
+                windows = [(start_ms, end_ms)]
+            else:
+                # Database-first: ask what is stored, fetch only what's
+                # missing before the earliest / after the latest bar.
                 async with database.session() as session:
                     if data_type == "mark_price":
-                        latest = await repository.get_latest_mark_price_kline_time(
+                        stored = await repository.get_mark_price_kline_time_range(
                             session, symbol=symbol, timeframe=args.timeframe,
                         )
                     else:
-                        latest = await repository.get_latest_candle_time(
+                        stored = await repository.get_candle_time_range(
                             session, symbol=symbol, timeframe=args.timeframe,
                         )
-                if latest is not None:
-                    symbol_start = max(start_ms, latest + bar_ms_for(args.timeframe))
+                windows = plan_missing_ranges(stored, start_ms, end_ms, bar_ms)
 
-            written = await _backfill_symbol(
-                rest_client, database,
-                symbol=symbol, timeframe=args.timeframe,
-                start_ms=symbol_start, end_ms=end_ms, data_type=data_type,
-            )
-            grand_total += written
+            for win_start, win_end in windows:
+                grand_total += await _backfill_symbol(
+                    rest_client, database,
+                    symbol=symbol, timeframe=args.timeframe,
+                    start_ms=win_start, end_ms=win_end, data_type=data_type, failures=failures,
+                )
+
+            # Re-read: how many whole bars of the window are now stored?
+            if expected > 0:
+                async with database.session() as session:
+                    count_fn = (
+                        repository.count_mark_price_klines_between
+                        if data_type == "mark_price" else repository.count_candles_between
+                    )
+                    have = await count_fn(
+                        session, symbol=symbol, timeframe=args.timeframe,
+                        start_ms=first_bar, end_ms=last_bar,
+                    )
+                if have < expected:
+                    incomplete.append((symbol, expected - have))
+                    log.info("backfill.coverage_gap", symbol=symbol, stored=have, expected=expected,
+                             missing=expected - have)
 
         log.info("backfill.complete", symbols=len(symbols), data_type=data_type, total_rows_written=grand_total)
         print(f"Backfill complete: {grand_total} {data_type} rows written across {len(symbols)} symbol(s).")
+        if expected > 0:
+            print(
+                f"Coverage of the window ({expected} bars each): "
+                f"{len(symbols) - len(incomplete)} symbol(s) complete, {len(incomplete)} with missing bars."
+            )
+            if incomplete:
+                worst = sorted(incomplete, key=lambda t: -t[1])[:10]
+                print("  Most missing: " + ", ".join(f"{sym} ({n})" for sym, n in worst))
+                print("  Missing bars can be genuine (a symbol listed inside the window) or holes inside the "
+                      "stored range; re-run with --start to force a refetch of the whole window.")
+        if failures:
+            bad = sorted(set(failures))
+            print(f"FAILED page fetches for {len(bad)} symbol(s): {', '.join(bad[:20])}", file=sys.stderr)
+            sys.exit(1)
     finally:
         await rest_client.stop()
         await database.stop()

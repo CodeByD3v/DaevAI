@@ -7,13 +7,24 @@ scripts rather than unit-tested end to end."""
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.backfill_history import _parse_date, _parse_klines
+from tools.backfill_history import (
+    _backfill_symbol,
+    _parse_date,
+    _parse_klines,
+    _parse_mark_price_klines,
+    expected_bar_count,
+    plan_missing_ranges,
+)
 
 
 class TestParseDate:
@@ -52,3 +63,176 @@ class TestParseKlines:
 
     def test_empty_input_returns_empty_list(self) -> None:
         assert _parse_klines("BTCUSDT", "1h", []) == []
+
+
+class TestOnlyClosedBarsAreStored:
+    def _row(self, open_time, close_time):
+        return [open_time, "1", "2", "0.5", "1.5", "3", close_time, "4", 5, "1", "1", "0"]
+
+    def test_the_bar_still_in_progress_is_dropped(self) -> None:
+        now = int(time.time() * 1000)
+        closed = self._row(now - 120_000, now - 60_001)
+        forming = self._row(now - 30_000, now + 29_999)
+        assert [e.open_time_ms for e in _parse_klines("X", "1m", [closed, forming])] == [now - 120_000]
+
+    def test_same_rule_for_mark_price_klines(self) -> None:
+        now = int(time.time() * 1000)
+        closed = self._row(now - 120_000, now - 60_001)
+        forming = self._row(now - 30_000, now + 29_999)
+        assert [e.open_time_ms for e in _parse_mark_price_klines("X", "1m", [closed, forming])] == [now - 120_000]
+
+
+BAR = 60_000
+
+
+class TestPlanMissingRanges:
+    def test_nothing_stored_fetches_the_whole_window(self) -> None:
+        assert plan_missing_ranges(None, 1_000_000, 9_000_000, BAR) == [(1_000_000, 9_000_000)]
+
+    def test_history_before_live_data_is_fetched(self) -> None:
+        """The case the old resume logic missed: live data already
+        stored, history before it still missing."""
+        w = plan_missing_ranges((5_000_000, 9_000_000), 1_000_000, 9_060_000, BAR)
+        assert (1_000_000, 4_999_999) in w          # front: ends just before the earliest stored bar
+
+    def test_gap_after_the_latest_stored_bar_is_fetched(self) -> None:
+        w = plan_missing_ranges((1_000_000, 5_000_000), 1_000_000, 9_000_000, BAR)
+        assert w == [(5_060_000, 9_000_000)]
+
+    def test_both_sides_when_stored_data_is_in_the_middle(self) -> None:
+        w = plan_missing_ranges((4_000_000, 6_000_000), 1_000_000, 9_000_000, BAR)
+        assert w == [(1_000_000, 3_999_999), (6_060_000, 9_000_000)]
+
+    def test_fully_covered_window_plans_nothing(self) -> None:
+        assert plan_missing_ranges((1_000_000, 9_000_000), 1_000_000, 9_000_000, BAR) == []
+
+    def test_less_than_one_bar_before_the_earliest_is_not_worth_a_request(self) -> None:
+        assert plan_missing_ranges((1_030_000, 9_000_000), 1_000_000, 9_000_000, BAR) == []
+
+    def test_window_entirely_before_stored_data(self) -> None:
+        assert plan_missing_ranges((9_000_000, 9_500_000), 1_000_000, 3_000_000, BAR) == [(1_000_000, 3_000_000)]
+
+    def test_window_entirely_after_stored_data(self) -> None:
+        assert plan_missing_ranges((1_000_000, 2_000_000), 5_000_000, 7_000_000, BAR) == [(5_000_000, 7_000_000)]
+
+    def test_reversed_window_is_empty(self) -> None:
+        assert plan_missing_ranges(None, 9, 1, BAR) == []
+
+
+class TestExpectedBarCount:
+    def test_counts_whole_closed_bars(self) -> None:
+        first, last, n = expected_bar_count(0, 10 * BAR, BAR)
+        assert (first, last, n) == (0, 9 * BAR, 10)   # the 10th bar closes exactly at the end
+
+    def test_unaligned_start_rounds_up_and_open_bar_is_excluded(self) -> None:
+        first, last, n = expected_bar_count(30_000, 5 * BAR + 30_000, BAR)
+        assert (first, last, n) == (BAR, 4 * BAR, 4)
+
+    def test_window_shorter_than_a_bar_expects_nothing(self) -> None:
+        assert expected_bar_count(10, 20, BAR)[2] == 0
+
+
+async def test_repository_range_and_count_helpers() -> None:
+    from decimal import Decimal as D
+
+    from sqlalchemy import insert
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from core.database import Base
+    from storage import repository
+    from storage.models import CandleRecord
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+        assert await repository.get_candle_time_range(session, symbol="A", timeframe="1m") is None
+        for t in (1000, 2000, 3000):
+            await session.execute(insert(CandleRecord).values(
+                symbol="A", timeframe="1m", open_time_ms=t, open=D(1), high=D(1), low=D(1), close=D(1),
+                volume=D(1), quote_volume=D(1), trade_count=1,
+            ))
+        assert await repository.get_candle_time_range(session, symbol="A", timeframe="1m") == (1000, 3000)
+        assert await repository.get_candle_time_range(session, symbol="A", timeframe="5m") is None
+        assert await repository.count_candles_between(
+            session, symbol="A", timeframe="1m", start_ms=1000, end_ms=2000) == 2
+    await engine.dispose()
+
+
+@pytest.mark.skipif(
+    os.environ.get("DAEVAI_RUN_DB_TESTS") != "1",
+    reason="opt-in: set DAEVAI_RUN_DB_TESTS=1 to run against your real Postgres",
+)
+class TestBackfillAgainstRealPostgres:
+    """Fake Binance, real Postgres. Writes (and then deletes) rows for the
+    symbol ZZBACKFILL only."""
+
+    class _FakeBinance:
+        """Serves 1m klines for [startTime, endTime]; the bar open at
+        ``forming_open`` is reported as still in progress."""
+
+        def __init__(self, forming_open: int) -> None:
+            self.forming_open = forming_open
+            self.calls: list[tuple[int, int]] = []
+
+        async def get(self, path, params, weight):
+            lo, hi = params["startTime"], params["endTime"]
+            self.calls.append((lo, hi))
+            first = -(-lo // BAR) * BAR
+            rows = []
+            t = first
+            while t <= hi and len(rows) < params["limit"]:
+                close = t + BAR - 1
+                if t == self.forming_open:
+                    close = t + BAR + 10_000_000  # in the future => still forming
+                rows.append([t, "10", "11", "9", "10.5", "2", close, "20", 3, "1", "1", "0"])
+                t += BAR
+            return rows
+
+    async def test_history_before_live_data_is_filled_and_the_open_bar_skipped(self) -> None:
+        from sqlalchemy import text
+
+        from core.config import get_config
+        from core.database import Database
+        from storage import repository
+        from storage.partitions import ensure_partitions_covering
+
+        now = int(time.time() * 1000)
+        newest_closed = (now // BAR) * BAR - BAR
+        live_first = newest_closed - 4 * BAR            # "live collector" stored the last 5 closed bars
+        window_start = newest_closed - 24 * BAR         # we ask for 25 closed bars
+        forming_open = (now // BAR) * BAR               # the bar in progress right now
+
+        db = Database(get_config().resolved_database_url)
+        await db.start()
+        try:
+            async with db.session() as session:
+                await ensure_partitions_covering(
+                    session, table="candles", start_ms=window_start, end_ms=now + BAR,
+                )
+            fake = self._FakeBinance(forming_open)
+
+            # 1. simulate live data already present
+            await _backfill_symbol(fake, db, symbol="ZZBACKFILL", timeframe="1m",
+                                   start_ms=live_first, end_ms=now)
+            async with db.session() as session:
+                stored = await repository.get_candle_time_range(session, symbol="ZZBACKFILL", timeframe="1m")
+            assert stored == (live_first, newest_closed)    # open bar not stored
+
+            # 2. plan + fetch history: only the missing front stretch is requested
+            windows = plan_missing_ranges(stored, window_start, now, BAR)
+            assert windows[0] == (window_start, live_first - 1)
+            fake.calls.clear()
+            for lo, hi in windows:
+                await _backfill_symbol(fake, db, symbol="ZZBACKFILL", timeframe="1m", start_ms=lo, end_ms=hi)
+            assert all(hi < live_first or lo > newest_closed for lo, hi in fake.calls)
+
+            first_bar, last_bar, expected = expected_bar_count(window_start, now, BAR)
+            async with db.session() as session:
+                have = await repository.count_candles_between(
+                    session, symbol="ZZBACKFILL", timeframe="1m", start_ms=first_bar, end_ms=last_bar)
+            assert have == expected == 25
+        finally:
+            async with db.session() as session:
+                await session.execute(text("DELETE FROM candles WHERE symbol = 'ZZBACKFILL'"))
+            await db.stop()
