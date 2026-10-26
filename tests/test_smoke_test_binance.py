@@ -75,3 +75,9 @@ def test_default_follows_binance_testnet_from_config(monkeypatch) -> None:
 def test_both_flags_together_are_rejected() -> None:
     with pytest.raises(SystemExit):
         smoke.resolve_testnet(["--mainnet", "--testnet"])
+
+
+def test_target_line_shows_the_whole_host() -> None:
+    """Regression: splitting the REST URL on '/fapi' printed 'https:/'."""
+    assert smoke._host_of("https://fapi.binance.com/fapi/v1/exchangeInfo") == "https://fapi.binance.com"
+    assert smoke._host_of("https://testnet.binancefuture.com/fapi/v1/ping") == "https://testnet.binancefuture.com"

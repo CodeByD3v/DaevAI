@@ -194,6 +194,18 @@ closure, clean stop).
   measure how much of the trade rows the top 30 symbols hold (query in `docs/RUNBOOK.md`). Note `mark_prices`
   (~2.9 GB/day, ~17% of volume) is NOT covered by B: it is a plain table that keeps growing until sampled or
   partitioned.
+- **Measured Oct 2026, mainnet, ~41 min of collection (two runs: 6.2 + 35.0 min), 795 active symbols:**
+  `trades` 1,574,385 rows / 249 MB (~158 B/row, ~8.7 GB/day this window; the earlier 134-min window gave
+  ~13.9 GB/day, so plan for 9-14 GB/day depending on market activity); `mark_prices` 844,534 rows / 109 MB
+  (~3.8 GB/day); `candles` 44,631 rows / 7.3 MB; `funding_rates` 4,390; `open_interest` 1,850 rows covering
+  all 795 symbols; `symbols` 936. In this window trades were ~68% of stored bytes and `mark_prices` ~30%.
+  The top 30 symbols hold 46.7% of trade rows (46.9% in a 5-min sample), so the top-30 trade filter would
+  save about 53% of trades (~4.6 GB/day), not the ~80% first assumed.
+- **Consequence:** with `TRADES_RETENTION_DAYS=14`, `trades` is capped at roughly 120-190 GB, but
+  `mark_prices` is not capped and grows ~3.8 GB/day (~115 GB per month). Sampling `mark_prices` to one row per
+  symbol per minute (~0.13 GB/day) is the next volume step; it is recommended before any multi-week run.
+- Open interest: `_MAX_OI_SYMBOLS = 50` symbols per minute, so each symbol is sampled about every 16 minutes
+  (795/50). 1,850 rows over ~41 min is ~90% of the 50/min ceiling and no `oi_poll_errors` were logged.
 - (3) keeping everything on a bigger or separate disk remains available (`TRADES_RETENTION_DAYS=0`).
 
 **Next step before treating Phase 2 as closed:** `python tools/smoke_test_binance.py`

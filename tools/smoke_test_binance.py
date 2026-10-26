@@ -32,6 +32,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -50,6 +51,13 @@ MARK_STREAM = "!markPrice@arr"
 
 # Set by configure(); defaults to testnet so importing this module is safe.
 REST_URL = WS_URL = PREMIUM_INDEX_URL = MARK_WS_BASE = TARGET = ""
+
+
+def _host_of(url: str) -> str:
+    """``https://fapi.binance.com/fapi/v1/x`` -> ``https://fapi.binance.com``.
+    (Splitting on '/fapi' cut the host itself: 'https://fapi...' contains it.)"""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def configure(testnet: bool) -> None:
@@ -188,7 +196,7 @@ async def main(argv: list[str] | None = None) -> None:
         print(f"Could not read BINANCE_TESTNET from your config: {exc}")
         print("Pass --mainnet or --testnet to choose explicitly.")
         sys.exit(2)
-    print(f"Target: {TARGET} -- {REST_URL.split('/fapi')[0]}\n")
+    print(f"Target: {TARGET} -- {_host_of(REST_URL)}\n")
 
     rest_ok = await check_rest()
     ws_ok = await check_websocket()
