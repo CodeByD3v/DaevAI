@@ -32,6 +32,7 @@ from core.logging import get_logger
 from market.events import (
     CandleClosedEvent,
     FundingRateEvent,
+    LiquidationEvent,
     MarketTickEvent,
     MarkPriceKlineEvent,
     MarkPriceUpdateEvent,
@@ -41,6 +42,7 @@ from market.events import (
 from storage.models import (
     CandleRecord,
     FundingRateRecord,
+    LiquidationRecord,
     MarkPriceKlineRecord,
     MarkPriceRecord,
     OpenInterestRecord,
@@ -320,6 +322,35 @@ async def get_latest_mark_price_kline_time(session: AsyncSession, *, symbol: str
     )
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
+
+
+async def upsert_liquidations(session: AsyncSession, events: Sequence[LiquidationEvent]) -> int:
+    """Idempotently persist forced-liquidation orders. Keyed on
+    (symbol, trade_time_ms, side). No foreign key to ``symbols`` -- a
+    just-listed symbol can liquidate before the next symbols refresh and
+    that must never reject the batch."""
+    if not events:
+        return 0
+    rows = [
+        {
+            "symbol": e.symbol,
+            "trade_time_ms": e.trade_time_ms,
+            "side": e.side,
+            "order_type": e.order_type,
+            "time_in_force": e.time_in_force,
+            "quantity": e.quantity,
+            "price": e.price,
+            "avg_price": e.avg_price,
+            "status": e.status,
+            "last_filled_qty": e.last_filled_qty,
+            "filled_qty": e.filled_qty,
+        }
+        for e in events
+    ]
+    stmt = pg_insert(LiquidationRecord).values(rows)
+    stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "trade_time_ms", "side"])
+    await session.execute(stmt)
+    return len(rows)
 
 
 async def _time_range(session: AsyncSession, model, *, symbol: str, timeframe: str) -> tuple[int, int] | None:

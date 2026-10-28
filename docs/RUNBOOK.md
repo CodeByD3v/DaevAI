@@ -356,3 +356,25 @@ N-second window is stored and the rest are dropped (60 -> one row per symbol per
 The 3-second detail cannot be re-fetched from Binance later; minute-level mark price history can:
 `python tools/backfill_history.py --symbols BTCUSDT --timeframe 1m --data-type mark_price --days-back 7`.
 The setting only affects `mark_prices`; the `mark_price_klines` table and all other tables are unchanged.
+
+## Liquidations
+
+`main.py` collects forced liquidations from `!forceOrder@arr` (set `COLLECT_LIQUIDATIONS=false` in `.env`
+to turn it off). Binance sends only the latest liquidation per symbol per second, so these counts are a
+**lower bound** during heavy cascades. Useful queries:
+
+```sql
+-- latest liquidations
+SELECT symbol, side, quantity, avg_price, to_timestamp(trade_time_ms/1000) AS at
+FROM liquidations ORDER BY trade_time_ms DESC LIMIT 20;
+
+-- notional liquidated per hour, longs (SELL) vs shorts (BUY)
+SELECT date_trunc('hour', to_timestamp(trade_time_ms/1000)) AS hour, side,
+       count(*) AS orders, round(sum(avg_price * filled_qty)) AS notional
+FROM liquidations GROUP BY 1, 2 ORDER BY 1 DESC, 2;
+```
+
+An empty table right after start is normal -- liquidations are sporadic. If the log shows
+`liquidation_stream.disconnected` repeatedly, run `python tools/smoke_test_binance.py` and look at `[LIQ-WS]`.
+`liquidations` has no foreign key to `symbols` on purpose: a symbol listed minutes ago can liquidate before
+the next symbols refresh.

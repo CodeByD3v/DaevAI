@@ -71,6 +71,26 @@ erDiagram
     }
 
     %% ------------------------------------------------------------------
+    %% Forced liquidations (!forceOrder@arr). A snapshot feed: Binance sends
+    %% only the latest liquidation per symbol per 1000 ms, so counts are a
+    %% lower bound. NO foreign key to symbols on purpose: a new listing can
+    %% liquidate before the next symbols refresh.
+    %% ------------------------------------------------------------------
+    liquidations {
+        varchar symbol PK
+        bigint trade_time_ms PK "order trade time, epoch ms"
+        varchar side PK "BUY = short liquidated, SELL = long liquidated"
+        varchar order_type
+        varchar time_in_force
+        numeric quantity
+        numeric price "bankruptcy price"
+        numeric avg_price "average fill price"
+        varchar status
+        numeric last_filled_qty
+        numeric filled_qty
+    }
+
+    %% ------------------------------------------------------------------
     %% LAST PRICE series (what trades actually executed at)
     %% ------------------------------------------------------------------
     candles {
@@ -143,6 +163,7 @@ erDiagram
     symbols ||..o{ mark_price_klines : "symbol"
     symbols ||..o{ funding_rates : "symbol"
     symbols ||..o{ open_interest : "symbol"
+    symbols ||..o{ liquidations : "symbol (not enforced)"
 
     %% Parallel series: the same bar measured two ways. Join on all three
     %% key columns to compare Last Price vs Mark Price for one candle

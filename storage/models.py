@@ -239,3 +239,33 @@ class CollectionRunRecord(Base):
     last_heartbeat_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     ended_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     end_reason: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+
+
+class LiquidationRecord(Base):
+    """One forced-liquidation order from Binance's ``!forceOrder@arr``
+    stream. A snapshot feed (Binance pushes only the latest liquidation
+    per symbol per 1000 ms), so counts are a lower bound on forced flow.
+
+    ``side`` BUY = a short position was liquidated, SELL = a long one.
+    ``price`` is the order's bankruptcy price, ``avg_price`` the average
+    fill price. NO foreign key to ``symbols`` (same convention as every
+    table): a brand-new listing can liquidate before the next symbols
+    refresh, and a foreign-key violation must never be able to drop a
+    batch of rows during a volatile market. Plain (unpartitioned) table:
+    volume is small. Created by migration a9d3f5b7c126.
+    """
+
+    __tablename__ = "liquidations"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trade_time_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    side: Mapped[str] = mapped_column(String(4), primary_key=True)
+
+    order_type: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    time_in_force: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    quantity: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
+    price: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    avg_price: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    last_filled_qty: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
+    filled_qty: Mapped[Decimal] = mapped_column(_QTY, nullable=False)

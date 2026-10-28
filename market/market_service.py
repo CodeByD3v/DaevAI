@@ -110,7 +110,7 @@ class MarketService:
         # WebSocketManager and Scheduler use lazy imports so this file
         # stays importable even if those modules haven't been installed yet.
         self._ws_manager: WebSocketManager = self._create_ws_manager(
-            event_bus, config.binance_testnet,
+            event_bus, config.binance_testnet, config.collect_liquidations,
         )
         self._scheduler: Scheduler = self._create_scheduler()
 
@@ -128,11 +128,13 @@ class MarketService:
 
     @staticmethod
     def _create_ws_manager(
-        event_bus: Publisher, testnet: bool,
+        event_bus: Publisher, testnet: bool, collect_liquidations: bool = True,
     ) -> WebSocketManager:
         from market.websocket import WebSocketManager  # noqa: WPS433
 
-        return WebSocketManager(event_bus=event_bus, testnet=testnet)
+        return WebSocketManager(
+            event_bus=event_bus, testnet=testnet, collect_liquidations=collect_liquidations,
+        )
 
     @staticmethod
     def _create_scheduler() -> Scheduler:
@@ -263,6 +265,14 @@ class MarketService:
         # return_exceptions=True above.
         try:
             sub_healths.append(self._ws_manager.mark_price_stream_health())
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
+            sub_healths.append(exc)
+
+        # Liquidation stream: None when COLLECT_LIQUIDATIONS=false.
+        try:
+            liq_health = self._ws_manager.liquidation_stream_health()
+            if liq_health is not None:
+                sub_healths.append(liq_health)
         except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
             sub_healths.append(exc)
 

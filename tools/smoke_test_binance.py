@@ -189,6 +189,45 @@ async def check_mark_price_ws() -> bool:
     return False
 
 
+LIQUIDATION_STREAM = "!forceOrder@arr"
+_LIQUIDATION_WAIT_S = 45
+
+
+def _liquidation_payload_ok(msg: dict) -> bool:
+    """``{"data": {"e": "forceOrder", "o": {"s":..., "S":..., "q":..., "T":...}}}``"""
+    data = msg.get("data", msg)
+    return (
+        isinstance(data, dict) and data.get("e") == "forceOrder"
+        and isinstance(data.get("o"), dict) and {"s", "S", "q", "T"} <= set(data["o"])
+    )
+
+
+async def check_liquidation_ws() -> bool:
+    """Connects to the forced-liquidation stream on /market. Liquidations
+    are sporadic, so a connection that stays open with no message for
+    _LIQUIDATION_WAIT_S seconds still counts as a pass -- only a refused
+    connection, or a message in an unexpected shape, fails."""
+    url = f"{MARK_WS_BASE}/market/stream?streams={LIQUIDATION_STREAM}"
+    print(f"[LIQ-WS] probing {LIQUIDATION_STREAM} (waiting up to {_LIQUIDATION_WAIT_S}s for one) ...")
+    try:
+        async with websockets.connect(url, open_timeout=10) as ws:
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=_LIQUIDATION_WAIT_S)
+            except asyncio.TimeoutError:
+                print("[LIQ-WS] OK -- connected; no liquidation in the window (normal, they are sporadic)")
+                return True
+            msg = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            if _liquidation_payload_ok(msg):
+                o = msg.get("data", msg)["o"]
+                print(f"[LIQ-WS] OK -- received a liquidation: {o['s']} {o['S']} q={o['q']}")
+                return True
+            print(f"[LIQ-WS] connected but payload not as expected: {str(msg)[:300]}")
+            return False
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        print(f"[LIQ-WS] failed -- {exc!r}")
+        return False
+
+
 async def main(argv: list[str] | None = None) -> None:
     try:
         configure(resolve_testnet(sys.argv[1:] if argv is None else argv))
@@ -202,9 +241,10 @@ async def main(argv: list[str] | None = None) -> None:
     ws_ok = await check_websocket()
     mark_rest_ok = await check_premium_index()
     mark_ws_ok = await check_mark_price_ws()
+    liq_ws_ok = await check_liquidation_ws()
 
     print()
-    if rest_ok and ws_ok and mark_rest_ok and mark_ws_ok:
+    if rest_ok and ws_ok and mark_rest_ok and mark_ws_ok and liq_ws_ok:
         print("ALL CHECKS PASSED -- safe to start the 24h run.")
         sys.exit(0)
     else:
@@ -214,6 +254,7 @@ async def main(argv: list[str] | None = None) -> None:
         print("Both docstrings cite the Binance docs pages to re-check against.")
         print("If MARK-REST failed: check _poll_premium_index in market/market_service.py.")
         print("If MARK-WS failed: see the ACTION line above, and _MarkPriceStream in market/websocket.py.")
+        print("If LIQ-WS failed: see _LiquidationStream in market/websocket.py (set COLLECT_LIQUIDATIONS=false to skip it).")
         sys.exit(1)
 
 

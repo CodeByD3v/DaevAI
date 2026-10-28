@@ -46,6 +46,7 @@ from core.logging import get_logger
 from market.events import (
     CandleClosedEvent,
     CandleUpdateEvent,
+    LiquidationEvent,
     MarketTickEvent,
     MarkPriceUpdateEvent,
 )
@@ -741,6 +742,156 @@ class _MarkPriceStream:
         return True
 
 
+# ---------------------------------------------------------------------------
+# Liquidation stream -- one dedicated connection (``!forceOrder@arr``)
+# ---------------------------------------------------------------------------
+
+_LIQUIDATION_STREAM = "!forceOrder@arr"
+
+
+class _LiquidationStream:
+    """Dedicated connection to the all-symbols forced-liquidation stream.
+
+    Same reconnect shape as ``_MarkPriceStream`` (deliberately a separate
+    small class rather than a refactor of that verified one), with two
+    differences:
+
+    * ``data`` is a SINGLE object ``{"e": "forceOrder", "E": ..., "o":
+      {...}}``, not an array, even though the stream name ends in ``@arr``.
+    * Silence is normal -- Binance sends nothing when no liquidation
+      happens -- so there is no staleness-based reconnect; a dead socket
+      is caught by the websocket ping/pong instead.
+
+    Binance pushes only the latest liquidation per symbol per 1000 ms, so
+    this feed is a lower bound on forced selling/buying, not a full tape.
+    Routing: ``/market`` (confirmed in Binance's stream docs; check with
+    tools/smoke_test_binance.py).
+    """
+
+    def __init__(self, base_url: str, event_bus: Publisher) -> None:
+        self._base_url = base_url
+        self._event_bus = event_bus
+        self._task: asyncio.Task[None] | None = None
+        self._connected = False
+        self._consecutive_failures = 0
+        self._stop_event = asyncio.Event()
+        self.published_count = 0
+
+    def start(self) -> None:
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self._run_loop(), name="ws-liquidations")
+        logger.info("liquidation_stream.started")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        self._connected = False
+        logger.info("liquidation_stream.stopped", published=self.published_count)
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    def health(self) -> HealthStatus:
+        if not self._connected:
+            return HealthStatus(name="liquidation_stream", healthy=False, detail="not connected")
+        return HealthStatus(name="liquidation_stream", healthy=True)
+
+    def _build_url(self) -> str:
+        return f"{self._base_url}/market/stream?streams={_LIQUIDATION_STREAM}"
+
+    async def _run_loop(self) -> None:
+        attempt = 0
+        while not self._stop_event.is_set():
+            try:
+                logger.info("liquidation_stream.connecting", attempt=attempt)
+                async with websockets.connect(
+                    self._build_url(), ping_interval=20, ping_timeout=20,
+                    close_timeout=10, max_size=2**22,
+                ) as ws:
+                    self._connected = True
+                    self._consecutive_failures = 0
+                    attempt = 0
+                    logger.info("liquidation_stream.connected")
+                    await self._read_loop(ws)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reconnect on anything
+                self._connected = False
+                self._consecutive_failures += 1
+                delay = _backoff_delay(attempt)
+                logger.warning(
+                    "liquidation_stream.disconnected", error=str(exc),
+                    consecutive_failures=self._consecutive_failures,
+                    reconnect_delay_s=round(delay, 2),
+                )
+                attempt += 1
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                    break
+                except asyncio.TimeoutError:
+                    continue
+        self._connected = False
+
+    async def _read_loop(self, ws: ClientConnection) -> None:
+        async for raw_msg in ws:
+            if self._stop_event.is_set():
+                break
+            try:
+                await self._handle_message(raw_msg)
+            except Exception:
+                logger.exception(
+                    "liquidation_stream.message_handler_error",
+                    raw_message=raw_msg[:500] if isinstance(raw_msg, str) else "<bytes>",
+                )
+
+    async def _handle_message(self, raw: str | bytes) -> None:
+        import json
+
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        envelope: dict[str, Any] = json.loads(raw)
+        data = envelope.get("data", envelope)  # combined-stream envelope or a bare payload
+        if not isinstance(data, dict) or data.get("e") != "forceOrder":
+            logger.debug("liquidation_stream.unknown_message", keys=list(envelope.keys()))
+            return
+        await self._parse_order(data)
+
+    async def _parse_order(self, data: dict[str, Any]) -> bool:
+        """``o`` fields per Binance: s symbol, S side, o order type, f
+        time in force, q original qty, p price (bankruptcy), ap average
+        price, X status, l last filled qty, z accumulated qty, T trade
+        time. A malformed message is logged and skipped."""
+        try:
+            o = data["o"]
+            event = LiquidationEvent(
+                symbol=str(o["s"]),
+                side=str(o["S"]),
+                order_type=str(o.get("o", "")),
+                time_in_force=str(o.get("f", "")),
+                quantity=Decimal(str(o["q"])),
+                price=Decimal(str(o.get("p", "0"))),
+                avg_price=Decimal(str(o.get("ap", "0"))),
+                status=str(o.get("X", "")),
+                last_filled_qty=Decimal(str(o.get("l", "0"))),
+                filled_qty=Decimal(str(o.get("z", "0"))),
+                trade_time_ms=int(o["T"]),
+                timestamp_ms=int(data.get("E", o["T"])),
+            )
+        except (KeyError, InvalidOperation, ValueError, TypeError) as exc:
+            logger.warning("liquidation_stream.parse_error", error=str(exc))
+            return False
+        await self._event_bus.publish(event)
+        self.published_count += 1
+        return True
+
+
 def _stream_is_stale(stream: _MarkPriceStream, now: float) -> bool:
     """Same staleness definition as _group_is_stale(), applied to the
     single mark-price stream instead of a per-symbol connection group."""
@@ -770,7 +921,9 @@ class WebSocketManager:
         await mgr.stop()
     """
 
-    def __init__(self, event_bus: Publisher, testnet: bool = True) -> None:
+    def __init__(
+        self, event_bus: Publisher, testnet: bool = True, collect_liquidations: bool = True,
+    ) -> None:
         self._event_bus = event_bus
         self._testnet = testnet
         self._base_url = _BASE_URL_TESTNET if testnet else _BASE_URL_MAINNET
@@ -790,6 +943,11 @@ class WebSocketManager:
         # Price array stream -- NOT part of _groups/_pending_streams,
         # see _MARK_PRICE_ARR_STREAM's module-level comment for why.
         self._mark_price_stream = _MarkPriceStream(self._base_url, event_bus)
+        # Optional, also independent of the per-symbol groups. None when
+        # COLLECT_LIQUIDATIONS=false.
+        self._liquidation_stream: _LiquidationStream | None = (
+            _LiquidationStream(self._base_url, event_bus) if collect_liquidations else None
+        )
 
         logger.info(
             "websocket_manager.init",
@@ -916,6 +1074,8 @@ class WebSocketManager:
         # connect) and never raises here, so it can't block the rest of
         # start().
         self._mark_price_stream.start()
+        if self._liquidation_stream is not None:
+            self._liquidation_stream.start()
 
         async with self._lock:
             all_streams = list(self._pending_streams)
@@ -943,6 +1103,7 @@ class WebSocketManager:
         # start() comment for why it's managed separately).
         await asyncio.gather(
             *(g.stop() for g in groups), self._mark_price_stream.stop(),
+            *([self._liquidation_stream.stop()] if self._liquidation_stream else []),
             return_exceptions=True,
         )
 
@@ -1113,6 +1274,12 @@ class WebSocketManager:
         calls this separately alongside the other sub-component checks
         -- see market_service.py."""
         return self._mark_price_stream.health()
+
+    def liquidation_stream_health(self) -> HealthStatus | None:
+        """Health of the liquidation stream, or None when it is disabled
+        (COLLECT_LIQUIDATIONS=false). Connected = healthy; silence is
+        normal for this stream, so there is no staleness rule."""
+        return self._liquidation_stream.health() if self._liquidation_stream else None
 
     # -- internals -----------------------------------------------------------
 

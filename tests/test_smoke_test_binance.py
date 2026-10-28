@@ -81,3 +81,11 @@ def test_target_line_shows_the_whole_host() -> None:
     """Regression: splitting the REST URL on '/fapi' printed 'https:/'."""
     assert smoke._host_of("https://fapi.binance.com/fapi/v1/exchangeInfo") == "https://fapi.binance.com"
     assert smoke._host_of("https://testnet.binancefuture.com/fapi/v1/ping") == "https://testnet.binancefuture.com"
+
+
+def test_liquidation_payload_shape_check() -> None:
+    good = {"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "E": 1, "o": {"s": "BTCUSDT", "S": "SELL", "q": "1", "T": 2}}}
+    assert smoke._liquidation_payload_ok(good)
+    assert not smoke._liquidation_payload_ok({"data": {"e": "forceOrder", "o": {"s": "X"}}})
+    assert not smoke._liquidation_payload_ok({"data": [1, 2]})
+    assert not smoke._liquidation_payload_ok({"result": None, "id": 1})

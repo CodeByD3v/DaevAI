@@ -78,7 +78,7 @@ what "pass" and "fail" look like in the data.
 **Exit criteria:** can reconstruct the full market state for any symbol at any past
 timestamp from the DB alone.
 
-**Verified:** 320 tests passing (+4 opt-in live-DB tests; 324 with them on) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
+**Verified:** 344 tests passing (+5 opt-in live-DB tests; 349 with them on) (incl. mark price, overflow, symbols-table and tooling regression tests), mypy clean, ruff clean on new code. All of
 this was tested against SQLite and via mocked repository calls -- consistent with the
 Phase 0 pattern, **this environment has no Postgres**, so nothing here has been run
 against a real database yet. Specifically still unverified:
@@ -237,8 +237,24 @@ so they are scheduled, not forgotten). In order:
 3. **`tools/audit_gaps.py`:** interior candle-gap detection (and repair through the backfill). Built after the
    first real data exists (the 30-minute trial or first long run); use `collection_runs` to tell an app outage
    from a real data hole.
-4. **Market-context collection (later phase, after 1-3):** Binance long/short ratios, taker buy/sell volume and
-   liquidations, as context data beside prices. Exact endpoints must be verified before building.
+4. **Market-context collection -- decided Oct 2026:** the liquidations stream is BUILT (below); the polled
+   long/short-ratio, taker-ratio and basis endpoints, the order-book measurement and the Deribit/macro feeds
+   are deliberately dropped for now (owner's call; revisit when a strategy needs them). Known cost of waiting:
+   Binance serves only the latest 30 days of the ratio/basis history, so anything not collected live cannot
+   be recovered later.
+
+**New: `liquidations` (migration `a9d3f5b7c126`; `market/websocket.py::_LiquidationStream`,
+`storage/models.py::LiquidationRecord`).** One dedicated connection to `!forceOrder@arr` (`/market` route;
+single-object payload, not an array). Key `(symbol, trade_time_ms, side)`; BUY = a short was liquidated,
+SELL = a long. It is a snapshot feed -- Binance pushes only the latest liquidation per symbol per 1000 ms --
+so counts are a LOWER BOUND on forced flow. `COLLECT_LIQUIDATIONS=false` turns it off; connection state is part
+of `MarketService.health()`, but silence is not treated as unhealthy (no liquidations is normal). Deliberately
+NO foreign key to `symbols` (true of every table, and now guarded by a test): a brand-new listing can liquidate
+before the next symbols refresh (every ~15 min), and a violation would drop the whole batch during a volatile
+market. Verified on real Postgres 16 with a local fake Binance server: unlisted and Chinese-named symbols
+stored, duplicates absorbed, a garbage message logged without stopping the stream, a 10-digit quantity stored.
+`tools/smoke_test_binance.py` now also probes the stream (a connection with no liquidation in 45 s passes).
+The real Binance payload shape has not yet been seen live -- the first mainnet run will show it.
 
 ## Phase 3 — Backtesting Engine
 **Goal:** Replay historical data and evaluate strategies realistically.

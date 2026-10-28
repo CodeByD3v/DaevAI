@@ -47,6 +47,7 @@ from core.scheduler import Scheduler
 from market.events import (
     CandleClosedEvent,
     FundingRateEvent,
+    LiquidationEvent,
     MarketTickEvent,
     MarkPriceUpdateEvent,
     OpenInterestEvent,
@@ -95,6 +96,7 @@ class StorageService:
         self._funding: list[FundingRateEvent] = []
         self._open_interest: list[OpenInterestEvent] = []
         self._mark_prices: list[MarkPriceUpdateEvent] = []
+        self._liquidations: list[LiquidationEvent] = []
         # Holds at most ONE event: only the newest symbol-universe snapshot
         # matters, so a newer one replaces an unflushed older one.
         self._symbols: list[SymbolsRefreshedEvent] = []
@@ -116,6 +118,7 @@ class StorageService:
         self._event_bus.subscribe(FundingRateEvent, self._on_funding_rate)
         self._event_bus.subscribe(OpenInterestEvent, self._on_open_interest)
         self._event_bus.subscribe(MarkPriceUpdateEvent, self._on_mark_price_update)
+        self._event_bus.subscribe(LiquidationEvent, self._on_liquidation)
         self._event_bus.subscribe(SymbolsRefreshedEvent, self._on_symbols_refreshed)
 
         self._scheduler.add_job(
@@ -201,6 +204,9 @@ class StorageService:
             self._mark_last_bucket[event.symbol] = bucket
         await self._append(self._mark_prices, event)
 
+    async def _on_liquidation(self, event: LiquidationEvent) -> None:
+        await self._append(self._liquidations, event)
+
     async def _on_symbols_refreshed(self, event: SymbolsRefreshedEvent) -> None:
         async with self._buffer_lock:
             self._symbols = [event]  # latest snapshot wins; no size-triggered flush needed
@@ -222,7 +228,7 @@ class StorageService:
     # ── flush ────────────────────────────────────────────────────────────
 
     async def flush(self) -> None:
-        """Drain all six buffers and persist them. Safe to call
+        """Drain all seven buffers and persist them. Safe to call
         concurrently (scheduled job + threshold trigger can race) --
         the lock ensures each event is drained into exactly one flush."""
         async with self._buffer_lock:
@@ -231,9 +237,12 @@ class StorageService:
             funding, self._funding = self._funding, []
             open_interest, self._open_interest = self._open_interest, []
             mark_prices, self._mark_prices = self._mark_prices, []
+            liquidations, self._liquidations = self._liquidations, []
             symbols, self._symbols = self._symbols, []
 
-        if not (candles or trades or funding or open_interest or mark_prices or symbols):
+        if not (
+            candles or trades or funding or open_interest or mark_prices or liquidations or symbols
+        ):
             return
 
         # One session (= one transaction) PER TABLE, not one for all five.
@@ -248,6 +257,7 @@ class StorageService:
             ("funding_rates", funding, repository.upsert_funding_rates),
             ("open_interest", open_interest, repository.upsert_open_interest),
             ("mark_prices", mark_prices, repository.upsert_mark_prices),
+            ("liquidations", liquidations, repository.upsert_liquidations),
             ("symbols", symbols, repository.upsert_symbols),
         )
         counts: dict[str, int] = {}

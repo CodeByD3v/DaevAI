@@ -47,7 +47,12 @@ from sqlalchemy.engine import make_url
 
 from core.config import get_config
 from core.database import Database
-from market.events import MarketTickEvent, OpenInterestEvent, SymbolsRefreshedEvent
+from market.events import (
+    LiquidationEvent,
+    MarketTickEvent,
+    OpenInterestEvent,
+    SymbolsRefreshedEvent,
+)
 from shared.models import Symbol
 from storage import repository
 
@@ -61,6 +66,7 @@ EXPECTED_TABLES = (
     "mark_price_klines",
     "symbols",
     "collection_runs",
+    "liquidations",
 )
 PARTITIONED = ("candles", "trades")
 
@@ -257,6 +263,14 @@ async def check_roundtrip(db: Database) -> CheckResult:
         timestamp_ms=now_ms, symbol=_SENTINEL_SYMBOL, price=Decimal("0.2"),
         quantity=Decimal(3), is_buyer_maker=False, trade_id=1,
     )
+    # A symbol that is deliberately NOT in `symbols`: a brand-new listing can
+    # liquidate before the next symbols refresh, and that write must succeed.
+    liquidation = LiquidationEvent(
+        timestamp_ms=now_ms, symbol="ZZNEWLISTINGUSDT", side="SELL", order_type="LIMIT",
+        time_in_force="IOC", quantity=Decimal(2), price=Decimal("0.1"), avg_price=Decimal("0.1"),
+        status="FILLED", last_filled_qty=Decimal(2), filled_qty=Decimal(2), trade_time_ms=now_ms,
+    )
+
     def _snapshot(status: str, ts: int) -> SymbolsRefreshedEvent:
         sym = Symbol(
             name=_SENTINEL_SYMBOL, base_asset="ZZ", quote_asset="USDT", tick_size=Decimal("0.1"),
@@ -278,6 +292,13 @@ async def check_roundtrip(db: Database) -> CheckResult:
                 await repository.upsert_open_interest(session, [oi])
                 await repository.upsert_open_interest(session, [oi])  # duplicate on purpose
                 await repository.upsert_trades(session, [trade])
+                await repository.upsert_liquidations(session, [liquidation])
+                await repository.upsert_liquidations(session, [liquidation])  # duplicate on purpose
+                n_liq = (
+                    await session.execute(
+                        text("SELECT count(*) FROM liquidations WHERE symbol = 'ZZNEWLISTINGUSDT'"),
+                    )
+                ).scalar_one()
                 n_oi = (
                     await session.execute(
                         text("SELECT count(*) FROM open_interest WHERE symbol = :s"),
@@ -314,6 +335,11 @@ async def check_roundtrip(db: Database) -> CheckResult:
         problems.append(f"large value read back as {back}, wrote {_BIG_VALUE}")
     if n_tr != 1:
         problems.append(f"trade row count {n_tr}, expected 1")
+    if n_liq != 1:
+        problems.append(
+            f"liquidation for a symbol not in `symbols`: {n_liq} rows, expected 1 "
+            "(a foreign key or duplicate problem)"
+        )
     status, first_seen, last_seen, n_sym = sym_row
     if n_sym != 1 or status != "BREAK" or first_seen != now_ms or last_seen != now_ms + 5:
         problems.append(
@@ -324,7 +350,7 @@ async def check_roundtrip(db: Database) -> CheckResult:
         return CheckResult("Round-trip", FAIL, "; ".join(problems), "Run `alembic upgrade head`; if it persists, report it.")
     return CheckResult(
         "Round-trip", OK,
-        "wrote/read open_interest (15-digit value, non-ASCII symbol, duplicate ignored), a trade and a symbols upsert; rolled back",
+        "wrote/read open_interest (15-digit value, non-ASCII symbol, duplicate ignored), a trade, a symbols upsert and a liquidation for an unlisted symbol; rolled back",
     )
 
 

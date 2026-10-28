@@ -108,6 +108,30 @@ class MarkPriceUpdateEvent(Event):
     estimated_settle_price: Decimal
 
 
+class LiquidationEvent(Event):
+    """A forced-liquidation order from Binance's ``!forceOrder@arr``
+    stream. NOTE this stream is a snapshot feed: Binance pushes only the
+    latest liquidation per symbol within each 1000 ms window, so counts
+    taken from it understate heavy cascades (a lower bound).
+
+    ``timestamp_ms`` is the stream's event time; ``trade_time_ms`` is the
+    order's own trade time (the stored key). ``price`` is the order's
+    bankruptcy price, ``avg_price`` the average fill price.
+    """
+
+    symbol: str
+    side: str  # BUY = a short was liquidated, SELL = a long was liquidated
+    order_type: str
+    time_in_force: str
+    quantity: Decimal
+    price: Decimal
+    avg_price: Decimal
+    status: str
+    last_filled_qty: Decimal
+    filled_qty: Decimal
+    trade_time_ms: int
+
+
 class MarkPriceKlineEvent(Event):
     """One historical Mark Price OHLC bar from ``/fapi/v1/markPriceKlines``.
     Used only as a typed carrier by tools/backfill_history.py (same

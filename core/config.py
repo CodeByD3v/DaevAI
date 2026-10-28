@@ -88,6 +88,12 @@ class Settings(BaseSettings):
     # Optional full override -- if set, wins over the postgres_* fields above.
     database_url: SecretStr = SecretStr("")
 
+    # -- Optional collectors --
+    # Forced-liquidation stream (!forceOrder@arr). On by default; it is a
+    # low-volume snapshot feed (Binance sends only the latest liquidation
+    # per symbol per second, so counts are a lower bound).
+    collect_liquidations: bool = True
+
     # -- Data retention --
     # Raw trade ticks are ~80% of stored volume. 0 (default) keeps every
     # trade forever; N > 0 drops whole daily trade partitions that lie
@@ -232,6 +238,7 @@ class Settings(BaseSettings):
             "binance_market_data_key": "set" if self.binance_api_key.get_secret_value() else "MISSING",
             "binance_execution_key": "set" if self.binance_execution_api_key.get_secret_value() else "not set (ok before Phase 6)",
             "database": "set" if (self.postgres_password.get_secret_value() or self.database_url.get_secret_value()) else "MISSING",
+            "liquidations": "collected" if self.collect_liquidations else "off",
             "trades_retention": (
                 f"{self.trades_retention_days} days" if self.trades_retention_days else "keep forever"
             ),

@@ -33,6 +33,11 @@ def _load_migration():
 # funding_rate is a small ratio (|rate| << 1), so NUMERIC(12, 10) is plenty.
 _NARROW_ON_PURPOSE = {("funding_rates", "funding_rate")}
 
+# Tables created (already at NUMERIC(38, 10)) by migrations AFTER the widening
+# migration, so they are not in its WIDENED_COLUMNS. Each has its own
+# migration-matches-ORM test (e.g. tests/test_liquidations.py).
+_CREATED_LATER = {"liquidations"}
+
 
 def _orm_wide_numeric_columns() -> dict[str, set[str]]:
     """Every Numeric column except the deliberately narrow ones."""
@@ -74,7 +79,8 @@ class TestMigrationMatchesOrm:
     def test_migration_column_list_equals_orm(self) -> None:
         mig = _load_migration()
         listed = {t: set(cols) for t, cols in mig.WIDENED_COLUMNS.items()}
-        assert listed == _orm_wide_numeric_columns()
+        orm = {t: c for t, c in _orm_wide_numeric_columns().items() if t not in _CREATED_LATER}
+        assert listed == orm
 
     def test_revision_chain(self) -> None:
         mig = _load_migration()
