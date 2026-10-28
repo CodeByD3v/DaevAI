@@ -51,6 +51,7 @@ from market.events import (
     MarketTickEvent,
     MarkPriceUpdateEvent,
     OpenInterestEvent,
+    StreamGapEvent,
     SymbolsRefreshedEvent,
 )
 from storage import repository
@@ -61,6 +62,7 @@ log = get_logger(__name__)
 _FLUSH_INTERVAL_S = 10.0
 _PARTITION_CHECK_INTERVAL_S = 6 * 60 * 60  # 6 hours -- cheap, idempotent, no need to run often
 _RETENTION_CHECK_INTERVAL_S = 60 * 60  # hourly; dropping a partition is instant
+_STATS_LOG_INTERVAL_S = 5 * 60  # liquidation received-vs-stored line
 _MAX_BUFFER_SIZE = 2000  # per event type; triggers an out-of-cycle flush if exceeded
 _WRITE_CHUNK_SIZE = 500  # rows per INSERT statement, see repository.chunk()
 
@@ -97,6 +99,14 @@ class StorageService:
         self._open_interest: list[OpenInterestEvent] = []
         self._mark_prices: list[MarkPriceUpdateEvent] = []
         self._liquidations: list[LiquidationEvent] = []
+        self._stream_gaps: list[StreamGapEvent] = []
+        # Liquidation counters (cumulative since start). received - stored
+        # - dropped - waiting in the buffer = duplicates absorbed by the
+        # primary key, so every received row is accounted for.
+        self._liq_received = 0
+        self._liq_stored = 0
+        self._liq_dropped = 0
+        self._liq_inflight = 0  # drained from the buffer, write not finished
         # Holds at most ONE event: only the newest symbol-universe snapshot
         # matters, so a newer one replaces an unflushed older one.
         self._symbols: list[SymbolsRefreshedEvent] = []
@@ -119,6 +129,7 @@ class StorageService:
         self._event_bus.subscribe(OpenInterestEvent, self._on_open_interest)
         self._event_bus.subscribe(MarkPriceUpdateEvent, self._on_mark_price_update)
         self._event_bus.subscribe(LiquidationEvent, self._on_liquidation)
+        self._event_bus.subscribe(StreamGapEvent, self._on_stream_gap)
         self._event_bus.subscribe(SymbolsRefreshedEvent, self._on_symbols_refreshed)
 
         self._scheduler.add_job(
@@ -130,6 +141,11 @@ class StorageService:
             name="partition_maintenance",
             coro_factory=self._ensure_partitions,
             interval_seconds=_PARTITION_CHECK_INTERVAL_S,
+        )
+        self._scheduler.add_job(
+            name="liquidation_stats",
+            coro_factory=self._log_liquidation_stats,
+            interval_seconds=_STATS_LOG_INTERVAL_S,
         )
         if self._trades_retention_days > 0:
             self._scheduler.add_job(
@@ -155,6 +171,7 @@ class StorageService:
         except Exception:
             log.exception("storage_service.final_flush_failed")
         self._started = False
+        await self._log_liquidation_stats()
         log.info("storage_service.stopped", mark_prices_skipped=self._mark_prices_skipped)
 
     @property
@@ -205,7 +222,11 @@ class StorageService:
         await self._append(self._mark_prices, event)
 
     async def _on_liquidation(self, event: LiquidationEvent) -> None:
+        self._liq_received += 1
         await self._append(self._liquidations, event)
+
+    async def _on_stream_gap(self, event: StreamGapEvent) -> None:
+        await self._append(self._stream_gaps, event)
 
     async def _on_symbols_refreshed(self, event: SymbolsRefreshedEvent) -> None:
         async with self._buffer_lock:
@@ -238,10 +259,13 @@ class StorageService:
             open_interest, self._open_interest = self._open_interest, []
             mark_prices, self._mark_prices = self._mark_prices, []
             liquidations, self._liquidations = self._liquidations, []
+            stream_gaps, self._stream_gaps = self._stream_gaps, []
+            self._liq_inflight += len(liquidations)
             symbols, self._symbols = self._symbols, []
 
         if not (
-            candles or trades or funding or open_interest or mark_prices or liquidations or symbols
+            candles or trades or funding or open_interest or mark_prices
+            or liquidations or stream_gaps or symbols
         ):
             return
 
@@ -258,28 +282,60 @@ class StorageService:
             ("open_interest", open_interest, repository.upsert_open_interest),
             ("mark_prices", mark_prices, repository.upsert_mark_prices),
             ("liquidations", liquidations, repository.upsert_liquidations),
+            ("stream_gaps", stream_gaps, repository.upsert_stream_gaps),
             ("symbols", symbols, repository.upsert_symbols),
         )
         counts: dict[str, int] = {}
         for table, events, upsert in writes:
             if not events:
                 continue
+            written = 0
             try:
                 async with self._database.session() as session:
                     for batch in repository.chunk(events, _WRITE_CHUNK_SIZE):
-                        await upsert(session, batch)
+                        result = await upsert(session, batch)
+                        if isinstance(result, int):
+                            written += result
             except Exception as exc:
                 # Logged loudly: this is real data loss, unlike most other
                 # "log and continue" spots in this codebase.
                 self._table_errors[table] = str(exc)
                 log.exception("storage_service.flush_failed", table=table, rows_dropped=len(events))
+                if table == "liquidations":
+                    self._liq_dropped += len(events)
+                    self._liq_inflight -= len(events)
             else:
                 self._table_errors.pop(table, None)
                 counts[table] = len(events)
+                if table == "liquidations":
+                    self._liq_stored += written
+                    self._liq_inflight -= len(events)
 
         self._last_flush_counts = counts
         if counts:
             log.debug("storage_service.flushed", **counts)
+
+    def liquidation_stats(self) -> dict[str, int]:
+        """Cumulative liquidation counters since start. ``duplicates`` is
+        what the primary key absorbed (same symbol, side and millisecond),
+        derived so the four numbers always add up to ``received``."""
+        waiting = len(self._liquidations) + self._liq_inflight
+        duplicates = max(
+            0, self._liq_received - self._liq_stored - self._liq_dropped - waiting,
+        )
+        return {
+            "received": self._liq_received,
+            "stored": self._liq_stored,
+            "dropped": self._liq_dropped,
+            "waiting": waiting,
+            "duplicates": duplicates,
+        }
+
+    async def _log_liquidation_stats(self) -> None:
+        stats = self.liquidation_stats()
+        # warning when rows were lost, so it stands out in the log
+        emit = log.warning if stats["dropped"] else log.info
+        emit("storage_service.liquidation_stats", **stats)
 
     async def _ensure_partitions(self) -> None:
         try:

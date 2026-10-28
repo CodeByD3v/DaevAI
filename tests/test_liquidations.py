@@ -14,9 +14,11 @@ import re
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import Numeric
 from sqlalchemy.dialects import postgresql
 
 import storage.models  # noqa: F401  (registers tables on Base.metadata)
@@ -191,11 +193,11 @@ class TestMigrationMatchesOrm:
             assert re.search(rf"^\s+{column.name}\s", sql, re.MULTILINE), column.name
 
     def test_primary_key_and_precision_match(self) -> None:
-        pk = [c.name for c in LiquidationRecord.__table__.primary_key.columns]
+        pk = [c.name for c in LiquidationRecord.__table__.primary_key]
         assert pk == ["symbol", "trade_time_ms", "side"]
         assert "PRIMARY KEY (symbol, trade_time_ms, side)" in _MIGRATION.read_text()
         for name in ("quantity", "price", "avg_price", "last_filled_qty", "filled_qty"):
-            t = LiquidationRecord.__table__.columns[name].type
+            t = cast(Numeric, LiquidationRecord.__table__.columns[name].type)
             assert (t.precision, t.scale) == (38, 10)
 
     def test_revision_chain(self) -> None:
@@ -244,7 +246,7 @@ class TestAgainstRealPostgres:
                         text("SELECT count(*) FROM symbols WHERE symbol = 'ZZNEWCOINUSDT'"))).scalar_one() == 0
                     n = await repository.upsert_liquidations(session, [_event("ZZNEWCOINUSDT", t=5)])
                     n2 = await repository.upsert_liquidations(session, [_event("ZZNEWCOINUSDT", t=5)])  # duplicate
-                    assert (n, n2) == (1, 1)
+                    assert (n, n2) == (1, 0)  # inserted counts: the duplicate adds nothing
                     stored = (await session.execute(
                         text("SELECT count(*) FROM liquidations WHERE symbol = 'ZZNEWCOINUSDT'"))).scalar_one()
                     assert stored == 1

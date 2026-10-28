@@ -269,3 +269,25 @@ class LiquidationRecord(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     last_filled_qty: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
     filled_qty: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
+
+
+class StreamGapRecord(Base):
+    """One period during which a live stream was disconnected.
+
+    Written when the stream reconnects. Anything that arrives only over
+    that stream (liquidations today) is missing inside the window and
+    cannot be replayed, so signals and backtests should treat the window
+    as unknown rather than as 'quiet'. ``started_ms`` is when we noticed
+    the disconnect, so a silently dead socket may have stopped a few
+    seconds earlier. A gap that is still open when the app exits is not
+    written; the matching ``collection_runs`` row shows that outage.
+    No foreign keys (same convention as the other tables). Created by
+    migration b4e8d1f6a237.
+    """
+
+    __tablename__ = "stream_gaps"
+
+    stream: Mapped[str] = mapped_column(String(32), primary_key=True)
+    started_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ended_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reason: Mapped[str] = mapped_column(String(200), nullable=False, default="")

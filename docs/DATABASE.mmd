@@ -91,6 +91,18 @@ erDiagram
     }
 
     %% ------------------------------------------------------------------
+    %% Stream gaps: one row per period a live stream was disconnected,
+    %% written on reconnect (liquidations today). Binance does not replay
+    %% liquidations, so a gap means unknown data, not a quiet market.
+    %% ------------------------------------------------------------------
+    stream_gaps {
+        varchar stream PK "e.g. liquidations"
+        bigint started_ms PK "when the disconnect was noticed, epoch ms"
+        bigint ended_ms "when the stream reconnected"
+        varchar reason "error text or 'closed by server'"
+    }
+
+    %% ------------------------------------------------------------------
     %% LAST PRICE series (what trades actually executed at)
     %% ------------------------------------------------------------------
     candles {

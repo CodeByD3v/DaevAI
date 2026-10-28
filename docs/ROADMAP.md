@@ -254,7 +254,17 @@ before the next symbols refresh (every ~15 min), and a violation would drop the 
 market. Verified on real Postgres 16 with a local fake Binance server: unlisted and Chinese-named symbols
 stored, duplicates absorbed, a garbage message logged without stopping the stream, a 10-digit quantity stored.
 `tools/smoke_test_binance.py` now also probes the stream (a connection with no liquidation in 45 s passes).
-The real Binance payload shape has not yet been seen live -- the first mainnet run will show it.
+The real mainnet payload was confirmed on Oct 28 2026 (447 rows in 27 minutes, `LIMIT`/`IOC`/`FILLED`, every row's
+`quantity` equal to `filled_qty`; a quiet market, so counts were modest).
+
+**New: `stream_gaps` and liquidation counters (migration `b4e8d1f6a237`; `StreamGapEvent`).** Binance never replays
+liquidations, so each disconnect of the liquidation stream is recorded as a row `(stream, started_ms, ended_ms, reason)`
+when it reconnects (a clean server-side close counts too; repeated failed retries extend one gap). `StorageService`
+counts liquidations received / stored / dropped / duplicate (stored = rows really inserted, from the driver's
+rowcount) and logs them every 5 minutes. The table is generic (`stream` column) so the trade and mark-price streams
+can be added later; only liquidations are tracked now. Verified on real Postgres 16 with a fake server that closes
+the connection: gap row written, counters add up. Also fixed lint items: `asyncio.TimeoutError` -> `TimeoutError`
+and a stale `type: ignore` code in `market/symbols.py`.
 
 ## Phase 3 — Backtesting Engine
 **Goal:** Replay historical data and evaluate strategies realistically.

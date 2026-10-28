@@ -31,7 +31,7 @@ _PLACEHOLDER_MAX_LEVERAGE = 20
 def _opt_int(value: object) -> int | None:
     """Binance sends dates as ints (ms); treat missing/garbage as unknown, not an error."""
     try:
-        return int(value)  # type: ignore[arg-type]
+        return int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         return None
 

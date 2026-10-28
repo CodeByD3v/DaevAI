@@ -51,6 +51,7 @@ from market.events import (
     LiquidationEvent,
     MarketTickEvent,
     OpenInterestEvent,
+    StreamGapEvent,
     SymbolsRefreshedEvent,
 )
 from shared.models import Symbol
@@ -67,6 +68,7 @@ EXPECTED_TABLES = (
     "symbols",
     "collection_runs",
     "liquidations",
+    "stream_gaps",
 )
 PARTITIONED = ("candles", "trades")
 
@@ -292,8 +294,14 @@ async def check_roundtrip(db: Database) -> CheckResult:
                 await repository.upsert_open_interest(session, [oi])
                 await repository.upsert_open_interest(session, [oi])  # duplicate on purpose
                 await repository.upsert_trades(session, [trade])
-                await repository.upsert_liquidations(session, [liquidation])
-                await repository.upsert_liquidations(session, [liquidation])  # duplicate on purpose
+                liq_first = await repository.upsert_liquidations(session, [liquidation])
+                liq_again = await repository.upsert_liquidations(session, [liquidation])  # duplicate on purpose
+                gap = StreamGapEvent(
+                    timestamp_ms=now_ms, stream="zz_check", started_ms=now_ms, ended_ms=now_ms + 9000,
+                    reason="check_database",
+                )
+                gap_first = await repository.upsert_stream_gaps(session, [gap])
+                gap_again = await repository.upsert_stream_gaps(session, [gap])
                 n_liq = (
                     await session.execute(
                         text("SELECT count(*) FROM liquidations WHERE symbol = 'ZZNEWLISTINGUSDT'"),
@@ -340,6 +348,11 @@ async def check_roundtrip(db: Database) -> CheckResult:
             f"liquidation for a symbol not in `symbols`: {n_liq} rows, expected 1 "
             "(a foreign key or duplicate problem)"
         )
+    if (liq_first, liq_again) != (1, 0) or (gap_first, gap_again) != (1, 0):
+        problems.append(
+            f"inserted-row counts wrong: liquidations {liq_first}/{liq_again}, stream_gaps "
+            f"{gap_first}/{gap_again}, expected 1/0 each (the received-vs-stored counters rely on this)"
+        )
     status, first_seen, last_seen, n_sym = sym_row
     if n_sym != 1 or status != "BREAK" or first_seen != now_ms or last_seen != now_ms + 5:
         problems.append(
@@ -350,7 +363,7 @@ async def check_roundtrip(db: Database) -> CheckResult:
         return CheckResult("Round-trip", FAIL, "; ".join(problems), "Run `alembic upgrade head`; if it persists, report it.")
     return CheckResult(
         "Round-trip", OK,
-        "wrote/read open_interest (15-digit value, non-ASCII symbol, duplicate ignored), a trade, a symbols upsert and a liquidation for an unlisted symbol; rolled back",
+        "wrote/read open_interest (15-digit value, non-ASCII symbol, duplicate ignored), a trade, a symbols upsert, a liquidation for an unlisted symbol and a stream gap (inserted counts verified); rolled back",
     )
 
 

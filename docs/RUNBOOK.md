@@ -374,6 +374,38 @@ SELECT date_trunc('hour', to_timestamp(trade_time_ms/1000)) AS hour, side,
 FROM liquidations GROUP BY 1, 2 ORDER BY 1 DESC, 2;
 ```
 
+### Is the liquidation data complete?
+
+Every disconnect of the liquidation stream is written to `stream_gaps` when it reconnects, and the log shows
+`storage_service.liquidation_stats` every 5 minutes (and once at shutdown):
+
+```
+received = stored + duplicates + dropped + waiting
+```
+
+`duplicates` are rows Binance sent twice for the same symbol, side and millisecond (the primary key absorbs them),
+`dropped` are rows lost to a failed database write (the line becomes a warning), `waiting` is what is still in
+the buffer. Binance's own one-per-second throttle cannot be measured from our side.
+
+```sql
+-- every disconnect, newest first (local time)
+SELECT stream, to_timestamp(started_ms/1000) AS from_time,
+       round((ended_ms - started_ms)/1000.0, 1) AS seconds, reason
+FROM stream_gaps ORDER BY started_ms DESC LIMIT 20;
+
+-- liquidations per minute, with a flag for minutes that overlap a gap
+SELECT date_trunc('minute', to_timestamp(l.trade_time_ms/1000)) AS minute, count(*) AS rows,
+       bool_or(g.stream IS NOT NULL) AS touches_gap
+FROM liquidations l
+LEFT JOIN stream_gaps g ON g.stream = 'liquidations'
+     AND l.trade_time_ms BETWEEN g.started_ms - 60000 AND g.ended_ms + 60000
+GROUP BY 1 ORDER BY 1 DESC LIMIT 60;
+```
+
+For signals and backtests, treat a window inside a `stream_gaps` row as unknown, not quiet. A gap still open
+when the app is closed is not written; `collection_runs` shows that outage. Only the liquidation stream is
+tracked today.
+
 An empty table right after start is normal -- liquidations are sporadic. If the log shows
 `liquidation_stream.disconnected` repeatedly, run `python tools/smoke_test_binance.py` and look at `[LIQ-WS]`.
 `liquidations` has no foreign key to `symbols` on purpose: a symbol listed minutes ago can liquidate before

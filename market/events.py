@@ -132,6 +132,21 @@ class LiquidationEvent(Event):
     trade_time_ms: int
 
 
+class StreamGapEvent(Event):
+    """A period during which a live stream was disconnected, published
+    when the stream is connected again. Data that arrived only through
+    that stream in the window is missing, and Binance does not replay
+    it. ``started_ms`` is when we noticed the disconnect (a silently
+    dead socket may have stopped a few seconds earlier); ``ended_ms`` is
+    when the stream reconnected. ``timestamp_ms`` equals ``ended_ms``.
+    """
+
+    stream: str  # e.g. "liquidations"
+    started_ms: int
+    ended_ms: int
+    reason: str
+
+
 class MarkPriceKlineEvent(Event):
     """One historical Mark Price OHLC bar from ``/fapi/v1/markPriceKlines``.
     Used only as a typed carrier by tools/backfill_history.py (same

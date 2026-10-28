@@ -49,6 +49,7 @@ from market.events import (
     LiquidationEvent,
     MarketTickEvent,
     MarkPriceUpdateEvent,
+    StreamGapEvent,
 )
 
 logger = get_logger(__name__)
@@ -352,7 +353,7 @@ class _ConnectionGroup:
                 logger.debug("ws.cancelled", group_id=self._group_id)
                 raise
 
-            except (ConnectionClosed, ConnectionError, asyncio.TimeoutError) as exc:
+            except (ConnectionClosed, ConnectionError, TimeoutError) as exc:
                 self._connected = False
                 self._consecutive_failures += 1
                 delay = _backoff_delay(attempt)
@@ -370,7 +371,7 @@ class _ConnectionGroup:
                     )
                     # stop_event was set during wait → exit
                     break
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Delay elapsed, retry
                     continue
 
@@ -390,7 +391,7 @@ class _ConnectionGroup:
                         self._stop_event.wait(), timeout=delay
                     )
                     break
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
 
         self._connected = False
@@ -641,7 +642,7 @@ class _MarkPriceStream:
                 logger.debug("mark_price_stream.cancelled")
                 raise
 
-            except (ConnectionClosed, ConnectionError, asyncio.TimeoutError) as exc:
+            except (ConnectionClosed, ConnectionError, TimeoutError) as exc:
                 self._connected = False
                 self._consecutive_failures += 1
                 delay = _backoff_delay(attempt)
@@ -655,7 +656,7 @@ class _MarkPriceStream:
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                     break
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
 
             except Exception:
@@ -671,7 +672,7 @@ class _MarkPriceStream:
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                     break
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
 
         self._connected = False
@@ -747,6 +748,7 @@ class _MarkPriceStream:
 # ---------------------------------------------------------------------------
 
 _LIQUIDATION_STREAM = "!forceOrder@arr"
+_LIQUIDATION_GAP_NAME = "liquidations"  # value of stream_gaps.stream
 
 
 class _LiquidationStream:
@@ -776,6 +778,12 @@ class _LiquidationStream:
         self._consecutive_failures = 0
         self._stop_event = asyncio.Event()
         self.published_count = 0
+        # Disconnect bookkeeping: the open gap, if any (see _open_gap /
+        # _close_gap). Binance never replays liquidations, so every
+        # disconnected period is recorded as a StreamGapEvent.
+        self._gap_started_ms: int | None = None
+        self._gap_reason = ""
+        self.gaps_recorded = 0
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -792,7 +800,10 @@ class _LiquidationStream:
                 pass
             self._task = None
         self._connected = False
-        logger.info("liquidation_stream.stopped", published=self.published_count)
+        logger.info(
+            "liquidation_stream.stopped",
+            published=self.published_count, gaps=self.gaps_recorded,
+        )
 
     @property
     def is_connected(self) -> bool:
@@ -819,11 +830,18 @@ class _LiquidationStream:
                     self._consecutive_failures = 0
                     attempt = 0
                     logger.info("liquidation_stream.connected")
+                    await self._close_gap()
                     await self._read_loop(ws)
+                # The server ended the stream without an error (a normal
+                # close). Reconnect, and record the gap.
+                if not self._stop_event.is_set():
+                    self._connected = False
+                    self._open_gap("closed by server")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - reconnect on anything
                 self._connected = False
+                self._open_gap(str(exc) or type(exc).__name__)
                 self._consecutive_failures += 1
                 delay = _backoff_delay(attempt)
                 logger.warning(
@@ -835,9 +853,40 @@ class _LiquidationStream:
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                     break
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
         self._connected = False
+
+    def _open_gap(self, reason: str) -> None:
+        """Note that the stream is down. Only the first call of an outage
+        counts, so repeated failed reconnects extend one gap."""
+        if self._gap_started_ms is None:
+            self._gap_started_ms = int(time.time() * 1000)
+            self._gap_reason = reason[:200]
+
+    async def _close_gap(self) -> None:
+        """The stream is connected again: publish the gap that just ended.
+        Never raises -- losing a gap record must not break the stream."""
+        started = self._gap_started_ms
+        if started is None:
+            return
+        ended = int(time.time() * 1000)
+        reason = self._gap_reason
+        self._gap_started_ms = None
+        self._gap_reason = ""
+        try:
+            await self._event_bus.publish(
+                StreamGapEvent(
+                    stream=_LIQUIDATION_GAP_NAME, started_ms=started, ended_ms=ended,
+                    reason=reason, timestamp_ms=ended,
+                )
+            )
+            self.gaps_recorded += 1
+            logger.warning(
+                "liquidation_stream.gap", duration_s=round((ended - started) / 1000, 1), reason=reason,
+            )
+        except Exception:
+            logger.exception("liquidation_stream.gap_publish_failed")
 
     async def _read_loop(self, ws: ClientConnection) -> None:
         async for raw_msg in ws:

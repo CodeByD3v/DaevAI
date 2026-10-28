@@ -37,6 +37,7 @@ from market.events import (
     MarkPriceKlineEvent,
     MarkPriceUpdateEvent,
     OpenInterestEvent,
+    StreamGapEvent,
     SymbolsRefreshedEvent,
 )
 from storage.models import (
@@ -46,6 +47,7 @@ from storage.models import (
     MarkPriceKlineRecord,
     MarkPriceRecord,
     OpenInterestRecord,
+    StreamGapRecord,
     SymbolRecord,
     TradeRecord,
 )
@@ -349,8 +351,33 @@ async def upsert_liquidations(session: AsyncSession, events: Sequence[Liquidatio
     ]
     stmt = pg_insert(LiquidationRecord).values(rows)
     stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "trade_time_ms", "side"])
-    await session.execute(stmt)
-    return len(rows)
+    result = await session.execute(stmt)
+    # Rows actually inserted (duplicates are skipped), so the caller can
+    # tell received from stored. Falls back to the attempted count when
+    # the driver gives no rowcount.
+    inserted = getattr(result, "rowcount", None)
+    return inserted if isinstance(inserted, int) and inserted >= 0 else len(rows)
+
+
+async def upsert_stream_gaps(session: AsyncSession, events: Sequence[StreamGapEvent]) -> int:
+    """Idempotently persist stream-disconnect periods, keyed on
+    (stream, started_ms). Returns the number of rows inserted."""
+    if not events:
+        return 0
+    rows = [
+        {
+            "stream": e.stream,
+            "started_ms": e.started_ms,
+            "ended_ms": e.ended_ms,
+            "reason": e.reason[:200],
+        }
+        for e in events
+    ]
+    stmt = pg_insert(StreamGapRecord).values(rows)
+    stmt = stmt.on_conflict_do_nothing(index_elements=["stream", "started_ms"])
+    result = await session.execute(stmt)
+    inserted = getattr(result, "rowcount", None)
+    return inserted if isinstance(inserted, int) and inserted >= 0 else len(rows)
 
 
 async def _time_range(session: AsyncSession, model, *, symbol: str, timeframe: str) -> tuple[int, int] | None:

@@ -302,7 +302,7 @@ orders           positions         executions
 decision_audit   model_registry
 ```
 
-The first seven are implemented (Phase 2), plus `liquidations` (forced-liquidation orders from `!forceOrder@arr`, a lower-bound snapshot feed) and `collection_runs` (one row per collector run: network, code version, start/end, heartbeat -- tells an outage from a real data hole); `symbols` is the reference table (quote asset, contract type, status, listing date) that labels every other table's `symbol` column and keeps delisted symbols identifiable. `candles`/`trades` carry **Last Price**;
+The first seven are implemented (Phase 2), plus `liquidations` (forced-liquidation orders from `!forceOrder@arr`, a lower-bound snapshot feed) `collection_runs` (one row per collector run: network, code version, start/end, heartbeat -- tells an outage from a real data hole) and `stream_gaps` (one row per period the liquidation stream was disconnected -- unknown data, since Binance does not replay it); `symbols` is the reference table (quote asset, contract type, status, listing date) that labels every other table's `symbol` column and keeps delisted symbols identifiable. `candles`/`trades` carry **Last Price**;
 `mark_prices` (live snapshots, REST + WebSocket sources) and `mark_price_klines`
 (historical OHLC backfilled from `/fapi/v1/markPriceKlines`) carry **Mark Price**.
 They are deliberately separate tables, not columns on `candles`, so the two series
