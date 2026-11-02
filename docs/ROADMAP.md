@@ -266,6 +266,48 @@ can be added later; only liquidations are tracked now. Verified on real Postgres
 the connection: gap row written, counters add up. Also fixed lint items: `asyncio.TimeoutError` -> `TimeoutError`
 and a stale `type: ignore` code in `market/symbols.py`.
 
+### Known gaps and decisions (recorded Oct 31 2026)
+
+Found while preparing the first full backfill, and when comparing DaevAI with a retail "AI trading assistant"
+feature list. None blocks Phase 3; each is listed so it is decided, not forgotten.
+
+**Data gaps (Phase 2)**
+
+1. **Taker-buy volume is not stored in candles -- decide BEFORE the big backfill.** Binance klines (REST and
+   websocket) carry taker buy base and quote volume (buy-minus-sell pressure at minute resolution for every
+   symbol). The `candles` table has no columns for it, so a year of backfill would discard it, and adding it later
+   means refetching everything (about 1.5 days of requests at our 1,200/min budget). Live trades give order flow only
+   for the retention window (14 days). Needed: two columns on `candles` (partitioned table migration), the event
+   fields, both parsers, the aggregator (sums them) and the backfill. Status: proposed, awaiting a go-ahead.
+2. **Partial higher-timeframe candles after a restart.** `CandleAggregator` emits (and storage keeps) a bar built
+   from fewer 1m candles than expected, e.g. a restart at 10:37 stores a 1h bar for 10:00 from 10:37-10:59 only. Stored
+   rows are never overwritten (`ON CONFLICT DO NOTHING`), so a later backfill does not correct them. Needed: a
+   backfill repair option that refetches a window and overwrites (Binance closed bars are authoritative), used after
+   any interruption. Until it exists, treat 5m/15m/1h/4h bars around a restart as suspect.
+3. **Interior candle holes are reported, not refetched.** The backfill fills only the front and tail of the stored
+   range; after an outage the hole is in the middle. Workaround: rerun with an explicit `--start`. Proper fix:
+   `tools/audit_gaps.py` (above), using `collection_runs` and `stream_gaps` to tell outages from real holes.
+4. **Live-only tables have permanent holes while `main.py` is off** (trades, liquidations, mark ticks, open
+   interest). Not recoverable; `collection_runs` records every outage. Run continuously when possible.
+5. **Gap log covers only the liquidation stream.** `stream_gaps` is generic; trade and mark-price streams are not
+   wired to it yet.
+6. **Dropped by decision (30-day history only):** long/short ratios, taker ratio and basis polling. Revisit only if
+   a model needs them.
+
+**Platform gaps (from the feature comparison)**
+
+7. **Manual order approval.** The roadmap has a kill switch but no confirm-before-sending mode. Add a setting that
+   requires approval of every real order, ON by default, relaxed only after a long paper-trading record (Phase 6).
+8. **Alerts earlier than Phase 9.** Price, stop and signal alerts through Telegram/Discord are cheap and useful as
+   soon as signals exist (config keys already present); pull them forward to Phase 4.
+9. **Stop, target and expiry are mandatory on every signal.** Enforce as a validation that rejects a signal
+   missing any of them (Phase 4 `signals` record).
+10. **Exchange announcements watcher (not a general news reader).** Binance listing/delisting and maintenance
+    notices move prices and `symbols` already tracks status changes. A small watcher is the useful version; the full
+    news/sentiment service stays under Future Directions.
+11. **Not planned:** whale/on-chain flow tracking (separate data source, large effort) and anything stock-specific
+    (earnings, congressional filings).
+
 ## Phase 3 — Backtesting Engine
 **Goal:** Replay historical data and evaluate strategies realistically.
 
@@ -315,12 +357,28 @@ errors and an audit trail that fully explains every order.
 ## Phase 7 — AI Layer
 **Goal:** Train and integrate models using the data collected by every earlier phase.
 
-- [ ] Feature Service (trend, momentum, volatility, volume anomaly, liquidity,
-      funding, OI change, order book imbalance)
-- [ ] Regime classifier
-- [ ] Opportunity ranking model
+Full plan, decisions and rules: [`MODELING.md`](MODELING.md) (scope decided Nov 2 2026: all horizons,
+all active symbols, long and short; tradability decided by a liquidity-based cost model, not a symbol list).
+
+- [ ] Feature Service (trend, momentum, volatility, volume anomaly, liquidity, funding, OI change, liquidation
+      pressure, relative strength vs BTC/ETH, strength score, signed-volume order flow, Kyle's lambda,
+      cross-impact from BTC/ETH flow). Order-book imbalance only if the aggregate-on-arrival option is built
+      (not collected today)
+- [ ] Candidate structure features (order blocks, fair value gaps, liquidity sweeps), tested in the backtester,
+      adopted only on evidence
+- [ ] Label replay: P(target before stop) per horizon and side with fees, slippage and funding; timeouts count as
+      losses; realised return kept for expectancy
+- [ ] Baselines (logistic/ridge) and a purged, embargoed walk-forward validation harness (3+ folds, cost-stress)
+- [ ] Opportunity ranking model (LightGBM/XGBoost, calibrated, ranking objective across all symbols)
 - [ ] Direction/probability prediction model
+- [ ] Regime classifier
 - [ ] Risk/volatility sizing model
+- [ ] Foundation-model bake-off as extra features (Kronos, Chronos-Bolt, TimesFM, TabFM, TabPFN), evaluated only
+      on data after each model's training cutoff
+- [ ] Ship gate: a model is registered only if it beats the take-all baseline and the Phase 3 baseline strategy
+      with a positive cost-stressed confidence interval
+- [ ] Model governance: feature manifest contract, no zero-filling, abstain-never-fabricate, SHA-256 verified
+      artifacts, honest per-model health report
 - [ ] Model registry + versioning (`models/` — track what's deployed, when, and why)
 - [ ] Shadow mode: new models score alongside the live one before replacing it
 

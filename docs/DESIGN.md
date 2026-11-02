@@ -110,6 +110,10 @@ not one big model:
 | Risk/volatility     | Expected volatility/drawdown for sizing   | GARCH-family or a boosting model on volatility features |
 | Learning/meta       | Which models/strategies are working now?  | Performance tracking + ensemble re-weighting; RL only considered much later |
 
+**Working plan (added 2026-11-02):** the concrete Phase 7 plan, with scope decisions (all horizons, all active
+symbols, long and short), features, labels, validation rules, the ship gate and model-governance rules, is in
+[`MODELING.md`](MODELING.md). This section stays the high-level strategy.
+
 Build order (once infra is ready): **regime → opportunity ranking → direction
 prediction → risk sizing → learning/meta**. Regime and ranking are simpler, lower risk
 of overfitting, and useful even before a direction-prediction model exists.

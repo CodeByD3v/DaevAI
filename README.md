@@ -53,7 +53,7 @@ daevai/
 ├── dashboard/     # FastAPI + React monitoring UI (later phase)
 ├── shared/        # cross-cutting types/schemas used by multiple services
 ├── tests/         # unit + integration tests
-└── docs/          # ARCHITECTURE.md, DESIGN.md, ROADMAP.md, API_KEYS.md
+└── docs/          # ARCHITECTURE.md, DESIGN.md, MODELING.md, ROADMAP.md, RUNBOOK.md, API_KEYS.md
 ```
 
 ---
