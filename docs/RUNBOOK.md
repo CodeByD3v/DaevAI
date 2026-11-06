@@ -410,3 +410,29 @@ An empty table right after start is normal -- liquidations are sporadic. If the 
 `liquidation_stream.disconnected` repeatedly, run `python tools/smoke_test_binance.py` and look at `[LIQ-WS]`.
 `liquidations` has no foreign key to `symbols` on purpose: a symbol listed minutes ago can liquidate before
 the next symbols refresh.
+
+
+## Running on a cloud server (Ubuntu 24.04)
+
+`deploy/setup_ec2.sh` sets up a fresh Ubuntu server (written for an AWS t4g.small) in one run: PostgreSQL 16
+tuned for a small machine and reachable only from the server itself, swap, a Python 3.13 environment with only the
+collector's packages (`deploy/requirements-collector.txt`), `.env`, migrations, `check_database.py`, the Binance
+smoke test, and a systemd service (`daevai`) that restarts after a crash and shuts down cleanly on stop.
+
+Sizing: 2 GiB RAM minimum and a 60 GB disk for 48 hours (defaults: `TRADES_RETENTION_DAYS=2`,
+`MARK_PRICE_SAMPLE_SECONDS=60`, about 35 GB). A guard stops the collector cleanly at 92% disk.
+
+```
+# from your PC, in the project folder (PowerShell), without .env / .venv / .git
+tar --exclude=.venv --exclude=.git --exclude=.env --exclude=__pycache__ -czf daevai.tgz .
+scp -i your-key.pem daevai.tgz ubuntu@<server-ip>:~
+# on the server
+mkdir DaevAI && tar -xzf daevai.tgz -C DaevAI && cd DaevAI
+sed -i 's/\r$//' deploy/*.sh deploy/*.txt     # only if the files came from Windows
+bash deploy/setup_ec2.sh
+```
+
+Day to day: `daevai-status` (one-page health report), `sudo journalctl -u daevai -f` (live log),
+`sudo systemctl stop daevai` (clean stop), `sudo systemctl start daevai`. Binance blocks some regions (HTTP 451),
+which is why the script runs the smoke test before starting. Stop the instance when you are done; a stopped
+instance still bills for its disk.

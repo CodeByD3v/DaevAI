@@ -49,6 +49,11 @@ import sys
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
+
+# Make the project root importable when run as `python tools/backfill_history.py`
+# (the other tools in this folder do the same).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.config import get_config
 from core.database import Database

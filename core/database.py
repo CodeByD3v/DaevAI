@@ -49,7 +49,18 @@ class Database:
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
 
     async def start(self) -> None:
-        self._engine = create_async_engine(self._url, echo=self._echo, future=True)
+        # pool_pre_ping: test a pooled connection before use and replace it
+        # if the server closed it (idle timeout, restart, network blip).
+        # Without it the first flush after such a close fails with
+        # "connection is closed" and the whole batch is dropped.
+        # pool_recycle: retire connections older than 30 minutes.
+        self._engine = create_async_engine(
+            self._url,
+            echo=self._echo,
+            future=True,
+            pool_pre_ping=True,
+            pool_recycle=1800,
+        )
         self._session_factory = async_sessionmaker(
             self._engine, expire_on_commit=False, class_=AsyncSession
         )

@@ -1,0 +1,14 @@
+# Only what main.py, the tools/ scripts and Alembic import. The full
+# requirements.txt also pulls in torch, xgboost, lightgbm, scikit-learn,
+# pandas and others that the collector does not use (about 2 GB of disk).
+# Keep the version bounds in step with requirements.txt.
+pydantic>=2.7
+pydantic-settings>=2.3
+structlog>=24.1
+aiohttp>=3.9,<3.11
+websockets>=12.0
+sqlalchemy>=2.0
+greenlet>=3.0
+asyncpg>=0.29
+alembic>=1.13
+psutil>=5.9   # tools/monitor_run.py
