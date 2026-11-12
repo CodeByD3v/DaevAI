@@ -436,3 +436,55 @@ Day to day: `daevai-status` (one-page health report), `sudo journalctl -u daevai
 `sudo systemctl stop daevai` (clean stop), `sudo systemctl start daevai`. Binance blocks some regions (HTTP 451),
 which is why the script runs the smoke test before starting. Stop the instance when you are done; a stopped
 instance still bills for its disk.
+
+### Checking candles for holes
+
+`python tools/audit_gaps.py` (read-only) lists holes inside the stored candle range, grouped into incidents
+("218 symbols missing the 06:44 bar"), says whether each fell between two collector runs (an outage in
+`collection_runs`) or inside a run (a failed write), counts bars that still have no taker-buy volume, and prints the
+repair command. Options: `--days N` (default 7), `--start/--end YYYY-MM-DD`, `--timeframe 1m`, `--symbols A,B`,
+`--strict` (exit 1 if any hole). A full year of 1m data can take a minute or two per timeframe, so narrow it with
+`--days`. Run it after any restart or backfill; it does not check the edges (before the first and after the last
+stored bar), which the normal backfill handles.
+
+### Full historical backfill on the server
+
+`deploy/run_backfill.sh` runs the whole backfill as one queue, one command at a time (they share Binance's request
+limit), while the collector keeps running:
+
+```
+setsid nohup bash deploy/run_backfill.sh >/dev/null 2>&1 &
+tail -f ~/backfill.log
+```
+
+Default queue: candles 4h, 1h; mark-price 1h; candles 15m; mark-price 15m; candles 5m; candles 1m; mark-price 1m,
+365 days, all symbols, about 4 days in total. It checks free disk before each stage (4h/1h 5 GB, 15m 10 GB,
+5m 25 GB, 1m 75 GB) and skips a stage that will not fit; the 1m stages realistically need a 150 GB volume. It
+continues after a failed stage and prints done / failed / skipped at the end; rerun it to fill anything missing
+(finished stages are quick no-ops). Only one queue can run at a time. `STAGES="candles:4h candles:1h"` replaces
+the queue, `DAYS_BACK` changes the window, `IGNORE_DISK=1` skips the disk check.
+
+Candles now carry taker-buy volume (base and quote; `candles.taker_buy_volume`, `taker_buy_quote_volume`; ROADMAP
+gap 1). NULL means unknown, never zero. To deploy on a server that already has data: copy the changed files, run
+`python -m alembic upgrade head` (instant, nothing is rewritten), run `python tools/check_database.py`, then
+restart the collector, ideally just after a 4h boundary (00, 04, 08, 12, 16, 20 UTC). Candles stored before the
+deploy keep NULL until refetched.
+
+Repairing a window (fills taker-buy on old rows, fixes partial bars after a restart, fills an interior hole):
+
+```
+python tools/backfill_history.py --symbols all --timeframe 1m --start 2026-11-05 --overwrite
+```
+
+`--overwrite` needs `--start` and `--data-type candles`. It replaces the stored rows in that window with Binance's
+closed bars (the bar still forming is never stored). Without `--overwrite` an explicit `--start` still refetches the
+window but keeps existing rows and only inserts the missing ones. Do not run it together with the queue (shared
+request limit).
+
+Enlarging an EC2 disk without downtime: raise the volume size in the AWS console, then on the server run
+`lsblk`, `sudo growpart /dev/nvme0n1 1` and `sudo resize2fs /dev/nvme0n1p1` (check the device names first).
+The collector's disk guard (92% full) does not stop a running backfill, so the queue has its own watchdog: while a
+stage runs it checks free disk every 30 seconds and stops the queue cleanly below 8 GB (`MIN_FREE_STOP_GB`,
+`CHECK_SECONDS`), and it logs free disk, available memory and swap in use every 10 minutes. Exit codes: 0 all done,
+1 a stage failed, 2 stopped for low disk. On a 2 GB machine, if swap in use stays large in those lines, stop the
+queue and restart it later; finished work is kept.

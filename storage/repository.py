@@ -55,10 +55,19 @@ from storage.models import (
 log = get_logger(__name__)
 
 
-async def upsert_candles(session: AsyncSession, events: Sequence[CandleClosedEvent]) -> int:
+async def upsert_candles(
+    session: AsyncSession, events: Sequence[CandleClosedEvent], *, overwrite: bool = False
+) -> int:
     """Idempotently persist a batch of closed candles. Returns the
     number of rows *attempted* (Postgres doesn't cheaply report how
-    many of an ``ON CONFLICT DO NOTHING`` batch were actually new)."""
+    many of an ``ON CONFLICT DO NOTHING`` batch were actually new).
+
+    ``overwrite=True`` replaces the stored values of rows that already
+    exist (``ON CONFLICT DO UPDATE``). It is for repair only
+    (tools/backfill_history.py --overwrite): Binance's closed bars are
+    authoritative, so it fixes partial bars and fills taker-buy volume
+    on rows stored before those columns existed. The live path always
+    uses the default."""
     if not events:
         return 0
     rows = [
@@ -73,11 +82,25 @@ async def upsert_candles(session: AsyncSession, events: Sequence[CandleClosedEve
             "volume": e.volume,
             "quote_volume": e.quote_volume,
             "trade_count": e.trade_count,
+            "taker_buy_volume": e.taker_buy_volume,
+            "taker_buy_quote_volume": e.taker_buy_quote_volume,
         }
         for e in events
     ]
     stmt = pg_insert(CandleRecord).values(rows)
-    stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "timeframe", "open_time_ms"])
+    if overwrite:
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["symbol", "timeframe", "open_time_ms"],
+            set_={
+                name: getattr(stmt.excluded, name)
+                for name in (
+                    "open", "high", "low", "close", "volume", "quote_volume",
+                    "trade_count", "taker_buy_volume", "taker_buy_quote_volume",
+                )
+            },
+        )
+    else:
+        stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "timeframe", "open_time_ms"])
     await session.execute(stmt)
     return len(rows)
 

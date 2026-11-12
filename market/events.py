@@ -37,6 +37,12 @@ class CandleClosedEvent(Event):
     volume: Decimal
     quote_volume: Decimal
     trade_count: int
+    # Taker-buy (aggressive buyer) volume: base and quote. ``None`` means
+    # unknown (an older row, or a bar built from a partly unknown set of
+    # 1m candles) -- never 0, because 0 would claim "no buying happened".
+    # Sell-side volume = volume - taker_buy_volume.
+    taker_buy_volume: Decimal | None = None
+    taker_buy_quote_volume: Decimal | None = None
 
 
 class CandleUpdateEvent(Event):
@@ -56,6 +62,8 @@ class CandleUpdateEvent(Event):
     volume: Decimal
     quote_volume: Decimal
     trade_count: int
+    taker_buy_volume: Decimal | None = None
+    taker_buy_quote_volume: Decimal | None = None
 
 
 # ── Funding & OI ─────────────────────────────────────────────────────────────

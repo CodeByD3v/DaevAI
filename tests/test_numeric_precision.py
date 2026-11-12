@@ -38,13 +38,17 @@ _NARROW_ON_PURPOSE = {("funding_rates", "funding_rate")}
 # migration-matches-ORM test (e.g. tests/test_liquidations.py).
 _CREATED_LATER = {"liquidations"}
 
+# Columns added to an existing table by a later migration (so they are not in
+# the widening migration's list). Covered by tests/test_taker_buy.py.
+_ADDED_LATER = {("candles", "taker_buy_volume"), ("candles", "taker_buy_quote_volume")}
+
 
 def _orm_wide_numeric_columns() -> dict[str, set[str]]:
     """Every Numeric column except the deliberately narrow ones."""
     out: dict[str, set[str]] = {}
     for table in Base.metadata.tables.values():
         for col in table.columns:
-            if isinstance(col.type, Numeric) and (table.name, col.name) not in _NARROW_ON_PURPOSE:
+            if isinstance(col.type, Numeric) and (table.name, col.name) not in _NARROW_ON_PURPOSE | _ADDED_LATER:
                 out.setdefault(table.name, set()).add(col.name)
     return out
 

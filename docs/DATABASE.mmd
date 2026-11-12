@@ -116,6 +116,8 @@ erDiagram
         numeric volume "base-asset volume"
         numeric quote_volume "USDT volume, default 0"
         int trade_count "default 0"
+        numeric taker_buy_volume "NULL = unknown; base volume bought by takers"
+        numeric taker_buy_quote_volume "NULL = unknown; USDT bought by takers"
     }
 
     trades {

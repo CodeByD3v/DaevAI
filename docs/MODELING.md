@@ -31,7 +31,7 @@ overridden by one.
 | Data | Feature families | Caveat |
 |---|---|---|
 | Candles (1m/5m/15m/1h/4h; about a year after backfill) | trend, momentum, volatility, volume spikes, candle shape | The only long history. Higher-timeframe bars around a restart can be partial (ROADMAP gap 2). |
-| Taker-buy volume in candles (**not stored yet**, ROADMAP gap 1) | buy-minus-sell pressure, Kyle's lambda, flow imbalance | Must be added before the big backfill or the history is lost. |
+| Taker-buy volume in candles (columns added Nov 12 2026, ROADMAP gap 1) | buy-minus-sell pressure, Kyle's lambda, flow imbalance | NULL means unknown (rows stored before the change); fill with `backfill_history.py --overwrite --start`. Sell volume = volume - taker-buy. |
 | Funding rates | crowding, carry cost | Also a real cost in every backtest. |
 | Open interest | new money in or out | Sampled about every 16 minutes per symbol, so coarse. |
 | Mark prices and mark klines | mark-versus-last gap, liquidation distance | Tick detail cannot be re-fetched; minute history can. |
@@ -142,7 +142,7 @@ Direction models use the same replay, so labels never disagree with the backtest
 
 ## 11. Prerequisites and order of work
 
-1. Decide the taker-buy columns, then run the candle backfill (ROADMAP gap 1).
+1. Taker-buy columns are built (ROADMAP gap 1); deploy them, then run the candle backfill.
 2. Keep the collector running (cloud setup in `RUNBOOK.md`); live-only features need weeks of history.
 3. Phase 3 backtester with the label replay and the baseline strategy.
 4. Backfill repair option and `tools/audit_gaps.py` (ROADMAP gaps 2 and 3), so training data is trustworthy.

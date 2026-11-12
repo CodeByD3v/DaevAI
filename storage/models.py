@@ -81,6 +81,11 @@ class CandleRecord(Base):
     volume: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
     quote_volume: Mapped[Decimal] = mapped_column(_QTY, nullable=False, default="0")
     trade_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Taker-buy (aggressive buyer) volume, base and quote. NULL = unknown
+    # (rows stored before migration c7a2e9f4b158, or an incomplete bar);
+    # sell-side volume = volume - taker_buy_volume. Never 0 as a stand-in.
+    taker_buy_volume: Mapped[Decimal | None] = mapped_column(_QTY, nullable=True)
+    taker_buy_quote_volume: Mapped[Decimal | None] = mapped_column(_QTY, nullable=True)
 
 
 class TradeRecord(Base):

@@ -278,15 +278,19 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
    symbol). The `candles` table has no columns for it, so a year of backfill would discard it, and adding it later
    means refetching everything (about 1.5 days of requests at our 1,200/min budget). Live trades give order flow only
    for the retention window (14 days). Needed: two columns on `candles` (partitioned table migration), the event
-   fields, both parsers, the aggregator (sums them) and the backfill. Status: proposed, awaiting a go-ahead.
+   fields, both parsers, the aggregator (sums them) and the backfill. **Status: built Nov 12 2026** (migration
+   `c7a2e9f4b158`; columns are nullable, NULL = unknown; an aggregated bar is NULL if any 1m constituent is unknown).
+   Rows stored earlier keep NULL until refetched with `backfill_history.py --overwrite --start ...`.
 2. **Partial higher-timeframe candles after a restart.** `CandleAggregator` emits (and storage keeps) a bar built
    from fewer 1m candles than expected, e.g. a restart at 10:37 stores a 1h bar for 10:00 from 10:37-10:59 only. Stored
    rows are never overwritten (`ON CONFLICT DO NOTHING`), so a later backfill does not correct them. Needed: a
    backfill repair option that refetches a window and overwrites (Binance closed bars are authoritative), used after
-   any interruption. Until it exists, treat 5m/15m/1h/4h bars around a restart as suspect.
+   any interruption. **Built Nov 12 2026** as `backfill_history.py --overwrite --start ...`; run it over the window
+   around any restart.
 3. **Interior candle holes are reported, not refetched.** The backfill fills only the front and tail of the stored
    range; after an outage the hole is in the middle. Workaround: rerun with an explicit `--start`. Proper fix:
-   `tools/audit_gaps.py` (above), using `collection_runs` and `stream_gaps` to tell outages from real holes.
+   `tools/audit_gaps.py`, **built Nov 12 2026** (read-only; uses `collection_runs` to tell outages from real holes and
+   prints the repair command; see RUNBOOK "Checking candles for holes").
 4. **Live-only tables have permanent holes while `main.py` is off** (trades, liquidations, mark ticks, open
    interest). Not recoverable; `collection_runs` records every outage. Run continuously when possible.
 5. **Gap log covers only the liquidation stream.** `stream_gaps` is generic; trade and mark-price streams are not

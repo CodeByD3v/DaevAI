@@ -162,6 +162,9 @@ def _parse_klines(symbol: str, timeframe: str, raw: list) -> list[CandleClosedEv
                     volume=Decimal(str(row[5])),
                     quote_volume=Decimal(str(row[7])),
                     trade_count=int(row[8]),
+                    # Kline rows: [9] taker buy base volume, [10] taker buy quote volume.
+                    taker_buy_volume=Decimal(str(row[9])),
+                    taker_buy_quote_volume=Decimal(str(row[10])),
                     timestamp_ms=now_ms,
                 )
             )
@@ -208,6 +211,7 @@ async def _backfill_symbol(
     end_ms: int,
     data_type: str = "candles",
     failures: list[str] | None = None,
+    overwrite: bool = False,
 ) -> int:
     path = _MARK_PRICE_KLINES_PATH if data_type == "mark_price" else _KLINES_PATH
     bar_ms = _TIMEFRAME_MS[timeframe]
@@ -249,7 +253,7 @@ async def _backfill_symbol(
             candle_events = _parse_klines(symbol, timeframe, raw)
             if candle_events:
                 async with database.session() as session:
-                    await repository.upsert_candles(session, candle_events)
+                    await repository.upsert_candles(session, candle_events, overwrite=overwrite)
                 total_written += len(candle_events)
 
         last_open_time = int(raw[-1][0])
@@ -272,10 +276,16 @@ async def _backfill_symbol(
 
 
 async def run(args: argparse.Namespace) -> None:
+    data_type = getattr(args, "data_type", "candles")
+    overwrite = bool(getattr(args, "overwrite", False))
+    if overwrite and (data_type != "candles" or not args.start):
+        print("--overwrite needs --data-type candles and an explicit --start (it replaces stored rows "
+              "in that window with Binance's closed bars).", file=sys.stderr)
+        sys.exit(2)
+
     config = get_config()
     configure_logging(config)
 
-    data_type = getattr(args, "data_type", "candles")
     if data_type not in _DATA_TYPES:
         print(f"Unsupported --data-type {data_type!r}. Choose from: {list(_DATA_TYPES)}", file=sys.stderr)
         sys.exit(2)
@@ -356,6 +366,7 @@ async def run(args: argparse.Namespace) -> None:
                     rest_client, database,
                     symbol=symbol, timeframe=args.timeframe,
                     start_ms=win_start, end_ms=win_end, data_type=data_type, failures=failures,
+                    overwrite=overwrite,
                 )
 
             # Re-read: how many whole bars of the window are now stored?
@@ -409,6 +420,11 @@ def main() -> None:
     parser.add_argument("--timeframe", default="1h", help=f"One of {sorted(_TIMEFRAME_MS)}. Default: 1h.")
     parser.add_argument("--start", default=None, help="ISO date (YYYY-MM-DD). Default: resume from last stored candle, or --days-back.")
     parser.add_argument("--end", default=None, help="ISO date (YYYY-MM-DD). Default: now.")
+    parser.add_argument(
+        "--overwrite", action="store_true",
+        help="Candles only; needs --start. Replace rows already stored in the window with Binance's closed bars "
+             "(repairs partial bars and fills taker-buy volume on older rows). Without it existing rows are kept.",
+    )
     parser.add_argument("--days-back", type=int, default=None, help="Used when --start is omitted and nothing is stored yet. Default: 30.")
     args = parser.parse_args()
     asyncio.run(run(args))

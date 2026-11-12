@@ -485,6 +485,9 @@ class _ConnectionGroup:
                 volume=Decimal(str(k["v"])),
                 quote_volume=Decimal(str(k["q"])),
                 trade_count=int(k["n"]),
+                # "V" / "Q": taker buy base / quote volume. Absent -> unknown.
+                taker_buy_volume=Decimal(str(k["V"])) if "V" in k else None,
+                taker_buy_quote_volume=Decimal(str(k["Q"])) if "Q" in k else None,
                 timestamp_ms=int(data["E"]),
             )
         except (KeyError, InvalidOperation, ValueError, TypeError) as exc:

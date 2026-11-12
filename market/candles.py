@@ -112,16 +112,19 @@ class _FormingBar:
     """
 
     __slots__ = (
-        "open_time_ms",
+        "close",
         "expected_count",
-        "received",
-        "open",
         "high",
         "low",
-        "close",
-        "volume",
+        "open",
+        "open_time_ms",
         "quote_volume",
+        "received",
+        "taker_buy_known",
+        "taker_buy_quote_volume",
+        "taker_buy_volume",
         "trade_count",
+        "volume",
     )
 
     def __init__(self, open_time_ms: int, expected_count: int) -> None:
@@ -135,6 +138,12 @@ class _FormingBar:
         self.volume: Decimal = Decimal(0)
         self.quote_volume: Decimal = Decimal(0)
         self.trade_count: int = 0
+        # Taker-buy volume is summed only while every constituent 1m candle
+        # carried it; one unknown candle makes the whole bar unknown (None
+        # when emitted) rather than a silently understated sum.
+        self.taker_buy_known: bool = True
+        self.taker_buy_volume: Decimal = Decimal(0)
+        self.taker_buy_quote_volume: Decimal = Decimal(0)
 
     def add(self, candle: CandleClosedEvent) -> None:
         """Fold one 1m candle into this forming bar."""
@@ -145,10 +154,8 @@ class _FormingBar:
             self.low = candle.low
         else:
             # Subsequent candles — extend high/low.
-            if candle.high > self.high:
-                self.high = candle.high
-            if candle.low < self.low:
-                self.low = candle.low
+            self.high = max(self.high, candle.high)
+            self.low = min(self.low, candle.low)
 
         # Close always comes from the latest candle.
         self.close = candle.close
@@ -157,6 +164,12 @@ class _FormingBar:
         self.volume += candle.volume
         self.quote_volume += candle.quote_volume
         self.trade_count += candle.trade_count
+
+        if candle.taker_buy_volume is None or candle.taker_buy_quote_volume is None:
+            self.taker_buy_known = False
+        elif self.taker_buy_known:
+            self.taker_buy_volume += candle.taker_buy_volume
+            self.taker_buy_quote_volume += candle.taker_buy_quote_volume
 
         self.received += 1
 
@@ -310,6 +323,8 @@ class CandleAggregator:
             volume=bar.volume,
             quote_volume=bar.quote_volume,
             trade_count=bar.trade_count,
+            taker_buy_volume=bar.taker_buy_volume if bar.taker_buy_known else None,
+            taker_buy_quote_volume=bar.taker_buy_quote_volume if bar.taker_buy_known else None,
             timestamp_ms=int(time.time() * 1000),
         )
         await self._event_bus.publish(event)

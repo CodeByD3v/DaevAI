@@ -58,6 +58,8 @@ from shared.models import Symbol
 from storage import repository
 
 MIN_SERVER_VERSION = 150000  # Postgres 15, as stated in README.md
+EXPECTED_CANDLE_COLUMNS = ("taker_buy_volume", "taker_buy_quote_volume")
+
 EXPECTED_TABLES = (
     "candles",
     "trades",
@@ -205,6 +207,23 @@ async def check_tables(db: Database) -> list[CheckResult]:
                 "Tables", FAIL, f"missing: {', '.join(missing)}", "Run `alembic upgrade head`.",
             )]
         results.append(CheckResult("Tables", OK, f"all {len(EXPECTED_TABLES)} present"))
+
+        have_cols = {
+            r[0]
+            for r in await session.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'candles'"
+                )
+            )
+        }
+        absent = [c for c in EXPECTED_CANDLE_COLUMNS if c not in have_cols]
+        if absent:
+            return [*results, CheckResult(
+                "Candle columns", FAIL, f"candles is missing: {', '.join(absent)}",
+                "Run `alembic upgrade head`.",
+            )]
+        results.append(CheckResult("Candle columns", OK, "taker-buy volume columns present"))
 
         for table in PARTITIONED:
             n = (
