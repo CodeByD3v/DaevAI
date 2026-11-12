@@ -23,14 +23,19 @@ upserts. This is the same "buffer, don't block the hot path" shape as
 CandleAggregator's forming-bar dict, just applied to persistence
 instead of aggregation.
 
-Known limitation (documented, not silently swallowed): if a flush
-batch fails (e.g. the DB is briefly unreachable), that batch is logged
-and dropped rather than retried indefinitely. An unbounded retry queue
-risks unbounded memory growth during a real outage, which is worse
-than losing a few seconds of one flush interval's data -- and normal
-recovery paths (a live WebSocket, or a backfill re-run) can refill any
-resulting gap. Revisit if flush failures turn out to be common in
-practice, per docs/ROADMAP.md's "verify before treating as done" norm.
+Failure handling (documented, not silently swallowed): a flush that
+fails because the database is briefly unreachable (a restart, "the
+database system is starting up", a dropped connection) is retried a few
+times with a short backoff (about 15 s in total, ``_RETRY_DELAYS_S``) --
+the batch is still in memory and the upserts are idempotent, so a retry
+cannot duplicate rows. A real outage longer than that, or any
+non-connection error (a bad row, a missing partition), is NOT retried:
+the batch is logged and dropped. An unbounded retry queue risks
+unbounded memory growth during a real outage, which is worse than losing
+a few seconds of one flush interval's data -- and normal recovery paths
+(a live WebSocket, or a backfill re-run) can refill any resulting gap.
+This was added after a nightly OS update restarted Postgres for 3 seconds
+and one 2000-row batch was lost.
 """
 
 from __future__ import annotations
@@ -65,6 +70,42 @@ _RETENTION_CHECK_INTERVAL_S = 60 * 60  # hourly; dropping a partition is instant
 _STATS_LOG_INTERVAL_S = 5 * 60  # liquidation received-vs-stored line
 _MAX_BUFFER_SIZE = 2000  # per event type; triggers an out-of-cycle flush if exceeded
 _WRITE_CHUNK_SIZE = 500  # rows per INSERT statement, see repository.chunk()
+# Waits between retries of a flush that failed on a connection-level error:
+# 1 + 2 + 4 + 8 = 15 s, long enough for a Postgres restart, short enough
+# that the event bus is not stalled for long (a threshold flush runs inside
+# the event handler).
+_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
+
+_TRANSIENT_TYPE_NAMES = frozenset({
+    "CannotConnectNowError", "ConnectionDoesNotExistError", "ConnectionFailureError",
+    "PostgresConnectionError", "AdminShutdownError", "CrashShutdownError", "InterfaceError",
+})
+_TRANSIENT_MESSAGES = (
+    "starting up", "shutting down", "terminating connection", "connection is closed",
+    "connection was closed", "connection refused", "connection reset", "connection does not exist",
+    "cannot connect now", "server closed the connection", "in recovery mode",
+)
+
+
+def _is_transient_db_error(exc: BaseException) -> bool:
+    """True for a connection-level failure that a short wait can cure (the
+    server restarting, a dropped connection). False for anything about the
+    data itself (numeric overflow, a missing partition): retrying those only
+    delays the same failure."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (ConnectionError, TimeoutError)):
+            return True
+        if type(cur).__name__ in _TRANSIENT_TYPE_NAMES or getattr(cur, "connection_invalidated", False):
+            return True
+        message = str(cur).lower()
+        if any(marker in message for marker in _TRANSIENT_MESSAGES):
+            return True
+        nxt = getattr(cur, "orig", None)
+        cur = nxt if isinstance(nxt, BaseException) else (cur.__cause__ or cur.__context__)
+    return False
 
 
 class StorageService:
@@ -80,6 +121,7 @@ class StorageService:
         trades_retention_days: int = 0,
         mark_price_sample_seconds: int = 0,
         clock_ms: Callable[[], int] = lambda: int(time.time() * 1000),
+        retry_delays_s: tuple[float, ...] = _RETRY_DELAYS_S,
     ) -> None:
         self._event_bus = event_bus
         self._database = database
@@ -92,6 +134,7 @@ class StorageService:
         self._mark_last_bucket: dict[str, int] = {}
         self._mark_prices_skipped = 0
         self._clock_ms = clock_ms
+        self._retry_delays_s = retry_delays_s
 
         self._candles: list[CandleClosedEvent] = []
         self._trades: list[MarketTickEvent] = []
@@ -274,7 +317,8 @@ class StorageService:
         # run hit a numeric overflow on open_interest) made Postgres abort
         # the whole transaction, silently discarding that window's trades,
         # candles and mark prices too. Isolated, a failing table loses only
-        # its own batch. Still dropped-not-retried per the module docstring.
+        # its own batch. Connection-level failures are retried, other failures
+        # dropped, per the module docstring.
         writes = (
             ("candles", candles, repository.upsert_candles),
             ("trades", trades, repository.upsert_trades),
@@ -286,30 +330,53 @@ class StorageService:
             ("symbols", symbols, repository.upsert_symbols),
         )
         counts: dict[str, int] = {}
+        # Once one table has used up its retries in this flush, the database is
+        # still down: the remaining tables get one attempt each instead of the
+        # same 15 s wait, so a flush never stalls for 8 x 15 s.
+        retries_exhausted = False
         for table, events, upsert in writes:
             if not events:
                 continue
-            written = 0
-            try:
-                async with self._database.session() as session:
-                    for batch in repository.chunk(events, _WRITE_CHUNK_SIZE):
-                        result = await upsert(session, batch)
-                        if isinstance(result, int):
-                            written += result
-            except Exception as exc:
-                # Logged loudly: this is real data loss, unlike most other
-                # "log and continue" spots in this codebase.
-                self._table_errors[table] = str(exc)
-                log.exception("storage_service.flush_failed", table=table, rows_dropped=len(events))
-                if table == "liquidations":
-                    self._liq_dropped += len(events)
-                    self._liq_inflight -= len(events)
-            else:
-                self._table_errors.pop(table, None)
-                counts[table] = len(events)
-                if table == "liquidations":
-                    self._liq_stored += written
-                    self._liq_inflight -= len(events)
+            attempt = 0
+            while True:
+                written = 0
+                try:
+                    async with self._database.session() as session:
+                        for batch in repository.chunk(events, _WRITE_CHUNK_SIZE):
+                            result = await upsert(session, batch)
+                            if isinstance(result, int):
+                                written += result
+                except Exception as exc:
+                    transient = _is_transient_db_error(exc)
+                    delays = () if retries_exhausted else self._retry_delays_s
+                    if transient and attempt < len(delays):
+                        delay = delays[attempt]
+                        attempt += 1
+                        log.warning(
+                            "storage_service.flush_retry", table=table, attempt=attempt,
+                            retry_in_s=delay, rows=len(events), error=str(exc)[:200],
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    if transient:
+                        retries_exhausted = True
+                    # Logged loudly: this is real data loss, unlike most other
+                    # "log and continue" spots in this codebase.
+                    self._table_errors[table] = str(exc)
+                    log.exception("storage_service.flush_failed", table=table, rows_dropped=len(events))
+                    if table == "liquidations":
+                        self._liq_dropped += len(events)
+                        self._liq_inflight -= len(events)
+                    break
+                else:
+                    self._table_errors.pop(table, None)
+                    counts[table] = len(events)
+                    if attempt:
+                        log.info("storage_service.flush_recovered", table=table, attempts=attempt, rows=len(events))
+                    if table == "liquidations":
+                        self._liq_stored += written
+                        self._liq_inflight -= len(events)
+                    break
 
         self._last_flush_counts = counts
         if counts:

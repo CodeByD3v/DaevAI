@@ -37,6 +37,11 @@ logs/
 htmlcov/
 .coverage
 
+# Archives & deployment bundles
+*.tar.gz
+*.tgz
+*.zip
+
 # Local run/monitor reports
 monitor_report.csv
 

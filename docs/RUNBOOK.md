@@ -437,6 +437,28 @@ Day to day: `daevai-status` (one-page health report), `sudo journalctl -u daevai
 which is why the script runs the smoke test before starting. Stop the instance when you are done; a stopped
 instance still bills for its disk.
 
+### Updates and database restarts on the server
+
+Ubuntu installs security updates every night (around 06:20 UTC). Once this restarted Postgres for 3 seconds and one
+batch of 2,000 trades was lost. Two protections now exist:
+
+- The collector retries a write that fails on a connection-level error (server restarting, connection dropped) at
+  1, 2, 4 and 8 seconds before giving up, so a restart of a few seconds loses nothing. The log shows
+  `storage_service.flush_retry` and then `storage_service.flush_recovered`. Anything else (a bad row, a missing
+  partition) or an outage longer than about 15 seconds is still dropped and logged as `storage_service.flush_failed`.
+- `deploy/setup_ec2.sh` excludes Postgres from automatic upgrades and tells `needrestart` to list services instead
+  of restarting them. On a server set up earlier, apply the same by hand:
+
+```
+echo 'Unattended-Upgrade::Package-Blacklist:: "postgresql.*";' | sudo tee /etc/apt/apt.conf.d/52daevai-no-db-upgrade
+sudo mkdir -p /etc/needrestart/conf.d
+echo '$nrconf{restart} = "l";' | sudo tee /etc/needrestart/conf.d/90-daevai.conf
+```
+
+Postgres updates then wait for you: stop the collector, `sudo apt-get upgrade`, start it again, ideally just after a
+4h boundary. Services that need a restart after other updates are listed by `sudo needrestart`; a reboot now and then
+(collector stopped first) clears them.
+
 ### Checking candles for holes
 
 `python tools/audit_gaps.py` (read-only) lists holes inside the stored candle range, grouped into incidents

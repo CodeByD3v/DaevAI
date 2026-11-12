@@ -240,6 +240,16 @@ sudo mkdir -p /etc/systemd/journald.conf.d
 printf '[Journal]\nSystemMaxUse=1G\n' | sudo tee /etc/systemd/journald.conf.d/daevai.conf >/dev/null
 sudo systemctl restart systemd-journald
 
+# Automatic OS updates must not restart Postgres mid-collection (a nightly
+# update once did, for 3 seconds, and a batch of writes was lost). Postgres is
+# excluded from unattended upgrades, and needrestart only lists services that
+# need a restart instead of restarting them. Security updates for everything
+# else still install; apply Postgres updates by hand at a quiet moment.
+say "Stopping automatic updates from restarting PostgreSQL"
+printf 'Unattended-Upgrade::Package-Blacklist:: "postgresql.*";\n' | sudo tee /etc/apt/apt.conf.d/52daevai-no-db-upgrade >/dev/null
+sudo mkdir -p /etc/needrestart/conf.d
+printf '$nrconf{restart} = "l";\n' | sudo tee /etc/needrestart/conf.d/90-daevai.conf >/dev/null
+
 # Stops the collector cleanly if the disk gets nearly full, so PostgreSQL never
 # has to run out of space mid-write.
 sudo tee /usr/local/bin/daevai-disk-guard >/dev/null <<'EOF'
