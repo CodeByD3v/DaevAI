@@ -1,0 +1,84 @@
+"""Plain data types for the backtester: configuration, trades and results."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+HOUR_MS = 3_600_000
+
+TIMEFRAME_MS: dict[str, int] = {
+    "1m": 60_000,
+    "5m": 5 * 60_000,
+    "15m": 15 * 60_000,
+    "1h": HOUR_MS,
+    "4h": 4 * HOUR_MS,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestConfig:
+    """Every assumption the simulation makes, in one place, so a report can
+    state exactly what it assumed. Rates are fractions (0.0005 = 0.05%)."""
+
+    timeframe: str = "1h"
+    initial_equity: float = 10_000.0
+    risk_per_trade: float = 0.01        # fraction of equity lost if the stop is hit (before costs)
+    leverage: float = 3.0               # margin = notional / leverage; also sets the liquidation price
+    max_positions: int = 10             # simultaneous open positions across all symbols
+    taker_fee: float = 0.0005           # market entries, stops, expiries, liquidations
+    maker_fee: float = 0.0002           # take-profit limit orders
+    slippage: float = 0.0005            # adverse, on every taker fill
+    maintenance_margin: float = 0.005   # fraction of notional; a flat approximation of Binance's tiers
+    liquidation_fee: float = 0.005      # extra fraction of notional charged when liquidated
+    target_must_trade_through: bool = True  # a limit target fills only if price trades PAST it
+    assumed_funding_8h: float = 0.0001  # used where no stored funding rate exists (0.01% per 8 h)
+    funding_interval_ms: int = 8 * HOUR_MS
+
+    def __post_init__(self) -> None:
+        if self.timeframe not in TIMEFRAME_MS:
+            raise ValueError(f"unsupported timeframe {self.timeframe!r}; use one of {sorted(TIMEFRAME_MS)}")
+        if self.initial_equity <= 0 or self.leverage < 1 or self.max_positions < 1:
+            raise ValueError("initial_equity must be > 0, leverage >= 1, max_positions >= 1")
+        if not 0 < self.risk_per_trade <= 0.5:
+            raise ValueError("risk_per_trade must be in (0, 0.5]")
+
+    @property
+    def bar_ms(self) -> int:
+        return TIMEFRAME_MS[self.timeframe]
+
+
+@dataclass(frozen=True, slots=True)
+class TradeRecord:
+    """One completed round trip, after every cost."""
+
+    symbol: str
+    direction: str                 # "LONG" / "SHORT"
+    entry_time_ms: int
+    exit_time_ms: int
+    entry_price: float
+    exit_price: float
+    quantity: float
+    gross_pnl: float
+    fees: float
+    funding: float                 # positive = paid, negative = received
+    net_pnl: float
+    risk_amount: float             # what was at risk at entry (quantity x stop distance)
+    r_multiple: float              # net_pnl / risk_amount
+    bars_held: int
+    exit_reason: str               # TARGET, STOP, EXPIRED, LIQUIDATED, END
+    rationale: str = ""
+
+
+@dataclass(slots=True)
+class BacktestResult:
+    config: BacktestConfig
+    strategy_name: str
+    trades: list[TradeRecord]
+    equity_curve: list[tuple[int, float]]          # (bar end time ms, equity)
+    signals: int = 0
+    skipped: dict[str, int] = field(default_factory=dict)   # reason -> count
+    funding_actual: int = 0                        # settlements charged from stored rates
+    funding_assumed: int = 0                       # settlements charged at the assumed rate
+    data_gaps: int = 0                             # consecutive stored bars that are not adjacent
+    symbols: int = 0
+    bars: int = 0

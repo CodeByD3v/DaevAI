@@ -1,0 +1,328 @@
+"""
+Deterministic bar-replay backtester (Phase 3).
+
+How a bar is processed (this is the whole fill model, so it is spelled out):
+
+* Time moves one bar at a time across all symbols. A strategy sees a bar only
+  after it has closed, and an intent it returns is filled at the **next** bar's
+  open of that symbol -- never at the bar that produced it, so there is no
+  look-ahead.
+* Entries are market orders: fill = next open moved against us by ``slippage``,
+  plus the taker fee.
+* Inside a bar the order of events is unknown, so the engine is pessimistic:
+  - a gap through the stop at the open fills at the open (worse than the stop);
+  - if the bar's range touches both the stop and the target, the STOP is taken;
+  - a take-profit is a limit order: no slippage, maker fee, and (by default) it
+    only fills if price trades PAST the target, not merely touches it.
+* Stops, expiries, and the end-of-data close are taker fills with slippage.
+* Liquidation: isolated margin = notional / leverage. If the bar reaches the
+  liquidation price before the stop (a stop wider than the margin allows), the
+  position is liquidated: the loss is capped at the margin, plus a liquidation
+  fee. Liquidation is checked against LAST price highs/lows here; Binance
+  liquidates on MARK price, which needs the mark-price candles (not used yet;
+  see docs/BACKTESTING.md).
+* Funding is charged at each settlement the position is held through, at the
+  stored rate where one exists and at an assumed rate elsewhere (counted in the
+  result, so a report can say how much was assumed).
+* One position per symbol, at most ``max_positions`` at once. When several
+  intents compete for the same bar, they are ranked by confidence, then by a
+  fixed hash of (symbol, time) -- deterministic, and not biased toward symbols
+  that sort first alphabetically.
+* The same inputs always give the same result: no randomness, no wall clock.
+"""
+
+from __future__ import annotations
+
+import heapq
+import zlib
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from itertools import groupby
+
+from backtest.funding import FundingSchedule
+from backtest.models import BacktestConfig, BacktestResult, TradeRecord
+from shared.models import Direction
+from strategy.base import Bar, Strategy, TradeIntent
+
+_MIN_NOTIONAL = 5.0  # Binance's minimum order value, USDT
+
+TARGET = "TARGET"
+STOP = "STOP"
+EXPIRED = "EXPIRED"
+LIQUIDATED = "LIQUIDATED"
+END = "END"
+
+
+@dataclass(slots=True)
+class _Position:
+    symbol: str
+    sign: int                  # +1 long, -1 short
+    quantity: float
+    entry_price: float
+    entry_time_ms: int
+    stop: float
+    target: float | None
+    max_bars: int | None
+    margin: float
+    liq_price: float
+    entry_fee: float
+    risk_amount: float
+    rationale: str
+    last_funding_ms: int
+    last_close: float
+    bars_held: int = 0
+    funding_paid: float = 0.0
+
+
+def _stream(symbol: str, bars: Sequence[Bar]) -> Iterator[tuple[int, str, Bar]]:
+    for bar in bars:
+        yield bar.open_time_ms, symbol, bar
+
+
+class Backtester:
+    def __init__(
+        self,
+        config: BacktestConfig,
+        strategy: Strategy,
+        funding: FundingSchedule | None = None,
+    ) -> None:
+        self.config = config
+        self.strategy = strategy
+        self.funding = funding or FundingSchedule(config.assumed_funding_8h, config.funding_interval_ms)
+        self._reset()
+
+    def _reset(self) -> None:
+        self._balance = self.config.initial_equity
+        self._positions: dict[str, _Position] = {}
+        self._pending: dict[str, TradeIntent] = {}
+        self._trades: list[TradeRecord] = []
+        self._skipped: dict[str, int] = defaultdict(int)
+        self._signals = 0
+        self._funding_actual = 0
+        self._funding_assumed = 0
+        self._data_gaps = 0
+        self._last_open: dict[str, int] = {}
+
+    # ── public ──────────────────────────────────────────────────────────────
+
+    def run(self, bars_by_symbol: dict[str, Sequence[Bar]]) -> BacktestResult:
+        cfg = self.config
+        self._reset()
+        equity_curve: list[tuple[int, float]] = []
+        total_bars = 0
+
+        streams = [_stream(sym, bars_by_symbol[sym]) for sym in sorted(bars_by_symbol)]
+        merged = heapq.merge(*streams, key=lambda item: (item[0], item[1]))
+
+        first = True
+        for t, group in groupby(merged, key=lambda item: item[0]):
+            items = [(sym, bar) for _, sym, bar in group]
+            total_bars += len(items)
+            bar_end = t + cfg.bar_ms
+            if first:
+                equity_curve.append((t, cfg.initial_equity))
+                first = False
+            for sym, bar in items:
+                previous = self._last_open.get(sym)
+                if previous is not None and t - previous != cfg.bar_ms:
+                    self._data_gaps += 1
+                self._last_open[sym] = t
+
+            # A. positions that were already open before this bar
+            for sym, bar in items:
+                pos = self._positions.get(sym)
+                if pos is not None:
+                    self._process(pos, bar, bar_end, entry_bar=False)
+            # B. entries from intents made on each symbol's previous bar
+            self._fill_entries(items, t, bar_end)
+            # C. let strategies see the closed bar and decide
+            for sym, bar in items:
+                intent = self.strategy.on_bar(sym, bar)
+                if intent is None:
+                    continue
+                self._signals += 1
+                if sym in self._positions or sym in self._pending:
+                    self._skipped["position_open"] += 1
+                else:
+                    self._pending[sym] = intent
+            equity_curve.append((bar_end, self._equity()))
+
+        # End of data: close what is left at the last close; drop unfilled intents.
+        for pos in list(self._positions.values()):
+            self._close(pos, pos.last_close, bar_end_ms=self._last_open[pos.symbol] + cfg.bar_ms, reason=END)
+        for _ in self._pending:
+            self._skipped["no_next_bar"] += 1
+        if equity_curve:
+            equity_curve[-1] = (equity_curve[-1][0], self._balance)
+
+        return BacktestResult(
+            config=cfg,
+            strategy_name=getattr(self.strategy, "name", type(self.strategy).__name__),
+            trades=self._trades,
+            equity_curve=equity_curve,
+            signals=self._signals,
+            skipped=dict(self._skipped),
+            funding_actual=self._funding_actual,
+            funding_assumed=self._funding_assumed,
+            data_gaps=self._data_gaps,
+            symbols=len(bars_by_symbol),
+            bars=total_bars,
+        )
+
+    # ── helpers ─────────────────────────────────────────────────────────────
+
+    def _slipped(self, price: float, sign_of_trade: int) -> float:
+        """Price moved against the trader by slippage. ``sign_of_trade`` is +1 for a buy fill, -1 for a sell."""
+        return price * (1.0 + sign_of_trade * self.config.slippage)
+
+    def _equity(self) -> float:
+        total = self._balance
+        for pos in self._positions.values():
+            total += pos.sign * (pos.last_close - pos.entry_price) * pos.quantity
+        return total
+
+    def _used_margin(self) -> float:
+        return sum(p.margin for p in self._positions.values())
+
+    # ── entries ─────────────────────────────────────────────────────────────
+
+    def _fill_entries(self, items: list[tuple[str, Bar]], t: int, bar_end: int) -> None:
+        candidates = [(sym, bar, self._pending[sym]) for sym, bar in items if sym in self._pending]
+        if not candidates:
+            return
+        candidates.sort(key=lambda c: (-c[2].confidence, zlib.crc32(f"{c[0]}:{t}".encode())))
+        for sym, bar, intent in candidates:
+            del self._pending[sym]
+            self._open(sym, bar, intent, t, bar_end)
+
+    def _open(self, sym: str, bar: Bar, intent: TradeIntent, t: int, bar_end: int) -> None:
+        cfg = self.config
+        sign = 1 if intent.direction is Direction.LONG else -1
+        if len(self._positions) >= cfg.max_positions:
+            self._skipped["max_positions"] += 1
+            return
+        entry = self._slipped(bar.open, sign)
+        stop_distance = sign * (entry - intent.stop_loss)
+        if stop_distance <= 0:
+            self._skipped["invalid_stop"] += 1
+            return
+        if intent.take_profit is not None and sign * (intent.take_profit - entry) <= 0:
+            self._skipped["invalid_target"] += 1
+            return
+
+        equity = self._equity()
+        risk_amount = equity * cfg.risk_per_trade
+        quantity = risk_amount / stop_distance
+        available = equity - self._used_margin()
+        if quantity * entry / cfg.leverage > available:
+            quantity = max(0.0, available * cfg.leverage * 0.99 / entry)
+            risk_amount = quantity * stop_distance
+        notional = quantity * entry
+        if notional < _MIN_NOTIONAL:
+            self._skipped["no_margin"] += 1
+            return
+
+        margin = notional / cfg.leverage
+        liq = entry * (1.0 - sign * (1.0 / cfg.leverage - cfg.maintenance_margin))
+        fee = cfg.taker_fee * notional
+        self._balance -= fee
+        pos = _Position(
+            symbol=sym, sign=sign, quantity=quantity, entry_price=entry, entry_time_ms=t,
+            stop=intent.stop_loss, target=intent.take_profit, max_bars=intent.max_bars,
+            margin=margin, liq_price=liq, entry_fee=fee, risk_amount=risk_amount,
+            rationale=intent.rationale, last_funding_ms=t, last_close=entry,
+        )
+        self._positions[sym] = pos
+        self._process(pos, bar, bar_end, entry_bar=True)
+
+    # ── one bar for one open position ───────────────────────────────────────
+
+    def _process(self, pos: _Position, bar: Bar, bar_end: int, *, entry_bar: bool) -> None:
+        pos.last_close = bar.close
+        pos.bars_held += 1
+
+        # Funding for every settlement held through. The exit time inside a bar is unknown, so a
+        # settlement at or before the bar's end is charged even if the position exits this bar.
+        for _, rate, stored in self.funding.settlements(pos.symbol, pos.last_funding_ms, bar_end):
+            charge = pos.sign * rate * pos.quantity * bar.close
+            self._balance -= charge
+            pos.funding_paid += charge
+            if stored:
+                self._funding_actual += 1
+            else:
+                self._funding_assumed += 1
+        pos.last_funding_ms = bar_end
+
+        hit = self._exit_level(pos, bar, entry_bar)
+        if hit is not None:
+            price, reason = hit
+            self._close(pos, price, bar_end_ms=bar_end, reason=reason)
+            return
+        if pos.max_bars is not None and pos.bars_held >= pos.max_bars:
+            self._close(pos, bar.close, bar_end_ms=bar_end, reason=EXPIRED)
+
+    def _exit_level(self, pos: _Position, bar: Bar, entry_bar: bool) -> tuple[float, str] | None:
+        """(raw price, reason) if the bar triggers an exit, with pessimistic ordering. ``None`` otherwise."""
+        cfg = self.config
+        s = pos.sign
+        # The nearer of the stop and the liquidation price triggers first.
+        level = max(pos.stop, pos.liq_price) if s > 0 else min(pos.stop, pos.liq_price)
+        liquidated = pos.liq_price >= pos.stop if s > 0 else pos.liq_price <= pos.stop
+        reason = LIQUIDATED if liquidated else STOP
+
+        if not entry_bar:
+            # A gap at the open fills at the open (the stop level is no longer available).
+            if s * (bar.open - level) <= 0:
+                return bar.open, reason
+            if pos.target is not None and s * (bar.open - pos.target) >= 0:
+                return bar.open, TARGET
+        if s * (bar.low if s > 0 else bar.high) - s * level <= 0:
+            return level, reason
+        if pos.target is not None:
+            reached = bar.high if s > 0 else bar.low
+            through = s * (reached - pos.target)
+            if through > 0 or (through == 0 and not cfg.target_must_trade_through):
+                return pos.target, TARGET
+        return None
+
+    # ── exits ───────────────────────────────────────────────────────────────
+
+    def _close(self, pos: _Position, raw_price: float, *, bar_end_ms: int, reason: str) -> None:
+        """Close ``pos`` at ``raw_price``. Taker exits (stop, expiry, end of data) pay slippage and the
+        taker fee; a target is a maker fill; a liquidation pays the liquidation fee and no slippage."""
+        cfg = self.config
+        if reason == TARGET:
+            price, fee = raw_price, cfg.maker_fee * pos.quantity * raw_price
+        elif reason == LIQUIDATED:
+            price, fee = raw_price, cfg.liquidation_fee * pos.quantity * raw_price
+        else:
+            price = self._slipped(raw_price, -pos.sign)
+            fee = cfg.taker_fee * pos.quantity * price
+        gross = pos.sign * (price - pos.entry_price) * pos.quantity
+        fees = pos.entry_fee + fee
+        net = gross - fees - pos.funding_paid
+        if reason == LIQUIDATED and net < -pos.margin:
+            net = -pos.margin                      # isolated margin: the loss cannot exceed the margin
+            gross = net + fees + pos.funding_paid
+        # The entry fee and the funding were already taken from the balance; settle the rest now.
+        self._balance += gross - fee
+        del self._positions[pos.symbol]
+        self._trades.append(TradeRecord(
+            symbol=pos.symbol,
+            direction="LONG" if pos.sign > 0 else "SHORT",
+            entry_time_ms=pos.entry_time_ms,
+            exit_time_ms=bar_end_ms,
+            entry_price=pos.entry_price,
+            exit_price=price,
+            quantity=pos.quantity,
+            gross_pnl=gross,
+            fees=fees,
+            funding=pos.funding_paid,
+            net_pnl=net,
+            risk_amount=pos.risk_amount,
+            r_multiple=net / pos.risk_amount if pos.risk_amount > 0 else 0.0,
+            bars_held=pos.bars_held,
+            exit_reason=reason,
+            rationale=pos.rationale,
+        ))

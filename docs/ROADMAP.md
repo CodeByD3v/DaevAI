@@ -315,13 +315,17 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
 ## Phase 3 — Backtesting Engine
 **Goal:** Replay historical data and evaluate strategies realistically.
 
-- [ ] Deterministic replay of stored events through the pipeline
-- [ ] Strategy interface (common contract so strategies are pluggable)
-- [ ] Performance metrics: PnL, Sharpe ratio, max drawdown, win rate, profit factor
-- [ ] Account for fees, funding payments, and slippage assumptions
+- [x] Deterministic replay of stored candles (bar-by-bar, all symbols in time order; same inputs give the same result).
+      Replay of raw trade/mark-price events through the live pipeline is deferred to Phase 4 (paper trading).
+- [x] Strategy interface (`strategy/base.py`: `Bar`, `TradeIntent`, `Strategy`; closed bars only, fill at next open)
+- [x] Performance metrics: PnL, Sharpe ratio, max drawdown, win rate, profit factor (`backtest/metrics.py`)
+- [x] Fees, funding payments and slippage (stored funding where known, assumed elsewhere, both counted in the report)
+- [ ] Mark-price-based liquidation check (needs the `mark_price_klines` backfill; last-price highs/lows are used now)
+- [ ] Run the baseline on the full-year candle backfill and record the result as the bar every model must beat
 
 **Exit criteria:** a trivial baseline strategy (e.g. EMA crossover) runs end-to-end
-through backtest and produces a metrics report.
+through backtest and produces a metrics report. **Status: built Nov 13 2026** (`tools/run_backtest.py`,
+`docs/BACKTESTING.md`); the baseline number on the full backfill is the remaining item.
 
 ## Phase 4 — Paper Trading Engine
 **Goal:** Simulate live trading through the exact same interfaces used for real execution.
