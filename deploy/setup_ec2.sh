@@ -21,8 +21,7 @@
 #   TRADES_RETENTION_DAYS=2        keep only the newest N days of trades
 #   MARK_PRICE_SAMPLE_SECONDS=60   store one mark price per symbol per N seconds
 #   SWAP_GB=2   SKIP_SMOKE=1   NO_START=1   ALLOW_SMALL_DISK=1
-#   BINANCE_API_KEY / BINANCE_API_SECRET   (optional; public data needs no key)
-#   NO_BINANCE_KEY=1                       (skip the key prompt, no key)
+#   BINANCE_API_KEY / BINANCE_API_SECRET   (to avoid the prompt)
 
 set -Eeuo pipefail
 
@@ -47,7 +46,7 @@ trap 'printf "\nSetup stopped at line %s. Fix the problem above and run the scri
 say "Checking the machine"
 [[ $EUID -ne 0 ]] || die "Run this as a normal user (for example ubuntu), not root. It uses sudo where needed."
 command -v sudo >/dev/null || die "sudo is required."
-sudo -n true 2>/dev/null || die "sudo asks for a password. On an EC2 Ubuntu instance the ubuntu user has passwordless sudo; run this as that user."
+sudo -v
 [[ -f "$APP_DIR/main.py" && -f "$APP_DIR/alembic.ini" ]] || die "Cannot find main.py and alembic.ini in $APP_DIR. Keep this script inside the project's deploy/ folder."
 [[ -f "$APP_DIR/deploy/requirements-collector.txt" ]] || die "deploy/requirements-collector.txt is missing."
 if grep -q $'\r' "$APP_DIR/deploy/requirements-collector.txt"; then
@@ -131,25 +130,17 @@ if [[ -f "$ENV_FILE" ]]; then
 else
   KEY="${BINANCE_API_KEY:-}"
   SECRET="${BINANCE_API_SECRET:-}"
-  # The collector only reads PUBLIC market data (candles, trades, funding,
-  # open interest, liquidations, mark prices), which needs no API key. A key is
-  # optional; leave it blank (or set NO_BINANCE_KEY=1) and nothing will prompt.
-  if [[ -z "$KEY" || -z "$SECRET" ]] && [[ "${NO_BINANCE_KEY:-0}" != "1" ]] && [[ -t 0 ]]; then
+  if [[ -z "$KEY" || -z "$SECRET" ]]; then
+    [[ -t 0 ]] || die "No terminal to ask for the Binance key. Set BINANCE_API_KEY and BINANCE_API_SECRET and rerun."
     PUB_IP=""
     TOKEN="$(curl -s -m 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' || true)"
     [[ -n "$TOKEN" ]] && PUB_IP="$(curl -s -m 2 -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4 || true)"
     [[ -n "$PUB_IP" ]] && echo "This server's public IP is $PUB_IP (whitelist it on the API key if you restrict by IP)."
-    echo "A Binance key is OPTIONAL (public data needs none). Press Enter at the first prompt to skip."
-    echo "If you do use one, make it READ-ONLY (no trading, no withdrawals)."
-    read -r -p "Binance API key (Enter to skip): " KEY
-    if [[ -n "$KEY" ]]; then
-      read -r -s -p "Binance API secret (not shown): " SECRET; echo
-    fi
+    echo "Use a READ-ONLY Binance key (no trading, no withdrawals)."
+    read -r -p "Binance API key: " KEY
+    read -r -s -p "Binance API secret (not shown): " SECRET; echo
   fi
-  if [[ -z "$KEY" || -z "$SECRET" ]]; then
-    KEY=""; SECRET=""
-    echo "No Binance API key set: the collector will use public market data only."
-  fi
+  [[ -n "$KEY" && -n "$SECRET" ]] || die "Both the key and the secret are required."
   PG_PASS="$(openssl rand -hex 16)"
   ( umask 077
     cat > "$ENV_FILE" <<EOF
