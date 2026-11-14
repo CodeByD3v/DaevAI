@@ -321,11 +321,12 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
 - [x] Performance metrics: PnL, Sharpe ratio, max drawdown, win rate, profit factor (`backtest/metrics.py`)
 - [x] Fees, funding payments and slippage (stored funding where known, assumed elsewhere, both counted in the report)
 - [ ] Mark-price-based liquidation check (needs the `mark_price_klines` backfill; last-price highs/lows are used now)
-- [ ] Run the baseline on the full-year candle backfill and record the result as the bar every model must beat
+- [x] Run the baseline on the full-year candle backfill and record the result (Nov 14 2026, `docs/BACKTESTING.md`): 4h -36.0%
+      with costs, -7.3% with zero costs (no gross edge); 1h -96.6%. A model must show a positive after-cost result, not just beat this
 
 **Exit criteria:** a trivial baseline strategy (e.g. EMA crossover) runs end-to-end
 through backtest and produces a metrics report. **Status: built Nov 13 2026** (`tools/run_backtest.py`,
-`docs/BACKTESTING.md`); the baseline number on the full backfill is the remaining item.
+`docs/BACKTESTING.md`); the baseline result is recorded; only the mark-price liquidation check is left.
 
 ## Phase 4 — Paper Trading Engine
 **Goal:** Simulate live trading through the exact same interfaces used for real execution.

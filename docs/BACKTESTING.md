@@ -72,6 +72,37 @@ To see what the table actually contains before relying on the filter:
 select contract_type, quote_asset, underlying_type, count(*) from symbols group by 1,2,3 order by 4 desc;
 ```
 
+## Baseline results (recorded Nov 14 2026)
+
+EMA 12/26 crossover, ATR(14) stop 2x and target 3x, expiry 48 bars. Window 2025-11-15 to 2026-11-14 (364 days), `--universe usdt-perp-crypto`,
+15 liquid symbols (BTC, ETH, BNB, SOL, XRP, DOGE, ADA, AVAX, LINK, DOT, LTC, TRX, ATOM, NEAR, SUI; chosen for liquidity, all listed today, so
+a mild survivorship bias), default costs (taker 0.05%, maker 0.02%, slippage 0.05%), 3x leverage, 1% risk per trade, max 10 positions.
+Funding is almost entirely assumed (about 6,100 of 6,200 settlements at 0.01% per 8 h).
+
+| Run | Return | Trades | Win rate | Profit factor | Max drawdown | Sharpe | Fees |
+|---|---|---|---|---|---|---|---|
+| 4h, default costs | -36.0% | 739 | 40.7% | 0.88 | 56.7% | -0.53 | 1,256 |
+| 1h, default costs | -96.6% | 2,583 | 39.1% | 0.73 | 96.7% | -3.59 | 2,648 |
+| 4h, zero costs | -7.3% | 739 | 40.9% | 0.98 | 49.5% | 0.14 | 0 |
+
+What it says:
+
+- **No gross edge.** With zero costs the win rate (40.9%) is at the 40% break-even of a 2 ATR stop against a 3 ATR target, and the
+  average R is +0.010. Stops average -0.999 R and targets +1.503 R with costs off, which also confirms the sizing and fill arithmetic.
+- **Costs decide the outcome.** Fees and slippage cost about 29 points on 4h (-7% to -36%), roughly 0.05 R per trade, and more on 1h
+  because stops are tighter in percentage terms. A signal must earn more than this per trade before it is worth anything.
+- **This is a floor, not a target.** A model that merely beats this baseline has not shown an edge: the ship gate also requires a
+  positive result after costs with a confidence interval (`docs/MODELING.md`).
+- **Do not tune on this year.** Longs lost and shorts won even at zero cost (-4,312 and +3,579). That describes one year in one regime;
+  choosing short-only from it would be fitting to the past.
+
+Reproduce (the report now also prints a buy-and-hold line for context):
+
+```bash
+python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto \
+  --symbols BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,DOTUSDT,LTCUSDT,TRXUSDT,ATOMUSDT,NEARUSDT,SUIUSDT
+```
+
 ## Known limits (read before trusting a number)
 
 1. **Funding history is short.** The `funding_rates` table holds only what the collector saw live. Earlier

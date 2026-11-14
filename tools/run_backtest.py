@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 from backtest.data import available_symbols, load_bars, load_funding
 from backtest.engine import Backtester
 from backtest.funding import FundingSchedule
-from backtest.metrics import compute_metrics
+from backtest.metrics import buy_and_hold, compute_metrics
 from backtest.models import BacktestConfig, BacktestResult
 from backtest.universe import UNIVERSES, UniverseSelection, select_universe
 from core.config import get_config
@@ -54,6 +54,7 @@ def format_report(m: dict[str, object], assumptions: BacktestConfig, universe: U
         *_universe_lines(m, universe),
         "",
         f"  Start equity        {num('initial_equity')}",
+        *_benchmark_lines(m),
         f"  End equity          {num('final_equity')}   ({num('total_return_pct')}%)",
         (
             f"  Trades              {num('trades', ',d')}   win rate {num('win_rate_pct', '.1f')}%   "
@@ -89,6 +90,16 @@ def format_report(m: dict[str, object], assumptions: BacktestConfig, universe: U
     if m["data_gaps"]:
         lines.append(f"  WARNING: {m['data_gaps']} gap(s) in the stored candles; run tools/audit_gaps.py")
     return "\n".join(lines)
+
+
+def _benchmark_lines(m: dict[str, object]) -> list[str]:
+    bh = m.get("buy_and_hold")
+    if not isinstance(bh, dict) or bh.get("equal_weight_pct") is None:
+        return []
+    line = f"  Buy-and-hold        equal-weight {bh['equal_weight_pct']:+.1f}%"
+    if bh.get("btc_pct") is not None:
+        line += f"   BTC {bh['btc_pct']:+.1f}%"
+    return [line + "   (no costs, no leverage; context only)"]
 
 
 def _universe_lines(m: dict[str, object], universe: UniverseSelection | None) -> list[str]:
@@ -154,6 +165,7 @@ async def run(args: argparse.Namespace) -> int:
     result = Backtester(config, strategy, funding).run(bars, trade_from_ms=start_ms if warmup else None)
     metrics = compute_metrics(result)
     metrics["warmup_bars"] = result.warmup_bars
+    metrics["buy_and_hold"] = buy_and_hold(bars, start_ms)
     metrics["universe"] = {
         "name": selection.universe, "traded": len(selection.selected),
         "excluded": selection.excluded, "unclassified": selection.unclassified,

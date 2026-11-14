@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from statistics import fmean, pstdev
 
 from backtest.models import BacktestResult, TradeRecord
+from strategy.base import Bar
 
 DAY_MS = 86_400_000
 MIN_DAYS_FOR_SHARPE = 30
@@ -48,6 +50,22 @@ def sharpe_ratio(curve: list[tuple[int, float]]) -> float | None:
         return None
     sd = pstdev(returns)
     return None if sd == 0 else fmean(returns) / sd * math.sqrt(365)
+
+
+def buy_and_hold(bars_by_symbol: Mapping[str, Sequence[Bar]], start_ms: int | None = None) -> dict[str, float | None]:
+    """Context for a result: what simply holding would have returned, in percent, with no costs and no
+    leverage. Each symbol is bought at the open of its first bar at or after ``start_ms`` and held to its
+    last close; ``equal_weight_pct`` averages those returns across symbols. ``btc_pct`` is BTCUSDT alone
+    (None if it is not in the data). A benchmark for reading a strategy's return, not a strategy."""
+    returns: dict[str, float] = {}
+    for symbol, bars in bars_by_symbol.items():
+        held = [b for b in bars if start_ms is None or b.open_time_ms >= start_ms]
+        if held and held[0].open > 0:
+            returns[symbol] = (held[-1].close / held[0].open - 1.0) * 100.0
+    return {
+        "equal_weight_pct": fmean(returns.values()) if returns else None,
+        "btc_pct": returns.get("BTCUSDT"),
+    }
 
 
 def _group(trades: list[TradeRecord], key: str) -> dict[str, dict[str, float]]:

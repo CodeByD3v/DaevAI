@@ -103,3 +103,20 @@ def test_ema_cross_validates_parameters():
         EmaCrossStrategy(fast=10, slow=5)
     with pytest.raises(ValueError):
         EmaCrossStrategy(stop_atr=0)
+
+
+def test_buy_and_hold_benchmark():
+    from backtest.metrics import buy_and_hold
+
+    def mk(prices: list[float]) -> list[Bar]:
+        return [Bar(i * HOUR_MS, p, p, p, p, 1.0) for i, p in enumerate(prices)]
+
+    bars = {"BTCUSDT": mk([100, 110, 150]), "ETHUSDT": mk([100, 90, 50])}
+    out = buy_and_hold(bars)
+    assert out["btc_pct"] == pytest.approx(50.0)
+    assert out["equal_weight_pct"] == pytest.approx(0.0)
+    # warm-up bars before start_ms are excluded: bought at the open of the first bar at/after the start
+    later = buy_and_hold(bars, start_ms=1 * HOUR_MS)
+    assert later["btc_pct"] == pytest.approx((150 / 110 - 1) * 100)
+    assert buy_and_hold({}) == {"equal_weight_pct": None, "btc_pct": None}
+    assert buy_and_hold({"X": mk([10, 20])})["btc_pct"] is None
