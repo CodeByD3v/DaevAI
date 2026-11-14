@@ -13,7 +13,7 @@ python tools/run_backtest.py --timeframe 15m --start 2026-11-05 --symbols BTCUSD
 ```
 
 Read-only (SELECT only), so it is safe against the live database. `--out DIR` writes `metrics.json`,
-`trades.csv` and `equity.csv`. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
+`trades.csv` and `equity.csv`. `--universe usdt-perp-crypto` limits trading to USDT-margined crypto perpetuals (see below); `--no-warmup` turns the warm-up off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
 cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-positions --assumed-funding`) are flags.
 
 ## Layout
@@ -26,6 +26,7 @@ cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-pos
 | `backtest/funding.py` | Funding settlements: stored rates where they exist, assumed elsewhere |
 | `backtest/metrics.py` | PnL, drawdown, Sharpe, win rate, profit factor, breakdowns |
 | `backtest/data.py` | Async loaders for candles and funding |
+| `backtest/universe.py` | Named symbol-eligibility rules (`all`, `usdt-perp-crypto`) read from the `symbols` table |
 | `tools/run_backtest.py` | Command-line runner and report |
 
 ## Fill model (all of it)
@@ -42,6 +43,34 @@ cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-pos
 - Liquidation: isolated margin; if the bar reaches the liquidation price before the stop, the loss is capped at the
   margin plus a liquidation fee.
 - Funding: charged at every settlement the position is held through (a settlement inside the exit bar counts).
+
+## Warm-up
+
+An indicator strategy needs bars before it can signal (the EMA baseline needs 27). Without help, the first
+day or so of every run is spent warming up and trading nothing. The runner therefore loads the strategy's
+`warmup_bars` extra bars **before** `--start` and feeds them to the strategy only: nothing is traded, no
+equity is recorded, and intents made on them are discarded, so nothing leaks into the result. The report
+shows how many warm-up bars were used. If the database has no bars before `--start`, the warm-up is
+shorter and the early part of the window is still partly cold. Use a fresh strategy object per run.
+
+## Universe
+
+`--universe all` (default) trades every symbol with candles in the window. `--universe usdt-perp-crypto`
+trades only symbols whose `symbols` row says `contract_type = PERPETUAL`, `quote_asset = USDT`,
+`underlying_type = COIN`; it drops delivery contracts, USDC pairs, and equity/commodity/index perpetuals.
+Rules:
+
+- They use only facts known in advance, never performance and never "still listed today". Delisted symbols
+  keep their row and stay eligible, so the filter adds no survivorship bias.
+- A symbol with no `symbols` row cannot be classified and is excluded; the report counts these.
+- Paper and live trading must reuse the same rule (`backtest/universe.py`), or a backtest describes a
+  different market from the one that trades. Run the baseline both ways to see how much the unusual symbols matter.
+
+To see what the table actually contains before relying on the filter:
+
+```sql
+select contract_type, quote_asset, underlying_type, count(*) from symbols group by 1,2,3 order by 4 desc;
+```
 
 ## Known limits (read before trusting a number)
 

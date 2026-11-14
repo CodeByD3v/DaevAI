@@ -26,11 +26,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backtest.data import load_bars, load_funding
+from backtest.data import available_symbols, load_bars, load_funding
 from backtest.engine import Backtester
 from backtest.funding import FundingSchedule
 from backtest.metrics import compute_metrics
 from backtest.models import BacktestConfig, BacktestResult
+from backtest.universe import UNIVERSES, UniverseSelection, select_universe
 from core.config import get_config
 from core.database import Database
 from strategy.ema_cross import EmaCrossStrategy
@@ -40,7 +41,7 @@ def _parse_day(value: str) -> int:
     return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
 
 
-def format_report(m: dict[str, object], assumptions: BacktestConfig) -> str:
+def format_report(m: dict[str, object], assumptions: BacktestConfig, universe: UniverseSelection | None = None) -> str:
     def num(key: str, spec: str = ",.2f") -> str:
         v = m[key]
         if isinstance(v, float) and math.isinf(v):
@@ -50,6 +51,7 @@ def format_report(m: dict[str, object], assumptions: BacktestConfig) -> str:
     sharpe = m["sharpe"]
     lines = [
         f"Backtest: {m['strategy']} on {m['timeframe']} bars, {m['symbols']} symbols, {m['period_days']} days",
+        *_universe_lines(m, universe),
         "",
         f"  Start equity        {num('initial_equity')}",
         f"  End equity          {num('final_equity')}   ({num('total_return_pct')}%)",
@@ -89,6 +91,20 @@ def format_report(m: dict[str, object], assumptions: BacktestConfig) -> str:
     return "\n".join(lines)
 
 
+def _universe_lines(m: dict[str, object], universe: UniverseSelection | None) -> list[str]:
+    lines = []
+    if universe is not None:
+        line = f"  Universe: {universe.universe} ({len(universe.selected)} traded"
+        if universe.excluded:
+            line += f", {len(universe.excluded)} excluded"
+            if universe.unclassified:
+                line += f", of which {len(universe.unclassified)} not in the symbols table"
+        lines.append(line + ")")
+    warm = m.get("warmup_bars", 0)
+    lines.append(f"  Warm-up: {warm} earlier bars fed to the strategy, not traded" if warm else "  Warm-up: none")
+    return lines
+
+
 def write_outputs(out: Path, result: BacktestResult, metrics: dict[str, object]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str), encoding="utf-8")
@@ -98,9 +114,9 @@ def write_outputs(out: Path, result: BacktestResult, metrics: dict[str, object])
         writer.writeheader()
         writer.writerows(rows)
     with (out / "equity.csv").open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["time_ms", "equity"])
-        writer.writerows(result.equity_curve)
+        curve_writer = csv.writer(fh)
+        curve_writer.writerow(["time_ms", "equity"])
+        curve_writer.writerows(result.equity_curve)
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -113,10 +129,20 @@ async def run(args: argparse.Namespace) -> int:
     end_ms = _parse_day(args.end) if args.end else int(datetime.now(timezone.utc).timestamp() * 1000)
     symbols = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols and args.symbols.lower() != "all" else None
 
+    strategy = EmaCrossStrategy(fast=args.fast, slow=args.slow, stop_atr=args.stop_atr, target_atr=args.target_atr,
+                                max_bars=args.max_bars)
+    warmup = 0 if args.no_warmup else int(getattr(strategy, "warmup_bars", 0)) + 1
+    load_start_ms = start_ms - warmup * config.bar_ms
+
     db = Database(get_config().resolved_database_url)
     await db.start()
     try:
-        bars = await load_bars(db, args.timeframe, start_ms, end_ms, symbols)
+        candidates = symbols if symbols is not None else await available_symbols(db, args.timeframe, start_ms, end_ms)
+        selection = await select_universe(db, candidates, args.universe)
+        if not selection.selected:
+            print("No symbols left after applying the universe filter.", file=sys.stderr)
+            return 1
+        bars = await load_bars(db, args.timeframe, load_start_ms, end_ms, selection.selected)
         if not bars:
             print("No candles found for that window and timeframe.", file=sys.stderr)
             return 1
@@ -124,12 +150,15 @@ async def run(args: argparse.Namespace) -> int:
     finally:
         await db.stop()
 
-    strategy = EmaCrossStrategy(fast=args.fast, slow=args.slow, stop_atr=args.stop_atr, target_atr=args.target_atr,
-                                max_bars=args.max_bars)
     funding = FundingSchedule(config.assumed_funding_8h, config.funding_interval_ms, stored)
-    result = Backtester(config, strategy, funding).run(bars)
+    result = Backtester(config, strategy, funding).run(bars, trade_from_ms=start_ms if warmup else None)
     metrics = compute_metrics(result)
-    print(format_report(metrics, config))
+    metrics["warmup_bars"] = result.warmup_bars
+    metrics["universe"] = {
+        "name": selection.universe, "traded": len(selection.selected),
+        "excluded": selection.excluded, "unclassified": selection.unclassified,
+    }
+    print(format_report(metrics, config, selection))
     if args.out:
         write_outputs(Path(args.out), result, metrics)
         print(f"\nWrote metrics.json, trades.csv and equity.csv to {args.out}")
@@ -142,6 +171,10 @@ def main() -> int:
     p.add_argument("--start", required=True, help="YYYY-MM-DD (UTC)")
     p.add_argument("--end", default=None, help="YYYY-MM-DD (UTC, exclusive). Default: now.")
     p.add_argument("--symbols", default="all", help="Comma-separated, or 'all'.")
+    p.add_argument("--universe", default="all", choices=list(UNIVERSES),
+                   help="Eligibility rule from the symbols table (docs/BACKTESTING.md). Default: all.")
+    p.add_argument("--no-warmup", action="store_true",
+                   help="Do not load bars before --start to warm the strategy up (old behaviour).")
     p.add_argument("--equity", type=float, default=10_000.0)
     p.add_argument("--risk", type=float, default=0.01, help="Fraction of equity risked per trade.")
     p.add_argument("--leverage", type=float, default=3.0)

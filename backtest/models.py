@@ -81,4 +81,5 @@ class BacktestResult:
     funding_assumed: int = 0                       # settlements charged at the assumed rate
     data_gaps: int = 0                             # consecutive stored bars that are not adjacent
     symbols: int = 0
-    bars: int = 0
+    bars: int = 0                                  # bars replayed with trading enabled
+    warmup_bars: int = 0                           # earlier bars fed to the strategy only, never traded

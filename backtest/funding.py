@@ -15,7 +15,7 @@ rate that settled at the previous settlement. :func:`settled_rates` rebuilds
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from backtest.models import HOUR_MS
 
@@ -49,7 +49,7 @@ class FundingSchedule:
         self,
         assumed_rate: float,
         interval_ms: int = DEFAULT_INTERVAL_MS,
-        stored: dict[str, Sequence[tuple[int, float]]] | None = None,
+        stored: Mapping[str, Sequence[tuple[int, float]]] | None = None,
     ) -> None:
         self._assumed = assumed_rate
         self._interval = interval_ms

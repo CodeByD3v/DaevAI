@@ -29,6 +29,10 @@ How a bar is processed (this is the whole fill model, so it is spelled out):
   fixed hash of (symbol, time) -- deterministic, and not biased toward symbols
   that sort first alphabetically.
 * The same inputs always give the same result: no randomness, no wall clock.
+* Warm-up: with ``trade_from_ms`` set, bars BEFORE that instant are fed to the
+  strategy (so its indicators are ready on day one) but nothing is traded, no
+  equity is recorded, and intents made on them are discarded. A strategy keeps
+  its state between calls, so use a fresh strategy object for every ``run``.
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ from __future__ import annotations
 import heapq
 import zlib
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import groupby
 
@@ -106,11 +110,14 @@ class Backtester:
 
     # ── public ──────────────────────────────────────────────────────────────
 
-    def run(self, bars_by_symbol: dict[str, Sequence[Bar]]) -> BacktestResult:
+    def run(
+        self, bars_by_symbol: Mapping[str, Sequence[Bar]], trade_from_ms: int | None = None,
+    ) -> BacktestResult:
         cfg = self.config
         self._reset()
         equity_curve: list[tuple[int, float]] = []
         total_bars = 0
+        warmup_bars = 0
 
         streams = [_stream(sym, bars_by_symbol[sym]) for sym in sorted(bars_by_symbol)]
         merged = heapq.merge(*streams, key=lambda item: (item[0], item[1]))
@@ -118,6 +125,11 @@ class Backtester:
         first = True
         for t, group in groupby(merged, key=lambda item: item[0]):
             items = [(sym, bar) for _, sym, bar in group]
+            if trade_from_ms is not None and t < trade_from_ms:
+                for sym, bar in items:  # warm-up: update indicators only
+                    self.strategy.on_bar(sym, bar)
+                warmup_bars += len(items)
+                continue
             total_bars += len(items)
             bar_end = t + cfg.bar_ms
             if first:
@@ -168,6 +180,7 @@ class Backtester:
             data_gaps=self._data_gaps,
             symbols=len(bars_by_symbol),
             bars=total_bars,
+            warmup_bars=warmup_bars,
         )
 
     # ── helpers ─────────────────────────────────────────────────────────────

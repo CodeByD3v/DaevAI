@@ -44,4 +44,5 @@ htmlcov/
 
 # Local run/monitor reports
 monitor_report.csv
+reports/
 
