@@ -28,6 +28,8 @@ How a bar is processed (this is the whole fill model, so it is spelled out):
   intents compete for the same bar, they are ranked by confidence, then by a
   fixed hash of (symbol, time) -- deterministic, and not biased toward symbols
   that sort first alphabetically.
+* Data gaps: an intent whose next stored bar is not the adjacent one is dropped (``stale_intent``), never
+  filled at a later bar. Open positions are carried across a gap and see its first bar as a gap open.
 * The same inputs always give the same result: no randomness, no wall clock.
 * Warm-up: with ``trade_from_ms`` set, bars BEFORE that instant are fed to the
   strategy (so its indicators are ready on day one) but nothing is traded, no
@@ -139,6 +141,10 @@ class Backtester:
                 previous = self._last_open.get(sym)
                 if previous is not None and t - previous != cfg.bar_ms:
                     self._data_gaps += 1
+                    # An order decided before a hole in the data is stale once the next bar is not the
+                    # adjacent one: it would fill at a price from hours later. Drop it instead.
+                    if self._pending.pop(sym, None) is not None:
+                        self._skipped["stale_intent"] += 1
                 self._last_open[sym] = t
 
             # A. positions that were already open before this bar
@@ -338,4 +344,4 @@ class Backtester:
             bars_held=pos.bars_held,
             exit_reason=reason,
             rationale=pos.rationale,
-        ))
+        ))  

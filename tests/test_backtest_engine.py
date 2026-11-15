@@ -281,3 +281,17 @@ def test_end_to_end_ema_strategy_through_backtester_and_metrics():
     assert m["final_equity"] == pytest.approx(r.equity_curve[-1][1])
     assert m["final_equity"] == pytest.approx(10_000 + sum(t.net_pnl for t in r.trades))
     assert m["strategy"] == "ema_cross"
+
+
+def test_intent_is_dropped_when_the_next_bar_is_not_adjacent():
+    # bars 0,1 then a hole (2 and 3 missing) then 4,5: the intent from bar 1 must not fill at bar 4
+    bars = [flat(0), flat(1), flat(4), flat(5)]
+    r = run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=None)})
+    assert not r.trades
+    assert r.skipped == {"stale_intent": 1} and r.data_gaps == 1
+
+
+def test_intent_still_fills_when_the_data_is_contiguous():
+    bars = [flat(0), flat(1), flat(2), flat(3)]
+    r = run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=None)})
+    assert len(r.trades) == 1 and r.trades[0].entry_time_ms == T0 + 2 * H
