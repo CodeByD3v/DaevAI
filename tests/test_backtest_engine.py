@@ -102,10 +102,10 @@ def test_gap_through_stop_fills_at_open():
     assert r.trades[0].exit_reason == "STOP" and r.trades[0].exit_price == 90.0
 
 
-def test_gap_through_target_fills_at_open():
+def test_gap_through_target_fills_at_the_target_not_the_better_open():
     bars = [flat(0), flat(1), bar(2, 115, 118, 114, 116), flat(3, 116)]
     r = run(bars, {("AAAUSDT", 0): long_intent()})
-    assert r.trades[0].exit_reason == "TARGET" and r.trades[0].exit_price == 115.0
+    assert r.trades[0].exit_reason == "TARGET" and r.trades[0].exit_price == 110.0
 
 
 def test_short_target_and_stop():

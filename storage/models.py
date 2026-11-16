@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, Integer, Numeric, String
+from sqlalchemy import BigInteger, Boolean, Float, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
@@ -296,3 +296,67 @@ class StreamGapRecord(Base):
     started_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     ended_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reason: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+
+
+class SignalRecord(Base):
+    """A trade proposal from a strategy: what it said, not what happened.
+
+    One row per signal, written BEFORE the risk check or any order (write-ahead), with the entry
+    reference (``ref_price``, the closing price of the bar that produced it), the stop, the target
+    and the expiry. ``status`` then says what was done with it: NEW, ORDERED, REJECTED or SKIPPED
+    (``reason`` says why). Created by migration d8b3f6a1c492. No foreign keys.
+    """
+
+    __tablename__ = "signals"
+
+    signal_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    timeframe: Mapped[str] = mapped_column(String(8), nullable=False)
+    strategy_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    ref_price: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    stop_loss: Mapped[Decimal] = mapped_column(_PRICE, nullable=False)
+    take_profit: Mapped[Decimal | None] = mapped_column(_PRICE, nullable=True)
+    max_bars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    expiry_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    rationale: Mapped[str] = mapped_column(String(400), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="NEW")
+    reason: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+
+
+class SignalOutcomeRecord(Base):
+    """What later happened to a signal, kept apart from the signal so a signal is never rewritten.
+
+    ``verification_source`` says where the verdict came from: ``paper_exchange`` (the paper exchange
+    traded it, so PnL and fees are real simulated numbers) or ``candles`` (never traded; scored
+    from price history, so ``net_pnl``, ``fees`` and ``funding`` are NULL and only the R multiple means
+    anything). Created by migration d8b3f6a1c492.
+    """
+
+    __tablename__ = "signal_outcomes"
+
+    signal_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    entry_price: Mapped[Decimal | None] = mapped_column(_PRICE, nullable=True)
+    entry_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    exit_price: Mapped[Decimal | None] = mapped_column(_PRICE, nullable=True)
+    exit_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    net_pnl: Mapped[Decimal | None] = mapped_column(_QTY, nullable=True)
+    r_multiple: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fees: Mapped[Decimal | None] = mapped_column(_QTY, nullable=True)
+    funding: Mapped[Decimal | None] = mapped_column(_QTY, nullable=True)
+    verification_source: Mapped[str] = mapped_column(String(24), nullable=False)
+    resolved_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class PaperStateRecord(Base):
+    """One JSON document per key (``ledger``): the paper account, so open paper positions survive a
+    restart. Created by migration d8b3f6a1c492."""
+
+    __tablename__ = "paper_state"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)

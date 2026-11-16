@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import signal
+import time
+from decimal import Decimal
 
 from core.config import get_config
 from core.database import Database
@@ -54,6 +56,50 @@ async def _periodic_health_logger(runtime: Runtime) -> None:
             log.exception("daevai.health_check_failed")
 
 
+def _build_paper_service(config, database, event_bus):  # type: ignore[no-untyped-def]
+    """Assemble the paper trading chain. Imports are local so a collector-only run loads none of it."""
+    from core.config import Environment
+    from paper.exchange import PaperConfig, PaperExchange
+    from paper.service import PaperTradingService
+    from risk.engine import RiskEngine, RiskLimits
+    from storage.paper_store import PostgresSignalStore, PostgresStateStore
+    from strategy.ema_cross import EmaCrossStrategy
+
+    if config.environment == Environment.LIVE:
+        raise SystemExit("PAPER_TRADING_ENABLED is refused when ENVIRONMENT=live")
+    exchange = PaperExchange(
+        event_bus,
+        PaperConfig(
+            initial_balance=Decimal(str(config.paper_initial_balance)), latency_ms=config.paper_latency_ms,
+        ),
+        state_store=PostgresStateStore(database),
+    )
+    limits = RiskLimits(
+        risk_per_trade=config.paper_risk_per_trade, leverage=config.paper_leverage,
+        max_positions=config.paper_max_positions,
+    )
+    symbols = [x.strip().upper() for x in config.paper_symbols.split(",") if x.strip()] or None
+    return PaperTradingService(
+        event_bus, exchange, EmaCrossStrategy(), RiskEngine(limits), PostgresSignalStore(database),
+        timeframe=config.paper_timeframe, symbols=symbols,
+    )
+
+
+async def _warm_up_paper(paper_service, config, database) -> None:  # type: ignore[no-untyped-def]
+    """Feed recent stored candles to the strategy so its indicators are ready at the first live bar."""
+    from backtest.data import load_bars
+
+    bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}[
+        config.paper_timeframe
+    ]
+    end = int(time.time() * 1000) // bar_ms * bar_ms          # only fully closed bars
+    start = end - 120 * bar_ms
+    syms = [x.strip().upper() for x in config.paper_symbols.split(",") if x.strip()] or None
+    bars = await load_bars(database, config.paper_timeframe, start, end, syms)
+    paper_service.warm_up(bars)
+    log.info("paper_trading.warmed_up", symbols=len(bars))
+
+
 async def run() -> None:
     config = get_config()
     configure_logging(config)
@@ -74,6 +120,10 @@ async def run() -> None:
     )
     market_service = MarketService(event_bus, config)
 
+    paper_service = None
+    if config.paper_trading_enabled:
+        paper_service = _build_paper_service(config, database, event_bus)
+
     runtime = Runtime()
     runtime.register(database)
     runtime.register(event_bus)
@@ -87,9 +137,15 @@ async def run() -> None:
     # exist before market_service starts publishing anything. See
     # storage/persistence_service.py's module docstring.
     runtime.register(storage_service)
+    if paper_service is not None:
+        # Before market_service, for the same reason as storage_service: its subscriptions must
+        # exist before anything is published.
+        runtime.register(paper_service)
     runtime.register(market_service)
 
     await runtime.start_all()
+    if paper_service is not None:
+        await _warm_up_paper(paper_service, config, database)
     log.info("daevai.ready", health=(await runtime.health()).summary())
 
     health_logger_task = asyncio.create_task(_periodic_health_logger(runtime))

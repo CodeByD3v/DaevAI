@@ -1,0 +1,266 @@
+"""The Strategy -> Risk -> Execution chain against the paper exchange, through the real event bus."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from core.events import EventBus
+from execution.base import EXPIRED, STOP, TARGET
+from execution.events import PositionClosedEvent
+from market.events import CandleClosedEvent, MarkPriceUpdateEvent, SymbolsRefreshedEvent
+from paper.exchange import PaperConfig, PaperExchange
+from paper.service import PaperTradingService
+from paper.store import (
+    SIGNAL_ORDERED,
+    SIGNAL_REJECTED,
+    SIGNAL_SKIPPED,
+    SOURCE_PAPER,
+    InMemorySignalStore,
+    InMemoryStateStore,
+)
+from risk.engine import RiskEngine, RiskLimits
+from shared.models import Direction, Symbol
+from strategy.base import Bar, TradeIntent
+
+D = Decimal
+H = 3_600_000
+T0 = 1_800_000_000_000 // H * H
+
+
+class Scripted:
+    name = "scripted"
+
+    def __init__(self, script: dict[tuple[str, int], TradeIntent] | None = None) -> None:
+        self.script = script or {}
+        self.seen: list[tuple[str, int]] = []
+
+    def on_bar(self, symbol: str, bar: Bar) -> TradeIntent | None:
+        self.seen.append((symbol, bar.open_time_ms))
+        return self.script.get((symbol, (bar.open_time_ms - T0) // H))
+
+
+def spec(name: str) -> Symbol:
+    return Symbol(name=name, base_asset=name[:3], quote_asset="USDT", tick_size=D("0.01"), lot_size=D("0.001"),
+                  max_leverage=20)
+
+
+def long_intent(stop=95.0, target=110.0, max_bars=None, direction=Direction.LONG) -> TradeIntent:
+    return TradeIntent(direction, stop, target, max_bars, 1.0, "test")
+
+
+class World:
+    def __init__(self, script, symbols=("AAAUSDT",), *, config=None, allowed=None, store=None, limits=None) -> None:
+        self.t = T0
+        self.bus = EventBus()
+        cfg = config or PaperConfig(slippage=D(0), taker_fee=D(0), maker_fee=D(0), latency_ms=0)
+        self.state = store or InMemoryStateStore()
+        self.exchange = PaperExchange(self.bus, cfg, clock_ms=lambda: self.t, state_store=self.state)
+        self.signals = InMemorySignalStore()
+        self.strategy = Scripted(script)
+        self.service = PaperTradingService(
+            self.bus, self.exchange, self.strategy, RiskEngine(limits or RiskLimits(leverage=5)), self.signals,
+            timeframe="1h", symbols=allowed, id_factory=self._ids().__next__, clock_ms=lambda: self.t,
+        )
+        self.symbols = symbols
+        self.closed: list[PositionClosedEvent] = []
+
+    @staticmethod
+    def _ids():
+        n = 0
+        while True:
+            n += 1
+            yield f"sig{n}"
+
+    async def start(self) -> None:
+        await self.service.start()
+        self.bus.subscribe(PositionClosedEvent, self._collect)
+        await self.bus.publish(SymbolsRefreshedEvent(timestamp_ms=self.t, symbols=tuple(spec(s) for s in self.symbols)))
+
+    async def _collect(self, e: PositionClosedEvent) -> None:
+        self.closed.append(e)
+
+    async def price(self, symbol: str, price: float, dt_ms: int = 1000) -> None:
+        self.t += dt_ms
+        await self.bus.publish(MarkPriceUpdateEvent(
+            timestamp_ms=self.t, symbol=symbol, mark_price=D(str(price)), index_price=D(str(price)),
+            estimated_settle_price=D(str(price)),
+        ))
+
+    async def candle(self, symbol: str, i: int, close: float) -> None:
+        self.t = T0 + (i + 1) * H            # the bar closes at the start of the next hour
+        c = D(str(close))
+        await self.bus.publish(CandleClosedEvent(
+            timestamp_ms=self.t, symbol=symbol, timeframe="1h", open_time_ms=T0 + i * H, open=c, high=c, low=c,
+            close=c, volume=D(1), quote_volume=D(1), trade_count=1,
+        ))
+
+
+async def test_signal_flows_to_a_filled_trade_and_a_recorded_outcome():
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)                     # strategy signals on the closed bar
+    sig = w.signals.signals["sig1"]
+    assert sig.status == SIGNAL_ORDERED and sig.stop_loss == D("95.00") and sig.expiry_ms is None
+    assert sig.created_ms == T0 + H and sig.ref_price == D("100")
+    await w.price("AAAUSDT", 100)                         # the order fills on the next price
+    assert w.exchange.ledger.positions["AAAUSDT"].quantity == D("20")     # 1% of 10 000 / 5 stop distance
+    await w.price("AAAUSDT", 111)                         # target
+    out = w.signals.outcomes["sig1"]
+    assert out.outcome == TARGET and out.verification_source == SOURCE_PAPER
+    assert out.exit_price == D("110") and out.r_multiple == pytest.approx(2.0)
+    assert out.net_pnl == D("200")
+    assert not w.service._tracked
+
+
+async def test_stop_outcome_scores_minus_one_r():
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    await w.price("AAAUSDT", 94)
+    out = w.signals.outcomes["sig1"]
+    assert out.outcome == STOP and out.r_multiple == pytest.approx(-1.2)   # gapped through the stop to 94
+
+
+async def test_expiry_closes_at_the_close_of_the_nth_bar_after_entry():
+    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=2)})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 1, 101)                     # bar 1 held
+    assert not w.closed
+    await w.price("AAAUSDT", 102)
+    await w.candle("AAAUSDT", 2, 102)                     # bar 2 held -> expire
+    await w.price("AAAUSDT", 102)
+    assert [c.reason for c in w.closed] == [EXPIRED]
+    assert w.signals.outcomes["sig1"].outcome == EXPIRED
+
+
+async def test_a_second_signal_in_an_open_symbol_is_recorded_as_skipped():
+    w = World({("AAAUSDT", 0): long_intent(target=None), ("AAAUSDT", 1): long_intent(target=None)})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 1, 101)
+    sig2 = w.signals.signals["sig2"]
+    assert sig2.status == SIGNAL_SKIPPED and sig2.reason == "position_open"
+    assert "sig2" not in w.signals.outcomes
+    assert [s.signal_id for s in await w.signals.unresolved_signals()] == ["sig2"]
+
+
+async def test_risk_rejection_is_recorded_with_its_reason():
+    w = World({("AAAUSDT", 0): long_intent(stop=101.0)})  # stop on the wrong side of the price
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    sig = w.signals.signals["sig1"]
+    assert sig.status == SIGNAL_REJECTED and sig.reason == "invalid_stop"
+    assert not w.exchange.ledger.positions
+
+
+async def test_max_positions_limit_is_enforced():
+    script = {(s, 0): long_intent(target=None) for s in ("AAAUSDT", "BBBUSDT")}
+    w = World(script, ("AAAUSDT", "BBBUSDT"), limits=RiskLimits(leverage=5, max_positions=1))
+    await w.start()
+    for s in ("AAAUSDT", "BBBUSDT"):
+        await w.price(s, 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    await w.candle("BBBUSDT", 0, 100)
+    assert w.signals.signals["sig2"].reason == "max_positions"
+
+
+async def test_exchange_rejection_is_recorded_and_clears_tracking():
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()                                       # no price yet: the exchange has no market data
+    await w.candle("AAAUSDT", 0, 100)
+    sig = w.signals.signals["sig1"]
+    assert sig.status == SIGNAL_REJECTED and sig.reason == "no_market_data"
+    assert not w.service._tracked
+
+
+async def test_only_the_configured_timeframe_and_symbols_reach_the_strategy():
+    w = World({}, ("AAAUSDT", "BBBUSDT"), allowed={"AAAUSDT"})
+    await w.start()
+    await w.candle("AAAUSDT", 0, 100)
+    await w.candle("BBBUSDT", 0, 100)
+    c = D(100)
+    await w.bus.publish(CandleClosedEvent(
+        timestamp_ms=w.t, symbol="AAAUSDT", timeframe="4h", open_time_ms=T0, open=c, high=c, low=c, close=c,
+        volume=c, quote_volume=c, trade_count=1,
+    ))
+    assert w.strategy.seen == [("AAAUSDT", T0)]
+
+
+async def test_restart_restores_positions_and_keeps_counting_bars():
+    store = InMemoryStateStore()
+    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=3)}, store=store)
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 1, 100)                     # 1 bar held, saved with the ledger
+
+    w2 = World({}, store=store)
+    await w2.start()                                      # a fresh process restores from the store
+    tr = w2.service._tracked["AAAUSDT"]
+    assert tr.signal_id == "sig1" and tr.bars_held == 1 and tr.max_bars == 3 and tr.filled
+    await w2.price("AAAUSDT", 100)
+    await w2.candle("AAAUSDT", 2, 100)
+    await w2.candle("AAAUSDT", 3, 100)                    # third bar -> expiry
+    await w2.price("AAAUSDT", 100)
+    assert [c.reason for c in w2.closed] == [EXPIRED]
+
+
+async def test_warm_up_feeds_the_strategy_without_trading():
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()
+    w.service.warm_up({"AAAUSDT": [Bar(T0, 100, 100, 100, 100, 1.0)]})
+    assert w.strategy.seen == [("AAAUSDT", T0)]
+    assert not w.signals.signals and not w.exchange.ledger.positions
+
+
+@pytest.mark.parametrize(("exit_price", "reason"), [(112.0, TARGET), (93.0, STOP)])
+async def test_paper_trade_matches_its_backtest_twin(exit_price, reason):
+    """Same costs, same price path: the paper exchange and the backtester must book the same trade."""
+    from backtest.engine import Backtester
+    from backtest.models import BacktestConfig
+
+    costs = {"slippage": 0.0005, "taker_fee": 0.0005, "maker_fee": 0.0002}
+    cfg = PaperConfig(
+        slippage=D("0.0005"), taker_fee=D("0.0005"), maker_fee=D("0.0002"), latency_ms=0,
+    )
+    w = World({("AAAUSDT", 0): long_intent(stop=95.0, target=110.0)}, config=cfg)
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)                         # entry fills here
+    await w.price("AAAUSDT", exit_price)
+    paper = w.closed[0]
+    assert paper.reason == reason
+
+    def b(i: int, o: float, h: float, low: float, c: float) -> Bar:
+        return Bar(T0 + i * H, o, h, low, c, 1.0)
+
+    bars = [b(0, 100, 100, 100, 100), b(1, 100, 101, 99, 100), b(2, exit_price, max(exit_price, 100), min(exit_price, 100), exit_price)]
+    bt_cfg = BacktestConfig(
+        leverage=5.0, assumed_funding_8h=0.0, risk_per_trade=0.01, **costs,
+    )
+    result = Backtester(bt_cfg, Scripted({("AAAUSDT", 0): long_intent(stop=95.0, target=110.0)})).run({"AAAUSDT": bars})
+    twin = result.trades[0]
+    assert twin.exit_reason == reason
+    # Two known, documented differences: the paper service sizes on the signal bar's close (the fill price is
+    # not known yet) while the backtester sizes on its slipped entry, and the paper exchange rounds fills to
+    # the tick size. So compare per unit and per R, with tolerances of one tick and one percent.
+    assert float(paper.entry_price) == pytest.approx(twin.entry_price, abs=0.01)
+    assert float(paper.exit_price) == pytest.approx(twin.exit_price, abs=0.01)
+    assert float(paper.net_pnl / paper.quantity) == pytest.approx(twin.net_pnl / twin.quantity, abs=0.03)
+    assert float(paper.quantity) == pytest.approx(twin.quantity, rel=0.02)
+    risk = float(paper.quantity) * (float(paper.entry_price) - 95.0)
+    assert float(paper.net_pnl) / risk == pytest.approx(twin.r_multiple, abs=0.03)

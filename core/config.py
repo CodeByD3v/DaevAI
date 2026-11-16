@@ -94,6 +94,18 @@ class Settings(BaseSettings):
     # per symbol per second, so counts are a lower bound).
     collect_liquidations: bool = True
 
+    # -- Paper trading (Phase 4) --
+    # OFF by default. When on, the EMA-cross strategy trades a SIMULATED account from live closed
+    # candles (no orders ever reach Binance). Refused when ENVIRONMENT=live.
+    paper_trading_enabled: bool = False
+    paper_timeframe: str = "1h"
+    paper_symbols: str = ""              # comma-separated; empty = every symbol the collector sees
+    paper_initial_balance: float = 10000.0
+    paper_risk_per_trade: float = 0.01
+    paper_leverage: float = 3.0
+    paper_max_positions: int = 10
+    paper_latency_ms: int = 300
+
     # -- Data retention --
     # Raw trade ticks are ~80% of stored volume. 0 (default) keeps every
     # trade forever; N > 0 drops whole daily trade partitions that lie
@@ -238,6 +250,7 @@ class Settings(BaseSettings):
             "binance_market_data_key": "set" if self.binance_api_key.get_secret_value() else "MISSING",
             "binance_execution_key": "set" if self.binance_execution_api_key.get_secret_value() else "not set (ok before Phase 6)",
             "database": "set" if (self.postgres_password.get_secret_value() or self.database_url.get_secret_value()) else "MISSING",
+            "paper_trading": f"on ({self.paper_timeframe})" if self.paper_trading_enabled else "off",
             "liquidations": "collected" if self.collect_liquidations else "off",
             "trades_retention": (
                 f"{self.trades_retention_days} days" if self.trades_retention_days else "keep forever"

@@ -331,13 +331,15 @@ through backtest and produces a metrics report. **Status: built Nov 13 2026** (`
 ## Phase 4 — Paper Trading Engine
 **Goal:** Simulate live trading through the exact same interfaces used for real execution.
 
-- [ ] Fake exchange implementing the same interface as the real Execution Service
-- [ ] Realistic order handling (partial fills, latency simulation)
-- [ ] Portfolio tracking (balance, equity, margin, PnL) identical to live path
-- [ ] Signals and outcomes records: each signal stores entry, target, stop and expiry; a later outcome row stores result, exit price and verification source, so signals are scored honestly (see `signals` in `ARCHITECTURE.md` §7)
+- [x] Fake exchange implementing the same interface as the real Execution Service (`execution/base.py` `Exchange`, `paper/exchange.py`)
+- [x] Realistic order handling (partial fills via `fill_chunk_notional`, latency, slippage, maker/taker fees, stop/target/liquidation, funding)
+- [x] Portfolio tracking (balance, equity, margin, PnL) identical to live path (`portfolio/ledger.py`, Decimal, saved to `paper_state`)
+- [x] Signals and outcomes records: each signal stores entry reference, target, stop and expiry; a later outcome row stores result, exit price and verification source (`signals`, `signal_outcomes`, migration `d8b3f6a1c492`; `paper/resolver.py` scores never-traded signals from candles)
+- [ ] Run it on the server for a few days and read the results (`docs/PAPER_TRADING.md`)
 
 **Exit criteria:** the Strategy → Risk → Execution chain runs unmodified against the
-paper exchange instead of Binance.
+paper exchange instead of Binance. **Status: built Nov 15 2026** (default off, `PAPER_TRADING_ENABLED`);
+the remaining item is a multi-day run on the server.
 
 ## Phase 5 — Risk & Portfolio Engine
 **Goal:** The gatekeeper that makes autonomous trading survivable.

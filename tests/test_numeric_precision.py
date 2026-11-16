@@ -36,7 +36,7 @@ _NARROW_ON_PURPOSE = {("funding_rates", "funding_rate")}
 # Tables created (already at NUMERIC(38, 10)) by migrations AFTER the widening
 # migration, so they are not in its WIDENED_COLUMNS. Each has its own
 # migration-matches-ORM test (e.g. tests/test_liquidations.py).
-_CREATED_LATER = {"liquidations"}
+_CREATED_LATER = {"liquidations", "signals", "signal_outcomes"}
 
 # Columns added to an existing table by a later migration (so they are not in
 # the widening migration's list). Covered by tests/test_taker_buy.py.

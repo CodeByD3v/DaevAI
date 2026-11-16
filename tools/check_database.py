@@ -71,6 +71,9 @@ EXPECTED_TABLES = (
     "collection_runs",
     "liquidations",
     "stream_gaps",
+    "signals",
+    "signal_outcomes",
+    "paper_state",
 )
 PARTITIONED = ("candles", "trades")
 

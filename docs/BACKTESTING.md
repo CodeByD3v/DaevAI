@@ -74,6 +74,8 @@ select contract_type, quote_asset, underlying_type, count(*) from symbols group 
 
 ## Baseline results (recorded Nov 14 2026)
 
+> **Changed Nov 15 2026:** a bar that gaps *through* the target now fills at the target price, not at the (better) open. This removed a small optimism, so the numbers below were recorded before it and will shift slightly. Re-run the year runs on the server and update them.
+
 EMA 12/26 crossover, ATR(14) stop 2x and target 3x, expiry 48 bars. Window 2025-11-15 to 2026-11-14 (364 days), `--universe usdt-perp-crypto`,
 15 liquid symbols (BTC, ETH, BNB, SOL, XRP, DOGE, ADA, AVAX, LINK, DOT, LTC, TRX, ATOM, NEAR, SUI; chosen for liquidity, all listed today, so
 a mild survivorship bias), default costs (taker 0.05%, maker 0.02%, slippage 0.05%), 3x leverage, 1% risk per trade, max 10 positions.

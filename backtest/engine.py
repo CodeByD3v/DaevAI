@@ -12,8 +12,9 @@ How a bar is processed (this is the whole fill model, so it is spelled out):
 * Inside a bar the order of events is unknown, so the engine is pessimistic:
   - a gap through the stop at the open fills at the open (worse than the stop);
   - if the bar's range touches both the stop and the target, the STOP is taken;
-  - a take-profit is a limit order: no slippage, maker fee, and (by default) it
-    only fills if price trades PAST the target, not merely touches it.
+  - a take-profit is a limit order: it fills at the target price (never better, even
+    if the bar opens beyond it), no slippage, maker fee, and (by default) only if price
+    trades PAST the target, not merely touches it.
 * Stops, expiries, and the end-of-data close are taker fills with slippage.
 * Liquidation: isolated margin = notional / leverage. If the bar reaches the
   liquidation price before the stop (a stop wider than the margin allows), the
@@ -48,6 +49,7 @@ from itertools import groupby
 
 from backtest.funding import FundingSchedule
 from backtest.models import BacktestConfig, BacktestResult, TradeRecord
+from risk.engine import RiskLimits, size_position
 from shared.models import Direction
 from strategy.base import Bar, Strategy, TradeIntent
 
@@ -96,6 +98,10 @@ class Backtester:
         self.config = config
         self.strategy = strategy
         self.funding = funding or FundingSchedule(config.assumed_funding_8h, config.funding_interval_ms)
+        self._limits = RiskLimits(
+            risk_per_trade=config.risk_per_trade, leverage=config.leverage,
+            max_positions=config.max_positions, min_notional=_MIN_NOTIONAL,
+        )
         self._reset()
 
     def _reset(self) -> None:
@@ -230,17 +236,11 @@ class Backtester:
             self._skipped["invalid_target"] += 1
             return
 
-        equity = self._equity()
-        risk_amount = equity * cfg.risk_per_trade
-        quantity = risk_amount / stop_distance
-        available = equity - self._used_margin()
-        if quantity * entry / cfg.leverage > available:
-            quantity = max(0.0, available * cfg.leverage * 0.99 / entry)
-            risk_amount = quantity * stop_distance
-        notional = quantity * entry
-        if notional < _MIN_NOTIONAL:
+        sized = size_position(self._equity(), self._used_margin(), entry, stop_distance, self._limits)
+        if sized is None:
             self._skipped["no_margin"] += 1
             return
+        quantity, risk_amount, notional = sized.quantity, sized.risk_amount, sized.notional
 
         margin = notional / cfg.leverage
         liq = entry * (1.0 - sign * (1.0 / cfg.leverage - cfg.maintenance_margin))
@@ -295,7 +295,9 @@ class Backtester:
             if s * (bar.open - level) <= 0:
                 return bar.open, reason
             if pos.target is not None and s * (bar.open - pos.target) >= 0:
-                return bar.open, TARGET
+                # A resting limit order fills at its own price even when the market opens beyond it;
+                # no credit is taken for the better open (conservative, and what the paper exchange does).
+                return pos.target, TARGET
         if s * (bar.low if s > 0 else bar.high) - s * level <= 0:
             return level, reason
         if pos.target is not None:
@@ -344,4 +346,4 @@ class Backtester:
             bars_held=pos.bars_held,
             exit_reason=reason,
             rationale=pos.rationale,
-        ))  
+        ))
