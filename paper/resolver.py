@@ -5,7 +5,7 @@ was off): it answers "would this trade idea have worked?" without any sizing or 
 R multiple is meaningful (``net_pnl``/``fees``/``funding`` stay None).
 
 Rules mirror the backtester: entry at the OPEN of the first bar after the signal; stop beats target
-in the same bar; a gap through the stop fills at the open, a gap through the target at the target;
+in the same bar; a target needs price to trade PAST it (touching is not a fill); a gap through the stop fills at the open, a gap through the target at the target;
 expiry closes at the close of the ``max_bars``-th bar after entry. Bars must be closed and ordered.
 """
 
@@ -44,7 +44,7 @@ def resolve_signal(
 
     for held, b in enumerate(after, start=1):
         stop_hit = b.low <= stop if long else b.high >= stop
-        target_hit = target is not None and (b.high >= target if long else b.low <= target)
+        target_hit = target is not None and (b.high > target if long else b.low < target)  # must trade PAST it
         end_ms = b.open_time_ms + bar_ms
         if stop_hit:
             gap = (b.open <= stop) if long else (b.open >= stop)

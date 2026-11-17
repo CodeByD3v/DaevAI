@@ -28,7 +28,8 @@ What it simulates
 
 Known simplifications (documented, not hidden): protective exits fill the whole position at once;
 no order-book depth or market impact; a position opened and closed between two funding polls around a
-settlement misses that funding charge; pending orders are lost on a restart (positions are restored).
+settlement misses that funding charge, and so does any settlement that passes while the service is down;
+pending orders are lost on a restart (positions are restored; the service marks the lost signals).
 """
 
 from __future__ import annotations
@@ -148,6 +149,7 @@ class PaperExchange:
         self._funding_next: dict[str, int] = {}
         self._funding_done: set[tuple[str, int]] = set()
         self._seq = 0
+        self.persist_ok = True
         self.stats: dict[str, int] = defaultdict(int)
 
     # ── wiring ──────────────────────────────────────────────────────────────
@@ -353,13 +355,17 @@ class PaperExchange:
                 self._cancel_pending(pos.symbol, ts_ms)
                 await self._publish_closed(trade, ts_ms)
                 await self._persist()
-            return
+                return
+            # Not liquidated, and the stop (if any) lies beyond the liquidation price so it can never
+            # trigger: only the target remains to be checked.
+        else:
+            assert pos.stop_loss is not None
+            # A protective stop wins even while a manual/expiry exit is still in flight.
+            if s * (price - pos.stop_loss) <= 0:
+                await self._exit_position(pos, price, self.config.taker_fee, True, STOP, ts_ms)
+                return
         if any(o.reduce_only for o in self._pending.get(pos.symbol, [])):
             return                                   # an exit order is already on its way
-        assert pos.stop_loss is not None
-        if s * (price - pos.stop_loss) <= 0:
-            await self._exit_position(pos, price, self.config.taker_fee, True, STOP, ts_ms)
-            return
         if pos.take_profit is not None:
             through = s * (price - pos.take_profit)
             if through > 0 or (through == 0 and not self.config.target_must_trade_through):
@@ -490,5 +496,7 @@ class PaperExchange:
             return
         try:
             await self._store.save(self.ledger.to_dict())
+            self.persist_ok = True
         except Exception:
+            self.persist_ok = False        # surfaced by the service's health(); trading continues
             log.exception("paper_exchange.persist_failed")

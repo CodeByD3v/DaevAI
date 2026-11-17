@@ -19,6 +19,7 @@ from typing import Any, Protocol
 SIGNAL_NEW = "NEW"            # recorded, not yet decided
 SIGNAL_ORDERED = "ORDERED"    # an order was sent to the exchange
 SIGNAL_REJECTED = "REJECTED"  # risk or the exchange refused it (reason says why)
+SIGNAL_LOST = "LOST"          # was ORDERED but its pending order vanished in a restart (scored from candles)
 SIGNAL_SKIPPED = "SKIPPED"    # not acted on (e.g. a position in that symbol was already open)
 
 # Outcome values written by the paper path (TARGET/STOP/EXPIRED/LIQUIDATED/MANUAL/KILL_SWITCH come from
@@ -73,6 +74,9 @@ class SignalStore(Protocol):
         ones whose verdict has to come from candles. An ORDERED signal gets its outcome from the paper
         exchange when the position closes."""
         ...
+    async def ordered_unresolved(self, limit: int = 1000) -> list[SignalRow]:
+        """ORDERED signals with no outcome yet: either a live order/position, or one lost in a restart."""
+        ...
 
 
 class StateStore(Protocol):
@@ -101,6 +105,11 @@ class InMemorySignalStore:
             s for sid, s in self.signals.items() if sid not in self.outcomes and s.status != SIGNAL_ORDERED
         ]
         return sorted(pending, key=lambda s: s.created_ms)[:limit]
+
+
+    async def ordered_unresolved(self, limit: int = 1000) -> list[SignalRow]:
+        rows = [s for sid, s in self.signals.items() if sid not in self.outcomes and s.status == SIGNAL_ORDERED]
+        return sorted(rows, key=lambda s: s.created_ms)[:limit]
 
 
 class InMemoryStateStore:

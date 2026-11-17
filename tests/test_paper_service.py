@@ -264,3 +264,42 @@ async def test_paper_trade_matches_its_backtest_twin(exit_price, reason):
     assert float(paper.quantity) == pytest.approx(twin.quantity, rel=0.02)
     risk = float(paper.quantity) * (float(paper.entry_price) - 95.0)
     assert float(paper.net_pnl) / risk == pytest.approx(twin.r_multiple, abs=0.03)
+
+
+async def test_order_lost_in_a_restart_is_marked_so_candles_can_judge_it():
+    from paper.store import SIGNAL_LOST
+
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)                     # order placed, entry still pending
+    assert w.signals.signals["sig1"].status == SIGNAL_ORDERED
+
+    w2 = World({}, store=w.state)                         # restart: the pending order is gone
+    w2.signals = w.signals
+    w2.service._store = w.signals
+    await w2.start()
+    row = w.signals.signals["sig1"]
+    assert (row.status, row.reason) == (SIGNAL_LOST, "lost_on_restart")
+    assert [s.signal_id for s in await w.signals.unresolved_signals()] == ["sig1"]
+
+
+async def test_warm_up_runs_inside_start_before_anything_else():
+    w = World({})
+    loaded = []
+
+    async def loader():
+        loaded.append(1)
+        return {"AAAUSDT": [Bar(T0, 100, 100, 100, 100, 1.0)]}
+
+    w.service._warmup_loader = loader
+    await w.service.start()
+    assert loaded == [1] and w.strategy.seen == [("AAAUSDT", T0)]
+
+
+async def test_health_goes_red_when_state_saving_fails():
+    w = World({})
+    await w.start()
+    assert (await w.service.health()).healthy
+    w.exchange.persist_ok = False
+    assert not (await w.service.health()).healthy

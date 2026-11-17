@@ -27,8 +27,11 @@ PAPER_LATENCY_MS=300
 - A closed candle on `PAPER_TIMEFRAME` goes to the strategy. If it proposes a trade, the signal is written to `signals` first.
 - Risk sizes it (same `size_position` as the backtester), then the order goes to the paper exchange, which fills at the next mark
   price after the latency, with slippage and fees. Stop, target, expiry and liquidation close it; funding is charged.
-- Closing writes a `signal_outcomes` row (`verification_source = paper_exchange`). Signals that were rejected or never traded can be
-  scored later from candles by `paper/resolver.py` (`verification_source = candles`: R multiple only, no PnL).
+- Closing writes a `signal_outcomes` row (`verification_source = paper_exchange`). Signals that were rejected or never traded are
+  scored later from candles: run `python tools/resolve_signals.py` (daily is plenty; `--dry-run` previews). It writes
+  `verification_source = candles` rows (R multiple only, no PnL) and leaves undecidable signals for next time.
+- If the service restarts while an entry order is still pending, that order is gone. On start the service marks such
+  signals `LOST` (`lost_on_restart`) so the same script can still judge them.
 - The ledger is saved to `paper_state` after changes, so open positions survive a restart.
 
 ## Read the results
@@ -46,6 +49,11 @@ FROM signal_outcomes WHERE verification_source = 'paper_exchange' GROUP BY outco
 - Fills use mark price updates, not the order book, so queue position and depth are not modelled; slippage is a fixed rate.
 - One position per symbol; the strategy is the EMA baseline, which the backtest says has no edge. A paper run proves the plumbing,
   not profitability.
+- Restarts: open positions survive, but funding settlements that pass while the service is down are not charged. Mention
+  this in any report that spans a restart.
+- The saved ledger is keyed by network and timeframe (`ledger:mainnet:1h`), so different setups sharing a database do not
+  restore each other's positions.
+- If saving the ledger fails, the service's health turns red (the trade continues; check the log for `persist_failed`).
 - Memory: it adds a small per-symbol indicator state; watch swap on the 2 GB server.
 - Paper and backtest differ slightly (sizing reference price, tick rounding); the parity test in `tests/test_paper_service.py`
   states the tolerances.

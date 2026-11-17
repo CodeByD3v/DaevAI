@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -38,6 +38,7 @@ from execution.events import OrderFailedEvent, OrderFilledEvent, PositionClosedE
 from market.events import CandleClosedEvent, SymbolsRefreshedEvent
 from paper.exchange import PaperExchange
 from paper.store import (
+    SIGNAL_LOST,
     SIGNAL_ORDERED,
     SIGNAL_REJECTED,
     SIGNAL_SKIPPED,
@@ -85,6 +86,7 @@ class PaperTradingService:
         symbols: Collection[str] | None = None,
         id_factory: Callable[[], str] | None = None,
         clock_ms: Callable[[], int] | None = None,
+        warmup_loader: Callable[[], Awaitable[Mapping[str, Sequence[Bar]]]] | None = None,
     ) -> None:
         if timeframe not in _BAR_MS:
             raise ValueError(f"unsupported timeframe {timeframe!r}")
@@ -100,6 +102,7 @@ class PaperTradingService:
         self._clock = clock_ms or (lambda: int(time.time() * 1000))
         self._specs: dict[str, Symbol] = {}
         self._tracked: dict[str, _Tracked] = {}
+        self._warmup_loader = warmup_loader
         self._started = False
         self.counts: dict[str, int] = {}
 
@@ -113,6 +116,16 @@ class PaperTradingService:
                 signal_id=str(meta.get("signal_id", pos.tag)), max_bars=meta.get("max_bars"),
                 bars_held=int(meta.get("bars_held", 0)), filled=True,
             )
+        # Orders that were still pending when the process stopped are gone; mark their signals so the
+        # candle resolver can still judge them (otherwise they would sit at ORDERED forever).
+        live_ids = {t.signal_id for t in self._tracked.values()}
+        for sig in await self._store.ordered_unresolved():
+            if sig.signal_id not in live_ids:
+                await self._store.update_signal_status(sig.signal_id, SIGNAL_LOST, "lost_on_restart")
+                self._count("lost_on_restart")
+        if self._warmup_loader is not None:
+            # Done here, before the market service starts, so no live bar meets cold indicators.
+            self.warm_up(await self._warmup_loader())
         self._exchange.attach(self._bus)
         self._bus.subscribe(SymbolsRefreshedEvent, self.on_symbols)
         self._bus.subscribe(CandleClosedEvent, self.on_candle)
@@ -126,7 +139,9 @@ class PaperTradingService:
         self._started = False
 
     async def health(self) -> HealthStatus:
-        return HealthStatus(name=self.name, healthy=self._started, detail=f"{len(self._tracked)} tracked")
+        ok = self._started and self._exchange.persist_ok
+        detail = f"{len(self._tracked)} tracked" + ("" if self._exchange.persist_ok else "; state save failing")
+        return HealthStatus(name=self.name, healthy=ok, detail=detail)
 
     async def ready(self) -> bool:
         return self._started

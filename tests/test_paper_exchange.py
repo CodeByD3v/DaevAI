@@ -45,10 +45,10 @@ def spec(name: str = "AAAUSDT", tick: str = "0.01", lot: str = "0.001") -> Symbo
     return Symbol(name=name, base_asset="AAA", quote_asset="USDT", tick_size=D(tick), lot_size=D(lot), max_leverage=20)
 
 
-def cfg(**kw: Any) -> PaperConfig:
+def cfg(**kw) -> PaperConfig:
     base: dict[str, Any] = {"slippage": D(0), "taker_fee": D(0), "maker_fee": D(0), "latency_ms": 0}
     base.update(kw)
-    return PaperConfig(**base)  # type: ignore[arg-type]
+    return PaperConfig(**base)
 
 
 def make(config: PaperConfig | None = None, store=None):
@@ -292,3 +292,34 @@ async def test_open_position_survives_a_restart():
     assert pos.quantity == D("1") and pos.stop_loss == D("95") and pos.tag == "o1"
     await px(ex2, "94", clock2.t + 5)                   # the restored stop still works
     assert bus2.of(PositionClosedEvent)[0].reason == STOP
+
+
+async def test_target_is_reachable_when_the_stop_lies_beyond_liquidation():
+    # 5x long at 100: liquidation is near 80.5; the stop at 50 can never trigger, but the target can.
+    ex, bus, clock = make()
+    await open_long(ex, clock, stop="50", target="110")
+    await px(ex, "111", clock.t + 2)
+    closed = bus.of(PositionClosedEvent)
+    assert len(closed) == 1 and closed[0].reason == TARGET
+
+
+async def test_stop_wins_over_an_exit_order_still_in_flight():
+    ex, bus, clock = make(cfg(latency_ms=500))
+    await px(ex, "100", clock.t)
+    await ex.place_order(order())
+    await px(ex, "100", clock.t + 600)                      # entry filled
+    await ex.close_position("AAAUSDT", "o1:manual")           # exit now pending behind 500 ms latency
+    await px(ex, "94", clock.t + 200)                         # stop crossed before it fills (due at +500)
+    closed = bus.of(PositionClosedEvent)
+    assert len(closed) == 1 and closed[0].reason == STOP
+
+
+async def test_failed_state_save_is_flagged_not_hidden():
+    class Broken(InMemoryStateStore):
+        async def save(self, data) -> None:
+            raise RuntimeError("db down")
+
+    ex, _bus, clock = make(store=Broken())
+    assert ex.persist_ok
+    await open_long(ex, clock)
+    assert not ex.persist_ok

@@ -13,8 +13,6 @@ from core.database import Database
 from paper.store import SIGNAL_ORDERED, OutcomeRow, SignalRow
 from storage.models import PaperStateRecord, SignalOutcomeRecord, SignalRecord
 
-_STATE_KEY = "ledger"
-
 
 class PostgresSignalStore:
     def __init__(self, database: Database) -> None:
@@ -55,10 +53,16 @@ class PostgresSignalStore:
             await session.execute(stmt)
 
     async def unresolved_signals(self, limit: int = 1000) -> list[SignalRow]:
+        return await self._unresolved(SignalRecord.status != SIGNAL_ORDERED, limit)
+
+    async def ordered_unresolved(self, limit: int = 1000) -> list[SignalRow]:
+        return await self._unresolved(SignalRecord.status == SIGNAL_ORDERED, limit)
+
+    async def _unresolved(self, status_filter: Any, limit: int) -> list[SignalRow]:
         stmt = (
             select(SignalRecord)
             .outerjoin(SignalOutcomeRecord, SignalOutcomeRecord.signal_id == SignalRecord.signal_id)
-            .where(SignalOutcomeRecord.signal_id.is_(None), SignalRecord.status != SIGNAL_ORDERED)
+            .where(SignalOutcomeRecord.signal_id.is_(None), status_filter)
             .order_by(SignalRecord.created_ms)
             .limit(limit)
         )
@@ -76,16 +80,20 @@ class PostgresSignalStore:
 
 
 class PostgresStateStore:
-    def __init__(self, database: Database) -> None:
+    """One JSON document per ``key``. Use a key that names the network and timeframe so two setups
+    sharing a database never restore each other's positions (max 32 characters)."""
+
+    def __init__(self, database: Database, key: str = "ledger") -> None:
         self._db = database
+        self._key = key[:32]
 
     async def load(self) -> dict[str, Any] | None:
         async with self._db.session() as session:
-            record = await session.get(PaperStateRecord, _STATE_KEY)
+            record = await session.get(PaperStateRecord, self._key)
         return None if record is None else json.loads(record.value)
 
     async def save(self, data: dict[str, Any]) -> None:
-        values = {"key": _STATE_KEY, "value": json.dumps(data), "updated_ms": int(time.time() * 1000)}
+        values = {"key": self._key, "value": json.dumps(data), "updated_ms": int(time.time() * 1000)}
         stmt = pg_insert(PaperStateRecord).values(values).on_conflict_do_update(
             index_elements=["key"], set_={"value": values["value"], "updated_ms": values["updated_ms"]},
         )
