@@ -407,8 +407,10 @@ period, and continues to hold up in paper trading (not just backtest).
 ## Phase 9 — Dashboard & Monitoring
 Can start in parallel once Phase 2–3 exist, since it's mostly read-only.
 
-- [ ] FastAPI backend exposing positions, PnL, signals, risk state
-- [ ] React dashboard: balance, open positions, PnL, current strategy, last trade
+Full specification: `docs/FRONTEND.md` (backend in `dashboard/`, frontend in `web/`, phases F0–F7).
+
+- [ ] FastAPI backend exposing positions, PnL, signals, risk state (read-only, separate process, read-only DB role)
+- [ ] React dashboard: balance, open positions, PnL, current strategy, last trade (plus data health, market explorer, backtest viewer)
 - [ ] Alerting via Telegram/Discord for execution errors, risk breaches, disconnects
 
 ---

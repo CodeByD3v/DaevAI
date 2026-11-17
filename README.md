@@ -50,10 +50,11 @@ daevai/
 ├── paper/         # simulated exchange for paper trading
 ├── analytics/     # trade journal, performance metrics, decision audit trail
 ├── models/        # trained ML models, training scripts, model registry
-├── dashboard/     # FastAPI + React monitoring UI (later phase)
+├── dashboard/     # FastAPI read-only API for the web UI (planned, docs/FRONTEND.md)
+├── web/           # React + TypeScript frontend (planned, docs/FRONTEND.md)
 ├── shared/        # cross-cutting types/schemas used by multiple services
 ├── tests/         # unit + integration tests
-└── docs/          # ARCHITECTURE.md, BACKTESTING.md, DESIGN.md, PAPER_TRADING.md, MODELING.md, ROADMAP.md, RUNBOOK.md, API_KEYS.md
+└── docs/          # ARCHITECTURE.md, BACKTESTING.md, DESIGN.md, PAPER_TRADING.md, FRONTEND.md, MODELING.md, ROADMAP.md, RUNBOOK.md, API_KEYS.md
 ```
 
 ---
