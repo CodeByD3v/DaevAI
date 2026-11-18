@@ -1,6 +1,6 @@
 # Frontend (web dashboard) — specification
 
-Status: **planned, not built.** This is the full specification for DaevAI's web interface: what it must show, how it
+Status: **starter built** (`web/`: shell, theme, Overview and Market pages on sample data; everything else planned). This is the full specification for DaevAI's web interface: what it must show, how it
 gets its data, how it is built, secured, tested and rolled out. It extends ROADMAP Phase 9 ("Dashboard & Monitoring"),
 which can start early because it is read-only. Nothing here changes the collector, backtester or paper trader; the
 frontend only *reads* what they already store.
@@ -32,6 +32,8 @@ Principles (these are requirements, not preferences):
 - **Cheap for the database.** The database is >100 GB and the collector writes to it continuously on a 2 GB machine.
   The UI must never be able to hurt collection (§5.1, §13).
 - **No secrets in the browser.** The browser never sees Binance keys, database credentials or anything from `.env`.
+- **Simple to use.** A first-time visitor understands each page in seconds, without jargon or training. §20 makes this
+  concrete and is binding on every page.
 - **Boring technology.** Mainstream, well-documented tools you can debug at 2 a.m.
 
 Non-goals (v1): trading from the UI (placing/modifying orders), a public website, multi-user accounts, a mobile app
@@ -47,7 +49,7 @@ Non-goals (v1): trading from the UI (placing/modifying orders), a public website
 | D2 | The API is a **separate process** from the collector (`main.py`). | A UI bug, slow query or restart must never interrupt data collection. |
 | D3 | The API connects with a **read-only Postgres role** (`daevai_ro`). | Even a bug or a stolen session cannot write or delete data. |
 | D4 | v1 live updates use **polling** (1–5 s depending on panel), upgradeable to Server-Sent Events later. | Simplest thing that works across a process boundary; no changes to the collector. |
-| D5 | **React 18 + TypeScript + Vite.** | Matches the README; fastest dev loop; static build output. |
+| D5 | **React 19 + TypeScript + Vite.** | Matches the README; fastest dev loop; static build output. |
 | D6 | Access in F0–F3 is by **SSH tunnel only**; the server exposes no new public port. | Zero attack surface while there is no authentication. Real auth arrives before any public exposure (§8). |
 | D7 | Money and quantities cross the API as **strings** (Decimal), times as **UTC epoch milliseconds**. | Avoids float rounding and timezone bugs; matches the database. |
 | D8 | Types for the frontend are **generated from the API's OpenAPI schema**. | One source of truth; a backend change that breaks the UI fails the build. |
@@ -360,7 +362,7 @@ status. Acknowledge buttons come only with the control phase.
 | Concern | Choice |
 |---|---|
 | Language / build | TypeScript (strict), Vite |
-| UI framework | React 18 |
+| UI framework | React 19 |
 | Routing | React Router (nested routes, lazy-loaded per feature) |
 | Server state | TanStack Query (polling, caching, retries, background refresh) |
 | Client state | React state + a small store (Zustand) only for UI preferences |
@@ -712,3 +714,173 @@ by the health logger would remove log parsing entirely. Optional improvement, no
 - **R multiple:** profit or loss divided by the initial risk (distance to stop × quantity).
 - **Environment:** `local → paper → testnet → live`; the UI shows it permanently and a `LIVE` environment uses a
   distinct, unmissable colour and requires extra confirmation for any control action.
+
+---
+
+## 19. Design notes from reference material and mockups
+
+Two mockups and one reference write-up (another project's trading-terminal frontend) were reviewed. This section records
+what is adopted, what is deliberately not, and the corrections to the mockups. The mockups are visual references only;
+this spec wins wherever they differ.
+
+### 19.1 Adopted from the reference write-up
+
+| Idea | How it applies here |
+|---|---|
+| Query defaults: data fresh 10 s, cache 5 min, **no retry on permanent 4xx**, one retry otherwise, **no refetch on window focus** | Set once in the `QueryClient` (F0). A dashboard should not re-query the database because a tab got focus. |
+| Runtime validation (Zod) of key responses | Already §7.1; applies to every endpoint, not only the important ones. |
+| **Stale flag:** a price with no fresh update for N seconds is shown as stale, never as live | "Live" is derived from **data freshness**, not from the browser being connected. Mark-price staleness threshold: 3× the sampling interval (default 30 s). The Overview's live dot follows this. |
+| Separate connection indicators per data path | Collector heartbeat, API reachability and data freshness are three separate indicators; none implies another. |
+| Hold a neutral splash until the backend's status has arrived | The environment badge and any account figure render only after `/system` and `/config` answer, so the UI can never flash a default (for example "PAPER") before the truth is known. |
+| Chart-data hygiene: sort, drop duplicate times, drop non-positive or malformed OHLC | Applied in the chart data layer. **Not adopted:** clamping extreme wicks toward the candle body. In a research platform that silently alters data. Suspicious bars are instead *flagged* with a marker and shown as stored. |
+| Command palette (Cmd/Ctrl+K, type-to-search symbols and pages) | Added to the Market explorer and global navigation (also in mockup 2). |
+| Lazy-load heavy panels; manual vendor chunks; error boundary per panel | Already §7 and §13; the per-panel boundary is now explicit: one failing panel never blanks the page. |
+| Tests for stale-state behaviour | Added to the component tests (§12): a panel with old data must render the stale state. |
+| Batch high-frequency events before rendering | Not needed with polling. If SSE is added later (§3.2), events are coalesced and flushed on `requestAnimationFrame`. |
+| Soft-fail for optional data sources | Adopted with one change: an unavailable optional panel shows an explicit **"unavailable"** state with the reason, never a silent empty chart or a zero. |
+
+### 19.2 Deliberately not adopted
+
+- **Credentials in browser storage** (saved PIN, mobile number, admin token read from `localStorage`). Never. Our access is
+  a server-side session cookie (`HttpOnly`) and, before auth exists, the SSH tunnel. The browser holds display
+  preferences only.
+- **Broker/exchange connection and authorization flows in the UI**, and manual order entry. Keys live only in the
+  execution scope; trading actions arrive only with the control phase (§9).
+- **Single-screen, panel-driven navigation.** DaevAI needs real routes (deep links, browser back button, a URL per
+  symbol/run), because pages such as Data health and Backtests are long-lived views, not overlays.
+- **Desktop packaging (Tauri) and a PWA.** Not needed: the app is served by the API over the tunnel. Revisit only if a
+  stand-alone window becomes useful.
+- **Web Worker tick pipeline.** Our rates (sampled mark prices, one-minute bars) do not need it.
+- **"Dynamic island" style notifications.** Cosmetic; alerts use the plain feed and bell in §6.9.
+
+### 19.3 Corrections to the mockups
+
+Mockup 1 (monitoring overview) is the basis for the **Overview** page; mockup 2 (chart-first terminal) is the basis for
+the **Market explorer** page. Changes required:
+
+1. The environment badge is **read-only** (shows what the backend is running); it is never a switch.
+2. The paper equity sparkline is real equity history (needs `paper_equity_snapshots`, §16.2); with no trades it is flat.
+3. Freshness tiles cover only stored timeframes (1m, 5m, 15m, 1h, 4h). A 1D view, if wanted, is derived on the server from
+   1h candles and labelled as derived. Tile colour depends on **missed bars**, not on raw seconds.
+4. Every chart states symbol, timeframe and price type (last or mark), for example "BTCUSDT · 1h · last price".
+5. Percent changes state their period (24 h) and prices use the symbol's tick precision, with a consistent currency format.
+6. Severity colours: amber for warnings, red only for failures, always with a text or icon label.
+7. System resources include swap (the early warning on the 2 GB server) and the backfill state when it is running.
+8. The logo's red dot and the green "Live" dot have defined meanings: "active alert" and "data fresh".
+9. No user menu or avatar until authentication exists (F5).
+10. Remove from mockup 2: "New Trade", exchange "Connect", the "AI strategies" wording, invented strategy names with
+    green return sparklines, play/pause on strategies, and "Strategy Builder". The Active Strategies panel shows the real
+    strategy (EMA cross), its status ("running in paper"), and R/PnL **with the trade count behind it**.
+11. One status area, not three "System Online / Operational / All systems online" labels.
+12. Navigation set: Overview, Data health, Market explorer, Backtests, Paper trading, Risk, Models, Settings. Later:
+    Alerts. (Mockup 2's "Execution" arrives with Phase 6; "Research lab" is covered by Backtests until it needs its own page.)
+
+
+---
+
+## 20. Simplicity and interaction design
+
+Requirement from the owner: the interface must be **very easy to use and must not look complicated.** A reference UX report
+on a dense trading terminal (small type, abbreviations, everything on one screen, many icon-only controls) was reviewed.
+Its engineering ideas are useful; its density is exactly what DaevAI must **not** copy. Where this section conflicts with
+§6 or the mockups, this section wins: remove or hide things rather than add them.
+
+### 20.1 Rules
+
+1. **Answer first, details second.** Each page opens with one plain-language sentence that answers its question, then the
+   supporting panels. Overview: "Everything is working" or "2 things need attention" (with the two items listed and a
+   next step for each). Paper page: "No trades yet" / "3 open positions, equity 10,042 USDT (+0.4 %)".
+2. **Three-second test.** Someone seeing a page for the first time must be able to say whether it is healthy or not within
+   three seconds. If a page fails that test in review, it is simplified before it ships.
+3. **Few things per screen.** Overview ≤ 6 panels; any panel shows ≤ 5 rows by default with "View all". One primary
+   action per page at most. No page needs horizontal scrolling or a tour.
+4. **Progressive disclosure.** Advanced numbers sit behind a "Details" expander or a second tab, never in the way. A global
+   **Simple / Detailed** switch (default Simple) controls how much is visible. Simple shows headline numbers and status;
+   Detailed adds the extra metrics, tables and chart overlays.
+5. **Plain words.** Labels say what the thing is: "Open positions", "Data is fresh", "Money at risk per trade", not
+   "OPEN POS", "FRSH", "RPT". Every unavoidable term (R multiple, funding, liquidation, drawdown, Sharpe, mark price) has
+   a one-line "what is this?" tooltip that works on keyboard and touch, with the full definitions in one Glossary page
+   (§18). No all-caps abbreviation soup, no cryptic 3-letter statuses.
+6. **Readable by default.** Body text ≥ 14 px, labels ≥ 12 px, never 9–11 px. Generous spacing. Browser zoom is never
+   disabled. Tap targets ≥ 44 px on touch. Numbers use tabular figures so they do not jump.
+7. **Few, consistent controls.** One navigation (left sidebar, max 8 items, each with a text label, not icon-only). Same
+   layout on every page: title, one-line summary, then panels. Icon-only buttons are avoided; where used they have a visible
+   text label on hover **and** an accessible name.
+8. **Defaults that work.** Opening the app lands on Overview with sensible selections (BTCUSDT, 1h, last 7 days). Nothing
+   has to be configured before the first useful view. Remembered choices (timezone, density, symbol) persist quietly.
+9. **Never a dead end.** Every empty or failed state says *why* and offers *the next step* ("Paper trading is off. Turn
+   it on in the server settings" with a link to the doc, not a blank card).
+10. **Read-only means safe to click.** Until the control phase, nothing in the UI changes anything, so users can explore
+    freely. When control actions arrive they live in one clearly separate area with confirmation (§9).
+11. **Calm motion.** No decorative animation. Motion is used only to show a change of state, and respects the
+    reduced-motion setting. Nothing flashes or moves while the user is reading.
+12. **Colour is never the only cue.** Every status has a word or icon as well as a colour (also required for colour-blind
+    users). Red is reserved for real failures.
+
+### 20.2 One status vocabulary (used everywhere)
+
+The same eight states, with the same words, colours and icons on every page, chart and badge. Implemented once as a
+`StatusBadge` / `DataFreshnessBadge` component so wording can never drift.
+
+| State | Meaning (shown as the tooltip) | Tone |
+|---|---|---|
+| **Fresh** | Data arrived within its expected time. | green |
+| **Delayed** | Data exists but is later than expected. | amber |
+| **Cached** | Showing the last known value; no live source right now. | grey |
+| **Loading** | Request in progress (skeleton, not a spinner alone). | neutral |
+| **Unavailable** | The source could not be reached. | amber |
+| **Off** | Intentionally not running (for example paper trading disabled). | grey |
+| **Needs setup** | A feature needs configuration before it can work. | blue |
+| **Problem** | The last operation failed and needs attention. | red |
+
+(The reference report proposed LIVE / DELAYED / CACHED / LOADING / UNAVAILABLE / NOT CONFIGURED / STOPPED / ERROR; the
+words above are the same idea in plainer language.) Every badge shows the age of the data on hover ("updated 12 s ago").
+
+### 20.3 Simplified page designs (what Simple mode shows)
+
+| Page | Simple mode shows | Behind "Details" |
+|---|---|---|
+| Overview | One status sentence; 3 health tiles (Collector, Data, Server); paper account headline; last 5 events | freshness per timeframe, memory/swap/disk gauges, backfill progress, runs |
+| Data health | "Data is complete up to <time>" or the list of problems | coverage heatmap, gaps timeline, table sizes |
+| Market | Chart + symbol search + timeframe buttons (4 choices) | funding, open interest, liquidations panels, overlays, mark-price layer |
+| Backtests | Result card per run: return, worst drop, "beat buy-and-hold? yes/no", costs verdict | full metrics, distributions, trades table, assumptions |
+| Paper trading | Equity, open positions (≤ 5 rows), "why no trades?" sentence | signal funnel, outcomes table, R statistics, parity check |
+
+"Beat buy-and-hold? / Costs decide" style verdict lines are generated from the numbers (never hand-written) so the simple
+view stays honest.
+
+### 20.4 Interaction patterns taken from the reference report
+
+- **Command palette** (Cmd/Ctrl+K): search symbols and pages. Shows a hint row when empty ("Type a symbol, or a page
+  name"). Arrow-key navigation, Escape closes, focus returns to the trigger. Kept to two modes only (symbols, pages).
+- **Persistent errors:** an error message stays until dismissed and is kept in an "Alerts" history; it never auto-vanishes
+  while the user is reading it.
+- **Confirmation dialogs** use `role="alertdialog"`, a labelled title and plain-language consequence text, focus trap and
+  Escape (for the later control phase).
+- **Chart legend and text summary:** every chart has a visible legend and a "view as table" / one-sentence text summary for
+  keyboard and screen-reader users.
+- **Density setting:** Simple (default) / Detailed, plus Compact/Comfortable spacing in Settings.
+- **Mobile focus mode:** on a phone, one panel at a time with simple tabs, not everything compressed into one screen.
+- **Sort and filter controls are visible** (not hidden behind gestures); no remapping of the mouse wheel; vertical lists by
+  default.
+- **Pin the selected row** in live-updating lists so rows do not jump under the cursor.
+- **Test viewports:** 320, 375, 390 px, landscape phone, tablet portrait, 1366×768 and 1920×1080.
+
+### 20.5 Deliberately not copied from the reference
+
+Single-screen "terminal" density, 9–11 px type, uppercase abbreviated labels, a top bar crowded with icon-only actions,
+a no-scroll detail panel, wheel-to-horizontal-scroll, disabling browser zoom, a multi-purpose overlay host that mixes
+notifications, search and confirmations, and bottom-bar LED codes that need explaining.
+
+### 20.6 Acceptance checklist (every page, before it is called done)
+
+- [ ] A new person can say "healthy or not" in three seconds.
+- [ ] Opens with a one-sentence answer; advanced content is behind Details.
+- [ ] No jargon without a tooltip; no abbreviation a non-trader would not know.
+- [ ] Text ≥ 14 px (labels ≥ 12 px); tap targets ≥ 44 px; zoom works.
+- [ ] Every status uses the shared vocabulary with a word or icon, not colour alone.
+- [ ] Empty, error, stale and loading states each explain what happened and what to do next.
+- [ ] Works with keyboard only and with a screen reader (chart has a text alternative).
+- [ ] Works at phone width in focus mode; no horizontal page scroll.
+- [ ] Reduced-motion respected; no decorative animation.
+- [ ] Numbers carry their unit, period and source; no unavailable value shown as zero.

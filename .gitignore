@@ -46,3 +46,7 @@ htmlcov/
 monitor_report.csv
 reports/
 
+# Node / Frontend
+node_modules/
+
+

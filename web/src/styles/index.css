@@ -1,0 +1,126 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/doto";
+@import "@fontsource/jetbrains-mono/400.css";
+
+/* ── Design tokens ─────────────────────────────────────────────────────────────
+   Everything visual comes from these variables. Dark is the default theme; light is
+   applied with <html data-theme="light">. Change the look here, not in components. */
+:root {
+    --bg: #08080a;
+    --bg-soft: #0d0d10;
+    --panel: #111114;
+    --panel-2: #17171b;
+    --line: rgb(255 255 255 / 0.07);
+    --line-strong: rgb(255 255 255 / 0.14);
+    --text: #f1f1f3;
+    --muted: #a1a1aa;
+    --faint: #6b6b75;
+    --up: #34d399;
+    --down: #f87171;
+    --warn: #fbbf24;
+    --info: #60a5fa;
+    --accent: #f4f4f5;
+    /* active pills: light on dark */
+    --accent-ink: #0a0a0b;
+    --glow: rgb(255 255 255 / 0.04);
+    color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+    --bg: #f4f4f6;
+    --bg-soft: #ececf0;
+    --panel: #ffffff;
+    --panel-2: #f6f6f8;
+    --line: rgb(0 0 0 / 0.08);
+    --line-strong: rgb(0 0 0 / 0.16);
+    --text: #111114;
+    --muted: #52525b;
+    --faint: #8a8a94;
+    --up: #059669;
+    --down: #dc2626;
+    --warn: #b45309;
+    --info: #2563eb;
+    --accent: #111114;
+    --accent-ink: #ffffff;
+    --glow: rgb(0 0 0 / 0.03);
+    color-scheme: light;
+}
+
+@theme inline {
+    --color-bg: var(--bg);
+    --color-bg-soft: var(--bg-soft);
+    --color-panel: var(--panel);
+    --color-panel-2: var(--panel-2);
+    --color-line: var(--line);
+    --color-line-strong: var(--line-strong);
+    --color-ink: var(--text);
+    --color-muted: var(--muted);
+    --color-faint: var(--faint);
+    --color-up: var(--up);
+    --color-down: var(--down);
+    --color-warn: var(--warn);
+    --color-info: var(--info);
+    --color-accent: var(--accent);
+    --color-accent-ink: var(--accent-ink);
+    --font-sans: "Inter Variable", system-ui, sans-serif;
+    --font-display: "Doto Variable", "JetBrains Mono", monospace;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+    height: 100%;
+}
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    /* body text is never smaller than 14 px (docs/FRONTEND.md §20) */
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+:focus-visible {
+    outline: 2px solid var(--info);
+    outline-offset: 2px;
+    border-radius: 8px;
+}
+
+@layer components {
+
+    /* A rounded "glass" card, the building block of every page. */
+    .panel {
+        background: linear-gradient(180deg, var(--panel-2), var(--panel));
+        border: 1px solid var(--line);
+        border-radius: 28px;
+        box-shadow: 0 1px 0 var(--glow) inset, 0 20px 40px -24px rgb(0 0 0 / 0.5);
+    }
+
+    .pill {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        border-radius: 999px;
+    }
+
+    .display {
+        font-family: var(--font-display);
+        letter-spacing: 0.01em;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * {
+        animation: none !important;
+        transition: none !important;
+    }
+}
