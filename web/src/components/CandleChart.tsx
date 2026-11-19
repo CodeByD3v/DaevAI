@@ -10,7 +10,7 @@ function css(name: string): string {
 }
 
 /** Candlesticks + volume. Candle times arrive as ms; the chart wants seconds. */
-export function CandleChart({ candles, precision }: { candles: Candle[]; precision: number }) {
+export function CandleChart({ candles, precision, className }: { candles: Candle[]; precision: number; className?: string }) {
     const host = useRef<HTMLDivElement>(null);
     const chart = useRef<IChartApi | null>(null);
     const price = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -22,7 +22,7 @@ export function CandleChart({ candles, precision }: { candles: Candle[]; precisi
         const c = createChart(host.current, {
             autoSize: true,
             layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--muted"), fontFamily: "Inter Variable, sans-serif" },
-            grid: { vertLines: { color: css("--line") }, horzLines: { color: css("--line") } },
+            grid: { vertLines: { visible: false }, horzLines: { visible: false } },
             rightPriceScale: { borderColor: css("--line"), scaleMargins: { top: 0.06, bottom: 0.24 } },
             timeScale: { borderColor: css("--line"), timeVisible: true },
             crosshair: { mode: 1 },
@@ -42,7 +42,7 @@ export function CandleChart({ candles, precision }: { candles: Candle[]; precisi
     useEffect(() => {
         chart.current?.applyOptions({
             layout: { textColor: css("--muted") },
-            grid: { vertLines: { color: css("--line") }, horzLines: { color: css("--line") } },
+            grid: { vertLines: { visible: false }, horzLines: { visible: false } },
         });
         price.current?.applyOptions({ upColor: css("--up"), downColor: css("--down"), wickUpColor: css("--up"), wickDownColor: css("--down") });
     }, [theme]);
@@ -61,5 +61,5 @@ export function CandleChart({ candles, precision }: { candles: Candle[]; precisi
         chart.current?.timeScale().fitContent();
     }, [candles, precision]);
 
-    return <div ref={host} className="h-[26rem] w-full" role="img" aria-label="Candlestick price chart" />;
+    return <div ref={host} className={className ?? "h-[26rem] w-full"} role="img" aria-label="Candlestick price chart" />;
 }
