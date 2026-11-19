@@ -30,6 +30,7 @@ const PATHS = {
     chevron: "m7 10 5 5 5-5",
     play: "m9 5 10 7-10 7z",
     pause: "M8 5v14M16 5v14",
+    panel: "M4 4h16v16H4zM15 4v16M8 8h3M8 12h3M8 16h3",
 } as const;
 
 export type IconName = keyof typeof PATHS;
