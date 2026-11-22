@@ -49,11 +49,10 @@ export function Market() {
                         ))}
                     </div>
                 </div>
-                <p className="mb-2 text-sm text-muted">{symbol} · {tf} candles · last-traded price · times shown in the chart are UTC</p>
                 <div className="min-h-0 flex-1">
                     {candles.isError ? <ErrorState message={(candles.error as Error).message} onRetry={() => candles.refetch()} />
                         : !candles.data ? <Skeleton className="h-96 w-full" />
-                            : <CandleChart candles={candles.data.candles} precision={precision} />}
+                            : <CandleChart candles={candles.data.candles} precision={precision} className="h-full w-full" />}
                 </div>
                 <div className="mt-3 flex items-center gap-4 text-sm text-muted">
                     <StatusBadge kind={candles.isError ? "unavailable" : candles.data ? "fresh" : "loading"} />

@@ -9,5 +9,5 @@ export const NAV: { to: string; label: string; icon: IconName; title: string; su
     { to: "/backtests", label: "Backtesting", icon: "backtests", title: "Backtesting", subtitle: "How a strategy would have done on past data." },
     { to: "/paper", label: "Execution", icon: "bolt", title: "Execution", subtitle: "A practice account that trades live prices with no real money." },
     { to: "/risk", label: "Strategy Builder", icon: "network", title: "Strategy Builder", subtitle: "Limits and how much of them is being used." },
-    { to: "/settings", label: "Portfolio", icon: "pie", title: "Portfolio", subtitle: "How this dashboard looks and behaves." },
+    { to: "/settings", label: "Settings", icon: "settings", title: "Settings", subtitle: "Theme, time zone and dashboard display preferences." },
 ];

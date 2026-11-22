@@ -7,6 +7,13 @@ import { CommandPalette } from "./CommandPalette";
 import { Icon } from "./Icon";
 import { NAV } from "./nav";
 
+const NAV_GROUPS = [
+    { label: "MONITOR", items: NAV.slice(0, 2) },
+    { label: "RESEARCH", items: NAV.slice(2, 5) },
+    { label: "PAPER DESK", items: NAV.slice(5, 7) },
+    { label: "PREFERENCES", items: NAV.slice(7) },
+];
+
 export function Layout() {
     const [palette, setPalette] = useState(false);
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -46,9 +53,12 @@ export function Layout() {
         <aside className="terminal-sidebar">
             <div className="terminal-brand">DAEVAI<span /></div>
             <nav className="terminal-nav" aria-label="Primary navigation">
-                {NAV.map((item) => <NavLink key={`${item.to}-${item.label}`} to={item.to} end={item.to === "/"} className={({ isActive }) => `terminal-nav-link ${isActive ? "is-active" : ""}`}>
-                    <Icon name={item.icon} size={24} /><span>{item.label}</span>
-                </NavLink>)}
+                {NAV_GROUPS.map((group) => <div className="terminal-nav-group" key={group.label}>
+                    <span className="terminal-nav-group-label">{group.label}</span>
+                    {group.items.map((item) => <NavLink key={`${item.to}-${item.label}`} to={item.to} end={item.to === "/"} className={({ isActive }) => `terminal-nav-link ${isActive ? "is-active" : ""}`}>
+                        <Icon name={item.icon} size={21} /><span>{item.label}</span>
+                    </NavLink>)}
+                </div>)}
             </nav>
             <div className="terminal-sidebar-footer"><div className="sidebar-speckles" /></div>
         </aside>

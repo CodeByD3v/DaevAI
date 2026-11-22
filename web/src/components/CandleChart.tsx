@@ -28,9 +28,10 @@ export function CandleChart({ candles, precision, className }: { candles: Candle
             crosshair: { mode: 1 },
             localization: { locale: "en-US" }, // a fixed, valid locale (some systems report an invalid one)
         });
+        const candleUp = css("--candle-up") || css("--up");
         price.current = c.addSeries(CandlestickSeries, {
-            upColor: css("--up"), downColor: css("--down"), borderVisible: false,
-            wickUpColor: css("--up"), wickDownColor: css("--down"),
+            upColor: candleUp, downColor: css("--down"), borderVisible: false,
+            wickUpColor: candleUp, wickDownColor: css("--down"),
         });
         volume.current = c.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "", lastValueVisible: false, priceLineVisible: false });
         volume.current.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
@@ -44,7 +45,8 @@ export function CandleChart({ candles, precision, className }: { candles: Candle
             layout: { textColor: css("--muted") },
             grid: { vertLines: { visible: false }, horzLines: { visible: false } },
         });
-        price.current?.applyOptions({ upColor: css("--up"), downColor: css("--down"), wickUpColor: css("--up"), wickDownColor: css("--down") });
+        const candleUp = css("--candle-up") || css("--up");
+        price.current?.applyOptions({ upColor: candleUp, downColor: css("--down"), wickUpColor: candleUp, wickDownColor: css("--down") });
     }, [theme]);
 
     useEffect(() => {
@@ -56,7 +58,7 @@ export function CandleChart({ candles, precision, className }: { candles: Candle
             .sort((a, b) => a.t - b.t);
         price.current.setData(clean.map((k) => ({ time: (k.t / 1000) as UTCTimestamp, open: k.o, high: k.h, low: k.l, close: k.c })));
         volume.current.setData(
-            clean.map((k) => ({ time: (k.t / 1000) as UTCTimestamp, value: k.v, color: k.c >= k.o ? `${css("--up")}55` : `${css("--down")}55` })),
+            clean.map((k) => ({ time: (k.t / 1000) as UTCTimestamp, value: k.v, color: k.c >= k.o ? `${css("--candle-up") || css("--up")}55` : `${css("--down")}55` })),
         );
         chart.current?.timeScale().fitContent();
     }, [candles, precision]);

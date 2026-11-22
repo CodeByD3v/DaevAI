@@ -27,6 +27,7 @@ const PATHS = {
     plus: "M12 5v14M5 12h14",
     link: "M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1M14 11a5 5 0 0 0-7.1-.1l-2 2a5 5 0 1 0 7.1 7.1l1.1-1.1",
     expand: "M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5",
+    collapse: "M8 3v5H3M16 3v5h5M21 16h-5v5M3 16h5v5",
     chevron: "m7 10 5 5 5-5",
     play: "m9 5 10 7-10 7z",
     pause: "M8 5v14M16 5v14",
