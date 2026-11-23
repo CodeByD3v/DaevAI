@@ -71,12 +71,14 @@ class RiskEngine:
 
     def assess(
         self, *, direction: Direction, ref_price: Decimal, stop_loss: float, take_profit: float | None,
-        portfolio: Portfolio, lot_size: Decimal, symbol_has_position: bool,
+        portfolio: Portfolio, lot_size: Decimal, symbol_has_position: bool, pending_entries: int = 0,
     ) -> RiskAssessment:
         lim = self.limits
         if symbol_has_position:
             return RiskAssessment(False, "position_open")
-        if len(portfolio.open_positions) >= lim.max_positions:
+        # Entry orders still waiting to fill will take a slot too; counting only filled positions let a
+        # burst of signals from one candle close all see an empty book.
+        if len(portfolio.open_positions) + pending_entries >= lim.max_positions:
             return RiskAssessment(False, "max_positions")
         entry = float(ref_price)
         sign = 1 if direction is Direction.LONG else -1

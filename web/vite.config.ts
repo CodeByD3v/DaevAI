@@ -8,7 +8,12 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
     plugins: [react(), tailwindcss()],
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
-    server: { port: 5173, proxy: { "/api": "http://127.0.0.1:8000" } },
+    server: {
+        port: 5173,
+        strictPort: true,
+        proxy: { "/api": "http://127.0.0.1:8000" },
+        watch: { ignored: ["**/src-tauri/**"] },
+    },
     build: {
         target: "es2022",
         rollupOptions: {

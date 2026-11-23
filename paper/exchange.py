@@ -269,6 +269,10 @@ class PaperExchange:
         log.warning("paper_exchange.flattened", reason=reason, positions=closed)
         return closed
 
+    def pending_entry_count(self) -> int:
+        """Entry orders accepted but not yet filled; each will take a position slot when it fills."""
+        return sum(1 for orders in self._pending.values() for o in orders if not o.reduce_only)
+
     async def get_portfolio(self) -> Portfolio:
         return self.ledger.snapshot(self._marks, self._clock())
 

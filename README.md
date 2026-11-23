@@ -51,7 +51,8 @@ daevai/
 ├── analytics/     # trade journal, performance metrics, decision audit trail
 ├── models/        # trained ML models, training scripts, model registry
 ├── dashboard/     # FastAPI read-only API for the web UI (planned, docs/FRONTEND.md)
-├── web/           # React + TypeScript frontend (planned, docs/FRONTEND.md)
+├── web/           # React + TypeScript frontend and Tauri desktop host
+│   └── src-tauri/ # Native Windows shell, tray, notifications, installer config
 ├── shared/        # cross-cutting types/schemas used by multiple services
 ├── tests/         # unit + integration tests
 └── docs/          # ARCHITECTURE.md, BACKTESTING.md, DESIGN.md, PAPER_TRADING.md, FRONTEND.md, MODELING.md, ROADMAP.md, RUNBOOK.md, API_KEYS.md
@@ -178,6 +179,7 @@ Full detail in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 | AI/ML         | scikit-learn, XGBoost/LightGBM, PyTorch       |
 | Backtesting   | Custom engine                                 |
 | Dashboard     | FastAPI + React (later phase)                 |
+| Desktop shell | Tauri 2 (optional Windows workstation)          |
 
 ## License
 

@@ -36,8 +36,10 @@ Principles (these are requirements, not preferences):
   concrete and is binding on every page.
 - **Boring technology.** Mainstream, well-documented tools you can debug at 2 a.m.
 
-Non-goals (v1): trading from the UI (placing/modifying orders), a public website, multi-user accounts, a mobile app
-(the web UI must be *usable* on a phone, §7.8, but is not a native app), strategy editing in the browser.
+Non-goals (v1): trading from the UI (placing/modifying orders), a public website, multi-user accounts, a mobile app,
+and strategy editing in the browser. The React dashboard remains usable in a browser; an optional Tauri desktop shell
+packages the same UI as a native Windows workstation. See [`DESKTOP.md`](DESKTOP.md). This shell does not change the
+backend or execute trades.
 
 ---
 
@@ -129,6 +131,7 @@ dashboard/                    # Python backend package (exists, empty today)
   services/                   # query logic, kept out of routers so it is unit-testable
   security.py                 # (F4) auth/session, CSRF, rate limit
 web/                          # React frontend (new)
+  src-tauri/                  # optional Tauri 2 desktop host and Windows bundling config
   package.json  tsconfig.json  vite.config.ts  index.html  .env.example
   src/
     main.tsx  App.tsx  routes.tsx

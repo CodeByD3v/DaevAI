@@ -25,6 +25,26 @@ npm run build         # typecheck + production build into dist/
 npm run preview       # serve the production build on :4173
 ```
 
+## Native Windows desktop shell
+
+The optional Tauri 2 shell packages this React UI as a Windows app, adds a system-tray menu, hides the window to the
+tray when closed, and exposes the native notification bridge. It does not start or replace the Python services. The
+FastAPI dashboard package is not implemented yet, so the default desktop build uses the same clearly illustrative
+sample data as the browser build.
+
+Install Rust 1.90 or newer, the Tauri CLI (`cargo install tauri-cli --version "^2.0.0" --locked`), and the Windows
+desktop prerequisites listed in the [Tauri setup guide](https://v2.tauri.app/start/prerequisites/). Then run:
+
+```
+npm run desktop:dev
+npm run desktop:build
+```
+
+The release shell expects a local read-only API at `http://127.0.0.1:8000/api/v1` when `VITE_MOCK=false`. That API,
+its CORS allowlist for the Tauri WebView origin, and any background service lifecycle still need to be implemented.
+Windows notifications generally require an installed app; the development shell is not a reliable notification test.
+See [`../docs/DESKTOP.md`](../docs/DESKTOP.md) for current scope and remaining integration work.
+
 ## Switching to the real API later
 
 When the `dashboard/` API exists, set `VITE_MOCK=false` in `web/.env`. The dev server proxies `/api` to

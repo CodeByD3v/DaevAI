@@ -49,4 +49,15 @@ reports/
 # Node / Frontend
 node_modules/
 
+# Rust / Tauri desktop
+target/
+**/target/
+src-tauri/target/
+**/src-tauri/target/
+src-tauri/gen/
+**/src-tauri/gen/
+
+# Backup files
+*.bak
+
 

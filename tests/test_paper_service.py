@@ -303,3 +303,40 @@ async def test_health_goes_red_when_state_saving_fails():
     assert (await w.service.health()).healthy
     w.exchange.persist_ok = False
     assert not (await w.service.health()).healthy
+
+
+async def test_a_burst_of_signals_from_one_candle_close_respects_the_position_cap():
+    syms = tuple(f"S{i:02d}USDT" for i in range(12))
+    w = World({(s, 0): long_intent() for s in syms}, symbols=syms, limits=RiskLimits(leverage=5, max_positions=3))
+    await w.start()
+    for s in syms:
+        await w.price(s, 100)
+    for s in syms:
+        await w.candle(s, 0, 100)             # twelve signals in the same instant; no order has filled yet
+    statuses = [row.status for row in w.signals.signals.values()]
+    assert statuses.count(SIGNAL_ORDERED) == 3
+    assert statuses.count(SIGNAL_REJECTED) == 9
+    assert w.exchange.pending_entry_count() == 3
+    for s in syms:
+        await w.price(s, 100)                 # the orders fill on the next price
+    assert len(w.exchange.ledger.positions) == 3
+    assert w.exchange.pending_entry_count() == 0
+
+
+async def test_a_slot_is_free_again_once_a_position_closes():
+    syms = ("AAAUSDT", "BBBUSDT", "CCCUSDT")
+    script = {("AAAUSDT", 0): long_intent(), ("BBBUSDT", 0): long_intent(),
+              ("CCCUSDT", 1): long_intent(), ("CCCUSDT", 2): long_intent()}
+    w = World(script, symbols=syms, limits=RiskLimits(leverage=5, max_positions=2))
+    await w.start()
+    for s in syms:
+        await w.price(s, 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.candle("BBBUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    await w.price("BBBUSDT", 100)             # two positions open
+    await w.candle("CCCUSDT", 1, 100)         # no free slot
+    assert w.signals.signals["sig3"].status == SIGNAL_REJECTED
+    await w.price("AAAUSDT", 111)             # A hits its target and closes
+    await w.candle("CCCUSDT", 2, 100)         # a slot is free again
+    assert w.signals.signals["sig4"].status == SIGNAL_ORDERED

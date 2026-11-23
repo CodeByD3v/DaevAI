@@ -250,6 +250,7 @@ class PaperTradingService:
             direction=intent.direction, ref_price=ref, stop_loss=float(stop),
             take_profit=None if target is None else float(target), portfolio=portfolio,
             lot_size=spec.lot_size, symbol_has_position=False,
+            pending_entries=self._exchange.pending_entry_count(),
         )
         if not verdict.approved:
             await self._store.update_signal_status(signal_id, SIGNAL_REJECTED, verdict.reason)

@@ -115,6 +115,8 @@ class Backtester:
         self._funding_assumed = 0
         self._data_gaps = 0
         self._last_open: dict[str, int] = {}
+        self._held_slots = 0        # positions that exit during this bar but were open at its open
+        self._held_margin = 0.0
 
     # ── public ──────────────────────────────────────────────────────────────
 
@@ -154,10 +156,15 @@ class Backtester:
                 self._last_open[sym] = t
 
             # A. positions that were already open before this bar
+            carried = {sym: pos.margin for sym, pos in self._positions.items()}
             for sym, bar in items:
                 pos = self._positions.get(sym)
                 if pos is not None:
                     self._process(pos, bar, bar_end, entry_bar=False)
+            # This bar's entries are made at its open, when every carried position was still open, so a
+            # position that exits later in the bar still holds its slot and its margin for them.
+            self._held_slots = sum(1 for sym in carried if sym not in self._positions)
+            self._held_margin = sum(m for sym, m in carried.items() if sym not in self._positions)
             # B. entries from intents made on each symbol's previous bar
             self._fill_entries(items, t, bar_end)
             # C. let strategies see the closed bar and decide
@@ -217,14 +224,22 @@ class Backtester:
         if not candidates:
             return
         candidates.sort(key=lambda c: (-c[2].confidence, zlib.crc32(f"{c[0]}:{t}".encode())))
+        opened: list[tuple[_Position, Bar]] = []
         for sym, bar, intent in candidates:
             del self._pending[sym]
-            self._open(sym, bar, intent, t, bar_end)
+            pos = self._open(sym, bar, intent, t, bar_end)
+            if pos is not None:
+                opened.append((pos, bar))
+        # Every entry of this bar is open at the bar's open, so each keeps its slot (and its margin)
+        # until all of them are in. Exits inside the entry bar are processed only afterwards; otherwise
+        # a position that stops out in its own bar would free a slot for the next intent of that bar.
+        for pos, bar in opened:
+            self._process(pos, bar, bar_end, entry_bar=True)
 
-    def _open(self, sym: str, bar: Bar, intent: TradeIntent, t: int, bar_end: int) -> None:
+    def _open(self, sym: str, bar: Bar, intent: TradeIntent, t: int, bar_end: int) -> "_Position | None":
         cfg = self.config
         sign = 1 if intent.direction is Direction.LONG else -1
-        if len(self._positions) >= cfg.max_positions:
+        if len(self._positions) + self._held_slots >= cfg.max_positions:
             self._skipped["max_positions"] += 1
             return
         entry = self._slipped(bar.open, sign)
@@ -236,7 +251,9 @@ class Backtester:
             self._skipped["invalid_target"] += 1
             return
 
-        sized = size_position(self._equity(), self._used_margin(), entry, stop_distance, self._limits)
+        sized = size_position(
+            self._equity(), self._used_margin() + self._held_margin, entry, stop_distance, self._limits,
+        )
         if sized is None:
             self._skipped["no_margin"] += 1
             return
@@ -253,7 +270,7 @@ class Backtester:
             rationale=intent.rationale, last_funding_ms=t, last_close=entry,
         )
         self._positions[sym] = pos
-        self._process(pos, bar, bar_end, entry_bar=True)
+        return pos
 
     # ── one bar for one open position ───────────────────────────────────────
 
