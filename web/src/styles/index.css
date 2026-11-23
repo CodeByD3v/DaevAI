@@ -399,19 +399,6 @@ body {
     gap: 11px
 }
 
-.asset-badge {
-    width: 24px;
-    height: 24px;
-    flex: none;
-    border-radius: 50%;
-    display: inline-grid;
-    place-items: center;
-    background: linear-gradient(135deg, #f7ae3e, #ee791b);
-    color: white;
-    font-weight: 800;
-    font-size: 12px
-}
-
 .symbol-select select {
     appearance: none;
     border: 0;
@@ -703,12 +690,6 @@ body {
     display: flex;
     gap: 10px;
     align-items: center
-}
-
-.watchlist-row .asset-badge {
-    width: 22px;
-    height: 22px;
-    font-size: 10px
 }
 
 .watchlist-row b {
@@ -1361,11 +1342,6 @@ body,
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap
-}
-
-.watchlist-row .asset-badge {
-    width: clamp(18px, 1.4vw, 22px);
-    height: clamp(18px, 1.4vw, 22px)
 }
 
 .strategy-row {
@@ -2436,11 +2412,6 @@ body {
     background: #050808;
 }
 
-.symbol-select .asset-badge {
-    width: 25px;
-    height: 25px;
-}
-
 .symbol-select strong {
     color: #edf3f3;
     font-size: clamp(12px, .95vw, 15px);
@@ -2628,12 +2599,6 @@ body {
 
 .watchlist-row > div {
     gap: 9px;
-}
-
-.watchlist-row .asset-badge {
-    width: 22px;
-    height: 22px;
-    font-size: 10px;
 }
 
 .watchlist-row b {
@@ -3529,14 +3494,6 @@ body {
     background: transparent;
 }
 
-.symbol-select .asset-badge {
-    width: 27px;
-    height: 27px;
-    border-radius: 8px;
-    background: #f0a34c;
-    color: #17130d;
-}
-
 .symbol-select strong {
     color: #eff5ef;
     font-family: var(--font-sans);
@@ -3829,7 +3786,6 @@ body {
 .watchlist-row > div > span { display: grid; gap: 2px; min-width: 0; }
 .watchlist-row > div strong { overflow: hidden; color: #dbe5dd; font-size: 10px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
 .watchlist-row > div small { color: #5f6e65; font-size: 7px; letter-spacing: .08em; }
-.watchlist-row .asset-badge { width: 22px; height: 22px; flex: 0 0 22px; border-radius: 6px; background: #1a231c; color: #c8e590; font-size: 9px; }
 .watchlist-row > span:nth-child(2), .watchlist-row > b { text-align: right; }
 .watchlist-row b { font-size: 9px; font-weight: 650; }
 .watchlist-row .positive { color: var(--up); }
@@ -4171,11 +4127,6 @@ body {
 .watchlist-card,
 .strategies-card .side-card-heading,
 .operational-card { border-color: #303030; }
-.symbol-select .asset-badge,
-.watchlist-row .asset-badge {
-    background: #1b1b1b;
-    color: #f2f2f2;
-}
 .symbol-select strong,
 .market-price strong,
 .positions-title strong,
@@ -4288,11 +4239,281 @@ body {
     background: transparent;
     box-shadow: none;
     color: var(--text);
-    transform: translateY(-1px);
+    transform: none;
 }
+
+.terminal-actions .terminal-orb,
+.terminal-actions .terminal-orb > svg {
+    transform-origin: center;
+}
+
+.notification-action:hover > svg { transform-origin: 50% 12%; }
+
+@media (prefers-reduced-motion: no-preference) {
+    .settings-action:hover > svg { animation: settings-turn .75s cubic-bezier(.22, .7, .25, 1) both; }
+    .theme-action:hover > svg { animation: theme-turn 1s ease-in-out both; }
+    .notification-action:hover > svg { animation: notification-ring .68s ease-in-out both; }
+}
+
+@keyframes settings-turn {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes theme-turn {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes notification-ring {
+    0%, 100% { transform: rotate(0); }
+    16% { transform: rotate(13deg); }
+    32% { transform: rotate(-11deg); }
+    48% { transform: rotate(9deg); }
+    64% { transform: rotate(-7deg); }
+    80% { transform: rotate(4deg); }
+    92% { transform: rotate(-2deg); }
+}
+
+button:not(:disabled),
+a[href],
+[role="button"],
+[role="tab"] { cursor: pointer; }
+
+button:disabled { cursor: not-allowed; }
 
 /* Keep sidebar navigation focused on destinations, without section captions. */
 .terminal-nav-group-label { display: none; }
 
 /* Keep the footer dots as decoration, without a divider cutting across the sidebar. */
 .terminal-sidebar-footer { border-top: 0; }
+
+/* Chart-first workspace presets and a single contextual side rail. */
+.terminal-dashboard {
+    grid-template-columns: minmax(0, 1fr) clamp(294px, 25vw, 390px);
+    gap: 0;
+}
+
+.terminal-left-column {
+    min-width: 0;
+    grid-template-rows: minmax(0, 1fr) clamp(130px, 17vh, 175px);
+    gap: 0;
+}
+
+.market-chart-card {
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+    grid-template-rows: 42px auto auto minmax(0, 1fr);
+    gap: 0;
+    padding: 0 18px 10px;
+    border: 0;
+    border-radius: 0;
+    background: var(--bg);
+    box-shadow: none;
+}
+
+.workspace-toolbar {
+    display: flex;
+    min-width: 0;
+    min-height: 42px;
+    align-items: center;
+    gap: 14px;
+    border-bottom: 1px solid var(--line);
+}
+
+.workspace-toolbar > .eyebrow {
+    flex: none;
+    font-size: 9px;
+    letter-spacing: .12em;
+}
+
+.workspace-presets {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 3px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.workspace-presets::-webkit-scrollbar { display: none; }
+
+.workspace-presets button {
+    min-height: 27px;
+    flex: none;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    font: 500 11px var(--font-sans);
+    white-space: nowrap;
+    transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.workspace-presets button:hover { color: var(--text); background: var(--panel-2); }
+.workspace-presets button.is-selected { color: var(--text); background: var(--panel-2); border-color: var(--line); }
+
+.workspace-presets button:focus-visible,
+.context-tabs button:focus-visible,
+.context-link:focus-visible,
+.context-primary-action:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+.market-toolbar { min-width: 0; }
+.market-chart-area { min-height: 0; height: auto; }
+
+.terminal-right-column {
+    min-width: 0;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr) 48px;
+    gap: 0;
+    border-left: 1px solid var(--line);
+    background: var(--bg);
+}
+
+.context-rail {
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    background: var(--bg);
+}
+
+.context-rail-heading {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 15px 18px 12px;
+}
+
+.context-rail-heading > div { min-width: 0; }
+.context-rail-heading .eyebrow { font-size: 9px; letter-spacing: .12em; }
+.context-rail-heading h2 { margin: 3px 0 0; color: var(--text); font: 550 16px var(--font-sans); }
+.context-symbol { overflow: hidden; color: var(--muted); font: 500 10px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+
+.context-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+    padding: 0 12px 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.context-tabs button {
+    min-width: 0;
+    min-height: 30px;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    font: 500 10px var(--font-sans);
+    white-space: nowrap;
+    transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.context-tabs button:hover { color: var(--text); background: var(--panel); }
+.context-tabs button.is-selected { color: var(--text); background: var(--panel-2); border-color: var(--line); }
+
+.context-panel {
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: none;
+}
+
+.context-panel::-webkit-scrollbar { display: none; }
+.context-watchlist { min-height: 100%; padding: 4px 12px 14px; }
+.context-watchlist .watchlist-labels { grid-template-columns: minmax(0, 1fr) 74px 54px; min-height: 30px; padding-inline: 8px; font-size: 8px; }
+.context-watchlist .watchlist-row { grid-template-columns: minmax(0, 1fr) 74px 54px; min-height: 48px; gap: 6px; padding: 4px 8px; }
+.context-watchlist .watchlist-row > div { gap: 7px; }
+.context-watchlist .watchlist-row > span:nth-child(2),
+.context-watchlist .watchlist-row > b { font-size: 10px; }
+.context-watchlist .watchlist-row > div strong { font-size: 10px; }
+.context-watchlist .watchlist-row > div small { font-size: 8px; }
+
+.context-empty-state {
+    display: grid;
+    min-height: 230px;
+    align-content: center;
+    justify-items: start;
+    gap: 10px;
+    padding: 24px;
+}
+
+.context-state-icon { display: grid; width: 38px; height: 38px; place-items: center; color: var(--muted); background: var(--panel); }
+.context-empty-state > strong { color: var(--text); font: 550 13px var(--font-sans); }
+.context-empty-state p { max-width: 29ch; margin: 0; color: var(--muted); font: 11px/1.6 var(--font-sans); }
+
+.context-strategies { padding: 8px 15px 18px; }
+.context-strategies .strategy-sample-note { padding: 9px 0 6px; font-size: 8px; }
+.context-strategies .strategy-row { grid-template-columns: 13px minmax(0, 1fr) 38px 54px; min-height: 49px; gap: 7px; }
+.context-strategies .strategy-row strong { font-size: 10px; }
+.context-strategies .strategy-row span:not(.strategy-state) { font-size: 9px; }
+.context-strategies .strategy-row svg { width: 38px; }
+.context-strategies .strategy-row > b { font-size: 10px; }
+
+.context-link,
+.context-primary-action {
+    display: flex;
+    min-height: 34px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--text);
+    font: 500 10px var(--font-sans);
+}
+
+.context-link { width: 100%; margin-top: 12px; padding: 0 10px; background: transparent; }
+.context-link:hover { background: var(--panel-2); }
+
+.context-risk { display: grid; gap: 15px; padding: 17px 18px; }
+.risk-account-state { display: flex; align-items: center; gap: 8px; color: var(--text); font: 500 11px var(--font-sans); }
+.risk-account-state > span:first-child { width: 7px; height: 7px; border-radius: 50%; }
+.risk-account-state .is-online { background: var(--up); }
+.risk-account-state .is-offline { background: var(--down); }
+.risk-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.risk-metrics > div { display: grid; min-width: 0; min-height: 64px; align-content: center; gap: 6px; padding: 9px 10px; background: var(--bg); }
+.risk-metrics span { color: var(--muted); font: 9px var(--font-sans); }
+.risk-metrics strong { overflow: hidden; color: var(--text); font: 550 12px var(--font-sans); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.risk-metrics strong.positive { color: var(--up); }
+.risk-metrics strong.negative { color: var(--down); }
+.risk-notice { display: grid; gap: 5px; padding: 10px 0; border-top: 1px solid var(--line); }
+.risk-notice strong { color: var(--text); font: 500 10px var(--font-sans); }
+.risk-notice span { color: var(--muted); font: 10px/1.5 var(--font-sans); }
+.context-primary-action { width: 100%; padding: 0 10px; background: var(--panel-2); }
+.context-primary-action:hover { background: #242424; }
+
+.terminal-right-column .operational-card {
+    min-height: 0;
+    padding-inline: 16px;
+    border-top: 1px solid var(--line);
+}
+
+@media (max-width: 1120px) and (min-width: 861px) {
+    .terminal-dashboard { grid-template-columns: minmax(0, 1fr) minmax(276px, 31%); }
+    .market-chart-card { padding-inline: 12px; }
+    .workspace-toolbar { gap: 8px; }
+    .workspace-presets button { padding-inline: 7px; }
+}
+
+@media (max-width: 860px) {
+    .terminal-dashboard { grid-template-columns: minmax(0, 1fr); }
+    .market-chart-card { grid-template-rows: 40px auto auto minmax(0, 1fr); }
+    .terminal-right-column { grid-template-rows: minmax(360px, auto) 54px; border-left: 0; border-top: 1px solid var(--line); }
+    .context-rail { grid-template-rows: auto auto minmax(270px, 1fr); }
+    .context-panel { overflow: visible; }
+}
+
+@media (max-width: 540px) {
+    .market-chart-card { padding-inline: 9px; grid-template-rows: 38px auto auto minmax(0, 1fr); }
+    .workspace-toolbar { gap: 5px; }
+    .workspace-toolbar > .eyebrow { font-size: 8px; }
+    .workspace-presets { gap: 0; }
+    .workspace-presets button { min-height: 25px; padding-inline: 6px; font-size: 9px; }
+    .context-rail-heading { padding-inline: 12px; }
+    .context-tabs { padding-inline: 7px; }
+}
