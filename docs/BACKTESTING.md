@@ -16,6 +16,9 @@ Read-only (SELECT only), so it is safe against the live database. `--out DIR` wr
 `trades.csv` and `equity.csv`. `--universe usdt-perp-crypto` limits trading to USDT-margined crypto perpetuals (see below); `--no-warmup` turns the warm-up off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
 cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-positions --assumed-funding`) are flags.
 
+**Memory:** a year of 1h bars for the whole universe is too much for the 2 GB server while the collector and the paper
+trader are running. Use `--symbols`, a shorter `--start`, or a bigger machine for those runs.
+
 ## Layout
 
 | File | Role |
@@ -26,7 +29,7 @@ cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-pos
 | `backtest/funding.py` | Funding settlements: stored rates where they exist, assumed elsewhere |
 | `backtest/metrics.py` | PnL, drawdown, Sharpe, win rate, profit factor, breakdowns |
 | `backtest/data.py` | Async loaders for candles and funding |
-| `backtest/universe.py` | Named symbol-eligibility rules (`all`, `usdt-perp-crypto`) read from the `symbols` table |
+| `backtest/universe.py` | Named symbol-eligibility rules (`all`, `usdt-perp-crypto`) read from the `symbols` table; also used by paper trading (`universe_members`) |
 | `tools/run_backtest.py` | Command-line runner and report |
 
 ## Fill model (all of it)
@@ -36,13 +39,28 @@ cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-pos
 - Inside a bar the order of events is unknown, so the engine is **pessimistic**:
   a gap through the stop fills at the open; a bar touching both stop and target takes the stop;
   the take-profit is a limit order (maker fee, no slippage) that fills only if price trades *past* it.
+  A bar that gaps through the target fills at the target price, with no credit for the better open.
 - Stops, expiries and the end-of-data close are taker fills with slippage.
 - Sizing: risk `risk_per_trade` of equity at the stop distance; scaled down if margin (`notional / leverage`) is short.
-- One position per symbol, at most `max_positions`. Competing intents are ranked by confidence, then a fixed hash
-  of (symbol, time), so the result is deterministic and not biased toward early alphabet.
+  The same `size_position` / `RiskLimits` code is used by the paper trader.
+- One position per symbol, at most `max_positions` **at every instant** (see the slot rule below). Competing intents
+  are ranked by confidence, then a fixed hash of (symbol, time), so the result is deterministic and not biased toward
+  early alphabet.
 - Liquidation: isolated margin; if the bar reaches the liquidation price before the stop, the loss is capped at the
   margin plus a liquidation fee.
 - Funding: charged at every settlement the position is held through (a settlement inside the exit bar counts).
+
+### The slot rule
+
+A bar's entries are all made at that bar's open, so a position holds its slot for the whole bar:
+
+1. **Entries of the same bar:** every entry is opened first; exits that happen inside the entry bar are processed
+   only after all of them are in. An entry that stops out in its own bar does not free a slot for the next entry.
+2. **Positions carried into the bar:** one that exits *during* the bar was still open at the open, so it still counts
+   against the cap (and its margin is still held) for that bar's entries.
+
+Until Nov 23 2026 the engine broke both rules and could hold far more than `max_positions` positions at once (see
+"History of the numbers"). `tests/test_position_cap.py` guards both.
 
 ## Warm-up
 
@@ -57,14 +75,16 @@ shorter and the early part of the window is still partly cold. Use a fresh strat
 
 `--universe all` (default) trades every symbol with candles in the window. `--universe usdt-perp-crypto`
 trades only symbols whose `symbols` row says `contract_type = PERPETUAL`, `quote_asset = USDT`,
-`underlying_type = COIN`; it drops delivery contracts, USDC pairs, and equity/commodity/index perpetuals.
+`underlying_type = COIN`; it drops delivery contracts, USDC pairs, and equity/commodity/index perpetuals
+(Binance labels those `TRADIFI_PERPETUAL`, with underlying types such as `EQUITY`, `COMMODITY`, `INDEX`).
 Rules:
 
 - They use only facts known in advance, never performance and never "still listed today". Delisted symbols
   keep their row and stay eligible, so the filter adds no survivorship bias.
 - A symbol with no `symbols` row cannot be classified and is excluded; the report counts these.
-- Paper and live trading must reuse the same rule (`backtest/universe.py`), or a backtest describes a
-  different market from the one that trades. Run the baseline both ways to see how much the unusual symbols matter.
+- Paper trading reuses the same rule (`PAPER_UNIVERSE`, default `usdt-perp-crypto`, resolved with
+  `backtest/universe.py::universe_members` when the service starts), so a backtest describes the market that
+  paper trades. New listings join paper trading at the next restart.
 
 To see what the table actually contains before relying on the filter:
 
@@ -72,43 +92,115 @@ To see what the table actually contains before relying on the filter:
 select contract_type, quote_asset, underlying_type, count(*) from symbols group by 1,2,3 order by 4 desc;
 ```
 
-## Baseline results (recorded Nov 14 2026)
+(Nov 23 2026: 655 `PERPETUAL`/`USDT`/`COIN` symbols are eligible; about 250 `TRADIFI_PERPETUAL` equity, commodity and
+FX contracts, 41 USDC-margined, and a few delivery contracts are not.)
 
-> **Changed Nov 15 2026:** a bar that gaps *through* the target now fills at the target price, not at the (better) open. This removed a small optimism, so the numbers below were recorded before it and will shift slightly. Re-run the year runs on the server and update them.
+## Baseline results (re-recorded Nov 24 2026 on the corrected engine)
 
-EMA 12/26 crossover, ATR(14) stop 2x and target 3x, expiry 48 bars. Window 2025-11-15 to 2026-11-14 (364 days), `--universe usdt-perp-crypto`,
-15 liquid symbols (BTC, ETH, BNB, SOL, XRP, DOGE, ADA, AVAX, LINK, DOT, LTC, TRX, ATOM, NEAR, SUI; chosen for liquidity, all listed today, so
-a mild survivorship bias), default costs (taker 0.05%, maker 0.02%, slippage 0.05%), 3x leverage, 1% risk per trade, max 10 positions.
-Funding is almost entirely assumed (about 6,100 of 6,200 settlements at 0.01% per 8 h).
+EMA 12/26 crossover, ATR(14) stop 2x and target 3x, expiry 48 bars, `--universe usdt-perp-crypto`, default costs
+(taker 0.05%, maker 0.02%, slippage 0.05%), 3x leverage, 1% risk per trade, max 10 positions. Funding is almost
+entirely assumed (0.01% per 8 h; see limit 1).
+
+**15 liquid symbols** (BTC, ETH, BNB, SOL, XRP, DOGE, ADA, AVAX, LINK, DOT, LTC, TRX, ATOM, NEAR, SUI; chosen for
+liquidity, all listed today, so a mild survivorship bias). Window 2025-11-15 to 2026-11-14 (364 days).
+Buy-and-hold over the same window, for context: equal-weight -37.8%, BTC -27.8%.
 
 | Run | Return | Trades | Win rate | Profit factor | Max drawdown | Sharpe | Fees |
 |---|---|---|---|---|---|---|---|
-| 4h, default costs | -36.0% | 739 | 40.7% | 0.88 | 56.7% | -0.53 | 1,256 |
-| 1h, default costs | -96.6% | 2,583 | 39.1% | 0.73 | 96.7% | -3.59 | 2,648 |
-| 4h, zero costs | -7.3% | 739 | 40.9% | 0.98 | 49.5% | 0.14 | 0 |
+| 4h, default costs | -30.9% | 740 | 41.1% | 0.90 | 55.2% | -0.39 | 1,301 |
+| 1h, default costs | -96.9% | 2,503 | 39.1% | 0.68 | 97.0% | -3.92 | 2,204 |
+| 4h, zero costs | -1.4% | 740 | 41.2% | 1.00 | 48.7% | 0.25 | 0 |
+
+**Whole universe** (519 symbols with candles in the window), 4h, default costs. Window 2025-11-15 to 2026-11-22
+(372 days; the run of Nov 22 2026): **-0.9%**, 1,269 trades, win rate 43.4%, profit factor 1.00, max drawdown 34.1%,
+Sharpe 0.26, fees 1,653. Longs +1,496 (578 trades) and shorts -1,585 (691 trades). Targets were hit on 40.3% of the
+trades that ended at a stop or target (454 of 1,127), against about 40% for chance with these distances.
 
 What it says:
 
-- **No gross edge.** With zero costs the win rate (40.9%) is at the 40% break-even of a 2 ATR stop against a 3 ATR target, and the
-  average R is +0.010. Stops average -0.999 R and targets +1.503 R with costs off, which also confirms the sizing and fill arithmetic.
-- **Costs decide the outcome.** Fees and slippage cost about 29 points on 4h (-7% to -36%), roughly 0.05 R per trade, and more on 1h
-  because stops are tighter in percentage terms. A signal must earn more than this per trade before it is worth anything.
-- **This is a floor, not a target.** A model that merely beats this baseline has not shown an edge: the ship gate also requires a
-  positive result after costs with a confidence interval (`docs/MODELING.md`).
-- **Do not tune on this year.** Longs lost and shorts won even at zero cost (-4,312 and +3,579). That describes one year in one regime;
-  choosing short-only from it would be fitting to the past.
+- **No gross edge.** With zero costs the 15-symbol 4h run is flat (-1.4%, profit factor 1.00, average R +0.018), and the
+  win rate (41.2%) is at the 40% break-even of a 2 ATR stop against a 3 ATR target. Stops average -0.999 R and targets
+  +1.502 R with costs off, which also confirms the sizing and fill arithmetic.
+- **Costs decide the outcome on the liquid symbols.** Fees and slippage move 4h from -1.4% to -30.9%, about 0.05 R per
+  trade, and cost more on 1h because stops are tighter in percentage terms (-96.9%). A signal must earn more than this
+  per trade before it is worth anything.
+- **The whole universe loses far less at the same costs (-0.9%)** because volatile altcoins have wider stops in
+  percent, so the same fees and slippage are a smaller share of each unit of risk. That is a cost effect, not skill:
+  profit factor is still 1.00 and the hit rate is at chance.
+- **This is a floor, not a target.** A model that merely beats this baseline has not shown an edge: the ship gate also
+  requires a positive result after costs with a confidence interval (`docs/MODELING.md`).
+- **Do not tune on this year.** Longs lost and shorts won even at zero cost (-3,929 and +3,789 on 15 symbols). That
+  describes one year in one regime (the benchmarks fell 28% to 38%); choosing short-only from it would be fitting to
+  the past.
 
-Reproduce (the report now also prints a buy-and-hold line for context):
+Reproduce:
 
 ```bash
-python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto \
-  --symbols BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,DOTUSDT,LTCUSDT,TRXUSDT,ATOMUSDT,NEARUSDT,SUIUSDT
+SYMS=BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,DOTUSDT,LTCUSDT,TRXUSDT,ATOMUSDT,NEARUSDT,SUIUSDT
+python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS
+python tools/run_backtest.py --timeframe 1h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS
+python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS \
+  --taker-fee 0 --maker-fee 0 --slippage 0
+python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --universe usdt-perp-crypto      # whole universe
 ```
+
+### History of the numbers (why earlier figures were wrong)
+
+| Date | Run | 4h result | Max concurrent positions |
+|---|---|---|---|
+| Nov 14 | 15 symbols, original engine | -36.0% (1h -96.6%, zero costs -7.3%) | not measured |
+| Nov 22 | whole universe, original engine | **+505.7%** | 64 |
+| Nov 22 | whole universe, after fix 1 | +135.8% | 18 |
+| Nov 23 | whole universe, after fix 2 | **-0.9%** | 10 |
+| Nov 24 | 15 symbols, corrected engine | -30.9% (1h -96.9%, zero costs -1.4%) | n/a |
+
+The +506% was not real. A single crash bar (2026-01-19 00:00 UTC) opened 54 positions with a cap of 10, mostly shorts
+that hit their target within the bar, and that one day produced about a fifth of the year's profit. Two leaks of the
+cap caused it:
+
+1. A position that stopped out or hit its target inside its own entry bar was closed before the next entry of the same
+   bar was made, which freed its slot. Fixed by opening all of a bar's entries first.
+2. Positions carried into a bar that exit during it freed their slots for entries made at that bar's open, although they
+   were still open then. Fixed by holding their slot and margin for the bar.
+
+The paper trader had a third form of the same flaw: orders waiting out the latency window were not counted, so a burst
+of signals from one candle close all saw an empty book. `RiskEngine.assess` now counts pending entries
+(`PaperExchange.pending_entry_count`). Regression tests: `tests/test_position_cap.py` and two end-to-end tests in
+`tests/test_paper_service.py`.
+
+The 15-symbol numbers moved only a little between Nov 14 and Nov 24 (-36.0% to -30.9%, zero cost -7.3% to -1.4%): with
+only 15 symbols a crowded bar is rare, and the other change since Nov 14 is the target-gap fill noted above.
+
+### Sanity checks for any new result
+
+Cheap checks that would have caught the leaks:
+
+```python
+# max concurrent positions must not exceed --max-positions
+import csv
+ev = []
+for r in csv.DictReader(open("trades.csv")):
+    ev += [(int(r["entry_time_ms"]), 1), (int(r["exit_time_ms"]), -1)]
+ev.sort(key=lambda e: (e[0], e[1]))
+cur = mx = 0
+for _, d in ev:
+    cur += d
+    mx = max(mx, cur)
+print("max concurrent positions:", mx)
+```
+
+- With costs off, stops should average about -1 R and targets about +1.5 R (2 ATR stop, 3 ATR target).
+- A result far from the +-5% range on a year of a no-edge strategy deserves a hunt for the cause before it deserves a
+  celebration; look at the best day or bar first.
+- Profit concentrated in one bar or one day is a red flag.
 
 ## Known limits (read before trusting a number)
 
 1. **Funding history is short.** The `funding_rates` table holds only what the collector saw live. Earlier
-   settlements use the assumed rate (default 0.01% per 8 h). The report states how many were stored vs assumed.
+   settlements use the assumed rate (default 0.01% per 8 h): about 68 of 6,130 settlements are stored in the
+   15-symbol 4h run and about 700 of 11,400 in the whole-universe run. Real rates on small caps can be strongly
+   negative or positive (CYBERUSDT paid -0.3% to -0.5% per 4 h in Nov 2026), so funding is mostly unmodelled. Backfilling
+   exact per-settlement history from `/fapi/v1/fundingRate` is on the Phase 3 checklist.
 2. **Liquidation uses last-price highs/lows**, Binance uses mark price. Mark-price candles exist after the backfill;
    switching is on the Phase 3 checklist.
 3. **Bar resolution.** Intrabar order is unknowable from OHLC; the pessimistic rules bias results *down*, not up.
@@ -116,6 +208,10 @@ python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --end 2026-11-14 
 5. **No market impact.** Slippage is a fixed fraction; fine for liquid symbols, optimistic for thin ones at size.
 6. **Sharpe** needs at least 30 days of equity history; below that the report says so instead of printing a number.
 7. Gaps in stored candles are counted and warned about. The engine does not invent bars.
+8. **Correlated positions.** Ten simultaneous altcoin positions behave much like one large bet on the market's direction.
+   Per-group exposure limits belong to Phase 5.
+9. **Backtest versus paper.** The paper trader fills about a minute after a bar closes (it is driven by mark-price events
+   and a 300 ms latency), not at the next bar's open, and approximates funding from the funding polls.
 
 ## Reading the result
 
