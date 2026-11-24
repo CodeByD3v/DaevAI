@@ -154,6 +154,11 @@ class PaperTradingService:
 
     # ── event handlers ──────────────────────────────────────────────────────
 
+    def restrict_to(self, names: frozenset[str]) -> None:
+        """Trade only these symbols, on top of any symbols given at construction."""
+        self._allowed = names if self._allowed is None else self._allowed & names
+        log.info("paper_trading.universe", symbols=len(self._allowed))
+
     async def on_symbols(self, event: SymbolsRefreshedEvent) -> None:
         for s in event.symbols:
             if s.is_active:

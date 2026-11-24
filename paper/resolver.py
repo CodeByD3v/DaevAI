@@ -60,7 +60,9 @@ def _row(
     sig: SignalRow, outcome: str, entry: float | None, entry_ms: int | None, exit_px: float | None,
     exit_ms: int | None, r: float | None, now_ms: int,
 ) -> OutcomeRow:
-    d = lambda v: None if v is None else Decimal(str(v))
+    def d(v: object) -> Decimal | None:
+        return None if v is None else Decimal(str(v))
+
     return OutcomeRow(
         signal_id=sig.signal_id, outcome=outcome, entry_price=d(entry), entry_ms=entry_ms,
         exit_price=d(exit_px), exit_ms=exit_ms, net_pnl=None, r_multiple=r, fees=None, funding=None,

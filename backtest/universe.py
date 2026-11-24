@@ -82,3 +82,16 @@ async def select_universe(db: Database, wanted: Iterable[str], universe: str) ->
             res = await session.execute(_SYMBOLS_SQL, {"symbols": names[i : i + 200]})
             rows.extend((r[0], r[1], r[2], r[3]) for r in res.all())
     return partition_symbols(names, rows, universe)
+
+
+_ALL_SQL = text("SELECT symbol, contract_type, quote_asset, underlying_type FROM symbols")
+
+
+async def universe_members(db: Database, universe: str) -> list[str]:
+    """Every symbol in the ``symbols`` table that belongs to ``universe`` (sorted).
+
+    Paper and live trading use this so they trade the same set the backtest was run on.
+    """
+    async with db.session() as session:
+        rows = [(r[0], r[1], r[2], r[3]) for r in (await session.execute(_ALL_SQL)).all()]
+    return partition_symbols([r[0] for r in rows], rows, universe).selected

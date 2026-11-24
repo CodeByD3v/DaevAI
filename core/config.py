@@ -99,6 +99,7 @@ class Settings(BaseSettings):
     # candles (no orders ever reach Binance). Refused when ENVIRONMENT=live.
     paper_trading_enabled: bool = False
     paper_timeframe: str = "1h"
+    paper_universe: str = "usdt-perp-crypto"   # same rule as the backtester; "all" trades every symbol
     paper_symbols: str = ""              # comma-separated; empty = every symbol the collector sees
     paper_initial_balance: float = 10000.0
     paper_risk_per_trade: float = 0.01

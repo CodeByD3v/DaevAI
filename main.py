@@ -59,6 +59,7 @@ async def _periodic_health_logger(runtime: Runtime) -> None:
 def _build_paper_service(config, database, event_bus):  # type: ignore[no-untyped-def]
     """Assemble the paper trading chain. Imports are local so a collector-only run loads none of it."""
     from backtest.data import load_bars
+    from backtest.universe import universe_members
     from core.config import Environment
     from paper.exchange import PaperConfig, PaperExchange
     from paper.service import PaperTradingService
@@ -90,12 +91,17 @@ def _build_paper_service(config, database, event_bus):  # type: ignore[no-untype
         # Recent stored closed candles, so indicators are ready at the first live bar. Runs inside
         # the service's start(), which is before the market service starts.
         end = int(time.time() * 1000) // bar_ms * bar_ms
-        return await load_bars(database, config.paper_timeframe, end - 120 * bar_ms, end, symbols)
+        members = await universe_members(database, config.paper_universe)
+        if symbols:
+            members = [m for m in members if m in set(symbols)]
+        service.restrict_to(frozenset(members))
+        return await load_bars(database, config.paper_timeframe, end - 120 * bar_ms, end, members)
 
-    return PaperTradingService(
+    service = PaperTradingService(
         event_bus, exchange, EmaCrossStrategy(), RiskEngine(limits), PostgresSignalStore(database),
         timeframe=config.paper_timeframe, symbols=symbols, warmup_loader=warmup_loader,
     )
+    return service
 
 
 async def run() -> None:

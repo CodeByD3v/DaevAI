@@ -340,3 +340,27 @@ async def test_a_slot_is_free_again_once_a_position_closes():
     await w.price("AAAUSDT", 111)             # A hits its target and closes
     await w.candle("CCCUSDT", 2, 100)         # a slot is free again
     assert w.signals.signals["sig4"].status == SIGNAL_ORDERED
+
+
+async def test_restrict_to_limits_trading_to_the_given_symbols():
+    syms = ("AAAUSDT", "TSLAUSDT")
+    w = World({("AAAUSDT", 0): long_intent(), ("TSLAUSDT", 0): long_intent()}, symbols=syms)
+    await w.start()
+    w.service.restrict_to(frozenset({"AAAUSDT"}))
+    for s in syms:
+        await w.price(s, 100)
+    for s in syms:
+        await w.candle(s, 0, 100)
+    assert [row.symbol for row in w.signals.signals.values()] == ["AAAUSDT"]
+
+
+async def test_restrict_to_intersects_with_the_configured_symbols():
+    syms = ("AAAUSDT", "BBBUSDT", "CCCUSDT")
+    w = World({(s, 0): long_intent() for s in syms}, symbols=syms, allowed=["AAAUSDT", "BBBUSDT"])
+    await w.start()
+    w.service.restrict_to(frozenset({"BBBUSDT", "CCCUSDT"}))
+    for s in syms:
+        await w.price(s, 100)
+    for s in syms:
+        await w.candle(s, 0, 100)
+    assert [row.symbol for row in w.signals.signals.values()] == ["BBBUSDT"]

@@ -236,27 +236,27 @@ class Backtester:
         for pos, bar in opened:
             self._process(pos, bar, bar_end, entry_bar=True)
 
-    def _open(self, sym: str, bar: Bar, intent: TradeIntent, t: int, bar_end: int) -> "_Position | None":
+    def _open(self, sym: str, bar: Bar, intent: TradeIntent, t: int, bar_end: int) -> _Position | None:
         cfg = self.config
         sign = 1 if intent.direction is Direction.LONG else -1
         if len(self._positions) + self._held_slots >= cfg.max_positions:
             self._skipped["max_positions"] += 1
-            return
+            return None
         entry = self._slipped(bar.open, sign)
         stop_distance = sign * (entry - intent.stop_loss)
         if stop_distance <= 0:
             self._skipped["invalid_stop"] += 1
-            return
+            return None
         if intent.take_profit is not None and sign * (intent.take_profit - entry) <= 0:
             self._skipped["invalid_target"] += 1
-            return
+            return None
 
         sized = size_position(
             self._equity(), self._used_margin() + self._held_margin, entry, stop_distance, self._limits,
         )
         if sized is None:
             self._skipped["no_margin"] += 1
-            return
+            return None
         quantity, risk_amount, notional = sized.quantity, sized.risk_amount, sized.notional
 
         margin = notional / cfg.leverage
