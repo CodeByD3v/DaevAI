@@ -308,10 +308,21 @@ async def test_stop_wins_over_an_exit_order_still_in_flight():
     await px(ex, "100", clock.t)
     await ex.place_order(order())
     await px(ex, "100", clock.t + 600)                      # entry filled
+    clock.t += 600                                            # order timestamp follows the latest mark
     await ex.close_position("AAAUSDT", "o1:manual")           # exit now pending behind 500 ms latency
     await px(ex, "94", clock.t + 200)                         # stop crossed before it fills (due at +500)
     closed = bus.of(PositionClosedEvent)
     assert len(closed) == 1 and closed[0].reason == STOP
+
+
+async def test_out_of_order_mark_does_not_replace_current_mark():
+    ex, _bus, clock = make()
+    await px(ex, "100", clock.t)
+    await px(ex, "94", clock.t + 200)
+    await px(ex, "120", clock.t + 100)
+    assert ex.mark_timestamp_ms("AAAUSDT") == clock.t + 200
+    assert ex._marks["AAAUSDT"] == D("94")
+    assert ex.stats["out_of_order_marks_ignored"] == 1
 
 
 async def test_failed_state_save_is_flagged_not_hidden():

@@ -18,13 +18,45 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.backfill_history import (
+    RequestBudget,
+    ResumeCheckpoint,
     _backfill_symbol,
     _parse_date,
     _parse_klines,
     _parse_mark_price_klines,
+    estimate_request_weight,
     expected_bar_count,
     plan_missing_ranges,
 )
+
+
+def test_repair_estimate_is_an_upper_bound_of_full_kline_pages() -> None:
+    assert estimate_request_weight(0) == 0
+    assert estimate_request_weight(1) == 10
+    assert estimate_request_weight(1500) == 10
+    assert estimate_request_weight(1501) == 20
+
+
+def test_request_budget_never_reserves_past_its_limit() -> None:
+    budget = RequestBudget(20)
+    assert budget.reserve(10)
+    assert budget.reserve(10)
+    assert not budget.reserve(10)
+    assert budget.used == 20 and budget.exhausted
+
+
+def test_resume_checkpoint_is_atomic_and_bound_to_a_fixed_window(tmp_path: Path) -> None:
+    path = tmp_path / "repair.json"
+    signature = {"timeframe": "4h", "start_ms": 1, "end_ms": 2}
+    first = ResumeCheckpoint(path, signature)
+    assert first.cursor("BTCUSDT", 1) == 1
+    first.advance("BTCUSDT", 1, 2)
+
+    resumed = ResumeCheckpoint(path, signature)
+    assert resumed.cursor("BTCUSDT", 1) == 2
+    assert not path.with_suffix(".json.tmp").exists()
+    with pytest.raises(ValueError, match="checkpoint arguments differ"):
+        ResumeCheckpoint(path, {"timeframe": "1m", "start_ms": 1, "end_ms": 2})
 
 
 class TestParseDate:

@@ -4,6 +4,7 @@ migration and the backfill --overwrite guard."""
 from __future__ import annotations
 
 import importlib.util
+import time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -123,7 +124,7 @@ class TestStorage:
             assert (cols[name].type.precision, cols[name].type.scale) == (38, 10)  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
-    async def test_default_upsert_does_nothing_on_conflict_overwrite_updates(self) -> None:
+    async def test_default_upsert_uses_quality_and_source_precedence(self) -> None:
         captured: list[str] = []
 
         class _Session:
@@ -132,7 +133,10 @@ class TestStorage:
 
         await repository.upsert_candles(_Session(), [_1m(0)])  # type: ignore[arg-type]
         await repository.upsert_candles(_Session(), [_1m(0)], overwrite=True)  # type: ignore[arg-type]
-        assert "DO NOTHING" in captured[0] and "taker_buy_volume" in captured[0]
+        assert "DO UPDATE SET" in captured[0]
+        assert "WHERE" in captured[0] and "candles.quality" in captured[0]
+        assert "candles.provenance" in captured[0]
+        assert "taker_buy_volume = excluded.taker_buy_volume" in captured[0]
         assert "DO UPDATE SET" in captured[1]
         assert "taker_buy_volume = excluded.taker_buy_volume" in captured[1]
         assert "taker_buy_quote_volume = excluded.taker_buy_quote_volume" in captured[1]
@@ -141,7 +145,7 @@ class TestStorage:
         assert "open_time_ms = excluded" not in captured[1]
 
     @pytest.mark.asyncio
-    async def test_recovered_observation_repairs_existing_row_without_overwrite_flag(self) -> None:
+    async def test_recovered_observation_uses_quality_guard_without_overwrite_flag(self) -> None:
         captured: list[str] = []
 
         class _Session:
@@ -152,11 +156,12 @@ class TestStorage:
         await repository.upsert_candles(_Session(), [recovered])  # type: ignore[arg-type]
         assert len(captured) == 1
         assert "DO UPDATE SET" in captured[0]
+        assert "WHERE" in captured[0] and "CASE" in captured[0]
         assert "quality = excluded.quality" in captured[0]
         assert "recovered = excluded.recovered" in captured[0]
 
     @pytest.mark.asyncio
-    async def test_manual_rest_backfill_keeps_the_overwrite_guard(self) -> None:
+    async def test_manual_rest_backfill_can_upgrade_quality_but_not_equal_source(self) -> None:
         captured: list[str] = []
 
         class _Session:
@@ -169,7 +174,100 @@ class TestStorage:
         })
         await repository.upsert_candles(_Session(), [manual_backfill])  # type: ignore[arg-type]
         assert len(captured) == 1
-        assert "DO NOTHING" in captured[0]
+        assert "DO UPDATE SET" in captured[0]
+        assert "WHERE" in captured[0]
+
+    @pytest.mark.asyncio
+    async def test_duplicate_primary_keys_are_reduced_before_batch_upsert(self) -> None:
+        captured: list[tuple[str, dict[str, object]]] = []
+
+        class _Session:
+            async def execute(self, stmt) -> None:
+                compiled = stmt.compile(dialect=postgresql.dialect())
+                captured.append((str(compiled), compiled.params))
+
+        partial = _1m(0).model_copy(update={"quality": CandleQuality.INCOMPLETE})
+        authoritative = _1m(0).model_copy(update={"provenance": CandleProvenance.REST_BACKFILL})
+        attempted = await repository.upsert_candles(_Session(), [partial, authoritative])  # type: ignore[arg-type]
+        assert attempted == 1
+        assert captured[0][0].count("VALUES") == 1
+        assert CandleProvenance.REST_BACKFILL.value in captured[0][1].values()
+
+    @pytest.mark.skipif(
+        __import__("os").environ.get("DAEVAI_RUN_DB_TESTS") != "1",
+        reason="opt-in PostgreSQL integration test; set DAEVAI_RUN_DB_TESTS=1 with a migrated test DB",
+    )
+    @pytest.mark.asyncio
+    async def test_postgres_quality_and_provenance_conflicts(self) -> None:
+        from uuid import uuid4
+
+        from sqlalchemy import select
+
+        from core.config import get_config
+        from core.database import Database
+
+        db = Database(get_config().resolved_database_url)
+        await db.start()
+        symbol = f"R01{uuid4().hex[:12].upper()}"
+        open_time_ms = int(time.time() * 1000) // 60_000 * 60_000 - 60_000
+        try:
+            async with db.session() as session:
+                try:
+                    from storage.partitions import ensure_partitions_covering
+
+                    await ensure_partitions_covering(
+                        session, table="candles", start_ms=open_time_ms, end_ms=open_time_ms + 60_000,
+                    )
+                    incomplete = _1m(open_time_ms // 60_000).model_copy(update={
+                        "symbol": symbol, "quality": CandleQuality.INCOMPLETE,
+                        "provenance": CandleProvenance.WEBSOCKET,
+                    })
+                    complete = incomplete.model_copy(update={"quality": CandleQuality.COMPLETE})
+                    await repository.upsert_candles(session, [incomplete, complete])
+                    row = await session.scalar(select(CandleRecord).where(
+                        CandleRecord.symbol == symbol, CandleRecord.timeframe == "1m",
+                        CandleRecord.open_time_ms == open_time_ms,
+                    ).execution_options(populate_existing=True))
+                    assert row is not None and row.quality == CandleQuality.COMPLETE.value
+
+                    recovered_incomplete = incomplete.model_copy(update={
+                        "recovered": True, "provenance": CandleProvenance.REST_BACKFILL,
+                    })
+                    await repository.upsert_candles(session, [recovered_incomplete])
+                    row = await session.scalar(select(CandleRecord).where(
+                        CandleRecord.symbol == symbol,
+                    ).execution_options(populate_existing=True))
+                    assert row is not None and row.quality == CandleQuality.COMPLETE.value
+
+                    rest_complete = complete.model_copy(update={
+                        "provenance": CandleProvenance.REST_BACKFILL,
+                        "close": Decimal(3), "high": Decimal(3),
+                    })
+                    await repository.upsert_candles(session, [rest_complete])
+                    row = await session.scalar(select(CandleRecord).where(
+                        CandleRecord.symbol == symbol,
+                    ).execution_options(populate_existing=True))
+                    assert row is not None and row.close == Decimal(3)
+
+                    websocket_conflict = complete.model_copy(update={
+                        "close": Decimal(4), "high": Decimal(4),
+                    })
+                    await repository.upsert_candles(session, [websocket_conflict], overwrite=True)
+                    row = await session.scalar(select(CandleRecord).where(
+                        CandleRecord.symbol == symbol,
+                    ).execution_options(populate_existing=True))
+                    assert row is not None and row.close == Decimal(3)
+
+                    operator_repair = rest_complete.model_copy(update={"close": Decimal(5), "high": Decimal(5)})
+                    await repository.upsert_candles(session, [operator_repair], overwrite=True)
+                    row = await session.scalar(select(CandleRecord).where(
+                        CandleRecord.symbol == symbol,
+                    ).execution_options(populate_existing=True))
+                    assert row is not None and row.close == Decimal(5)
+                finally:
+                    await session.rollback()
+        finally:
+            await db.stop()
 
 
 class TestMigration:

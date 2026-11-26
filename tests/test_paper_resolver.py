@@ -52,8 +52,9 @@ def test_not_enough_bars_returns_none():
     assert resolve_signal(sig(), [], H, 0) is None
 
 
-def test_late_first_bar_is_no_entry():
-    assert resolve_signal(sig(), [bar(5, 100, 101, 99, 100)], H, 0).outcome == "NO_ENTRY"
+def test_late_first_bar_is_unresolved():
+    # A single observed bar cannot establish whether an earlier entry window was complete.
+    assert resolve_signal(sig(), [bar(5, 100, 101, 99, 100)], H, 0) is None
 
 
 def test_touching_the_target_is_not_a_fill():

@@ -27,6 +27,10 @@ def resolve_signal(
     after = [b for b in bars if b.open_time_ms >= sig.created_ms]
     if not after:
         return None
+    expected_entry_open = -(-sig.created_ms // bar_ms) * bar_ms
+    if after[0].open_time_ms != expected_entry_open:
+        # A missing entry observation cannot be called a verified NO_ENTRY.
+        return None
     long = sig.direction.upper() in ("LONG", "BUY")
     entry_bar = after[0]
     if entry_bar.open_time_ms - sig.created_ms > entry_window_bars * bar_ms:
@@ -42,7 +46,13 @@ def resolve_signal(
         r = ((px - entry) if long else (entry - px)) / risk
         return _row(sig, outcome, entry, entry_bar.open_time_ms, px, ms, r, now_ms)
 
+    previous_open: int | None = None
     for held, b in enumerate(after, start=1):
+        if previous_open is not None and b.open_time_ms - previous_open != bar_ms:
+            # Leave the signal unresolved; a candle-only outcome cannot be
+            # verified across an unknown interval.
+            return None
+        previous_open = b.open_time_ms
         stop_hit = b.low <= stop if long else b.high >= stop
         target_hit = target is not None and (b.high > target if long else b.low < target)  # must trade PAST it
         end_ms = b.open_time_ms + bar_ms

@@ -20,7 +20,7 @@ import json
 import math
 import sys
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,11 +34,12 @@ from backtest.models import BacktestConfig, BacktestResult
 from backtest.universe import UNIVERSES, UniverseSelection, select_universe
 from core.config import get_config
 from core.database import Database
+from strategy.base import BarContinuityError
 from strategy.ema_cross import EmaCrossStrategy
 
 
 def _parse_day(value: str) -> int:
-    return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
+    return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000)
 
 
 def format_report(m: dict[str, object], assumptions: BacktestConfig, universe: UniverseSelection | None = None) -> str:
@@ -137,7 +138,7 @@ async def run(args: argparse.Namespace) -> int:
         assumed_funding_8h=args.assumed_funding,
     )
     start_ms = _parse_day(args.start)
-    end_ms = _parse_day(args.end) if args.end else int(datetime.now(timezone.utc).timestamp() * 1000)
+    end_ms = _parse_day(args.end) if args.end else int(datetime.now(UTC).timestamp() * 1000)
     symbols = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols and args.symbols.lower() != "all" else None
 
     strategy = EmaCrossStrategy(fast=args.fast, slow=args.slow, stop_atr=args.stop_atr, target_atr=args.target_atr,
@@ -153,7 +154,11 @@ async def run(args: argparse.Namespace) -> int:
         if not selection.selected:
             print("No symbols left after applying the universe filter.", file=sys.stderr)
             return 1
-        bars = await load_bars(db, args.timeframe, load_start_ms, end_ms, selection.selected)
+        try:
+            bars = await load_bars(db, args.timeframe, load_start_ms, end_ms, selection.selected)
+        except BarContinuityError as exc:
+            print(f"Refusing an unverified research run: {exc}", file=sys.stderr)
+            return 2
         if not bars:
             print("No candles found for that window and timeframe.", file=sys.stderr)
             return 1

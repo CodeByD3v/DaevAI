@@ -143,6 +143,7 @@ class PaperExchange:
             liquidation_fee=self.config.liquidation_fee,
         )
         self._marks: dict[str, Decimal] = {}
+        self._mark_times: dict[str, int] = {}
         self._specs: dict[str, Symbol] = {}
         self._orders: dict[str, _PaperOrder] = {}
         self._pending: dict[str, list[_PaperOrder]] = defaultdict(list)
@@ -282,12 +283,21 @@ class PaperExchange:
                 return p
         return None
 
+    def mark_timestamp_ms(self, symbol: str) -> int | None:
+        """Timestamp of the latest accepted positive mark observation."""
+        return self._mark_times.get(symbol)
+
     # ── the price clock ─────────────────────────────────────────────────────
 
     async def process_price(self, symbol: str, price: Decimal, ts_ms: int) -> None:
         if price <= 0:
             return
+        previous_ms = self._mark_times.get(symbol)
+        if previous_ms is not None and ts_ms < previous_ms:
+            self.stats["out_of_order_marks_ignored"] += 1
+            return
         self._marks[symbol] = price
+        self._mark_times[symbol] = ts_ms
         pending = self._pending.get(symbol)
         if pending:
             for order in list(pending):

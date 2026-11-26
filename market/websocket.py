@@ -117,7 +117,7 @@ class _StreamGapTracker:
             self.started_ms = int(time.time() * 1000)
             self.reason = reason[:200]
 
-    async def close(self, *, unresolved: bool = False) -> None:
+    async def close(self) -> None:
         if self.started_ms is None:
             return
         ended_ms = int(time.time() * 1000)
@@ -126,7 +126,10 @@ class _StreamGapTracker:
         self.reason = ""
         for stream in self.streams:
             recoverable = stream == "kline_1m"
-            status = "UNRESOLVED" if unresolved else ("PENDING" if recoverable else "NOT_RECOVERABLE")
+            # Reconnection closes the outage window; it does not prove that
+            # lost klines were reconstructed. Startup/manual reconciliation
+            # must explicitly advance this record later.
+            status = "UNRESOLVED" if recoverable else "NOT_RECOVERABLE"
             try:
                 await self._event_bus.publish(StreamGapEvent(
                     stream=stream,
@@ -262,7 +265,7 @@ class _ConnectionGroup:
             self._task = None
         self._connected = False
         if record_unresolved_gap:
-            await self._gap_tracker.close(unresolved=True)
+            await self._gap_tracker.close()
         logger.info("connection_group.stopped", group_id=self._group_id)
 
     async def force_reconnect(self, reason: str = "stale_no_data") -> None:
@@ -661,7 +664,7 @@ class _MarkPriceStream:
             self._task = None
         self._connected = False
         if record_unresolved_gap:
-            await self._gap_tracker.close(unresolved=True)
+            await self._gap_tracker.close()
         logger.info("mark_price_stream.stopped")
 
     async def force_reconnect(self, reason: str = "stale_no_data") -> None:
@@ -914,7 +917,7 @@ class _LiquidationStream:
             self._task = None
         self._connected = False
         if record_unresolved_gap:
-            await self._close_gap(unresolved=True)
+            await self._close_gap()
         logger.info(
             "liquidation_stream.stopped",
             published=self.published_count, gaps=self.gaps_recorded,
@@ -987,7 +990,7 @@ class _LiquidationStream:
             self._gap_started_ms = int(time.time() * 1000)
             self._gap_reason = reason[:200]
 
-    async def _close_gap(self, *, unresolved: bool = False) -> None:
+    async def _close_gap(self) -> None:
         """The stream is connected again: publish the gap that just ended.
         Never raises -- losing a gap record must not break the stream."""
         started = self._gap_started_ms
@@ -1002,7 +1005,7 @@ class _LiquidationStream:
                 StreamGapEvent(
                     stream=_LIQUIDATION_GAP_NAME, started_ms=started, ended_ms=ended,
                     reason=reason, connection_id=self._connection_id, recoverable=False,
-                    recovery_status="UNRESOLVED" if unresolved else "NOT_RECOVERABLE", timestamp_ms=ended,
+                    recovery_status="NOT_RECOVERABLE", timestamp_ms=ended,
                 )
             )
             self.gaps_recorded += 1

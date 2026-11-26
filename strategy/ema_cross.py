@@ -48,6 +48,10 @@ class EmaCrossStrategy:
         if self.atr_period < 1 or self.stop_atr <= 0 or self.target_atr <= 0:
             raise ValueError("atr_period, stop_atr and target_atr must be positive")
 
+    def reset(self, symbol: str) -> None:
+        """Drop indicator state after a verified time-series discontinuity."""
+        self._state.pop(symbol, None)
+
     @property
     def warmup_bars(self) -> int:
         return max(self.slow, self.atr_period) + 1

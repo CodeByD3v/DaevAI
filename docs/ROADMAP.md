@@ -346,13 +346,16 @@ the remaining item is a multi-day run on the server.
 - [x] Persist explicit candle quality, constituent counts and provenance; migrated legacy candles remain `UNKNOWN` until checked against Binance.
 - [x] Deduplicate 1m constituents by open time, order OHLC by timestamp, and emit missing-minute bars as `INCOMPLETE` only after the late-arrival grace period.
 - [x] Gate paper decisions and backtests to `COMPLETE` candles; replay recovered bars for indicator warmup and held-bar accounting without creating retroactive entries.
-- [x] Recover a bounded recent 1m window at startup under a 1,000 request-weight budget; record recovery status and publish a startup-recovery gap summary.
-- [x] Record disconnect windows for aggTrade, 1m kline, mark-price and liquidation streams with connection identity and recovery status.
+- [x] Recover a bounded recent 1m window, then perform a post-socket handoff inside the same 1,000 request-weight cap; reserve 250 units for handoff and degrade readiness when coverage is partial.
+- [x] Keep runtime kline outages `UNRESOLVED` until verified repair advances their status; mark trade, mark-price and liquidation outages `NOT_RECOVERABLE`.
 - [x] Keep existing positions monitored by mark price and count their candle expiry even when their symbol is outside the current allowed-entry universe.
+- [x] Persist a separate per-position held-bar cursor; suppress stale entry intents and require a fresh post-deadline mark for time expiry.
+- [x] Fail closed on internal gaps in research inputs and leave signal resolution unresolved across missing entry/holding bars.
+- [x] Provide resumable, request-budgeted historical verification with dry-run estimates, explicit coverage, and paper-warmup/4h-research profiles.
 - [x] Add bounded candle-quality, per-symbol freshness, recovery and stream-gap diagnostics to `deploy/deavai-status.sh`.
 - [ ] Apply migration `f4a1c9d2e730`, restart at a planned 4h boundary, and verify the first live recovery report and status output on the deployed host.
 
-**Status (2026-11-26):** P0-A implementation is local. The full test, Ruff and mypy results are recorded in the implementation handoff. No AWS/database migration or service restart has been performed. New paper outcomes after deployment begin a new evidence epoch; record its UTC start time before comparing results.
+**Status (2026-11-26):** Corrective implementation and local verification are in progress on `codex/phase-4-1-p0-a`; this is not an accepted review or deployment. The handoff records source checks, PostgreSQL migration validation, synthetic measurements, and remaining production-only verification. No AWS/database migration or service restart has been performed. After any eventual deployment, new paper outcomes begin a new evidence epoch; record its UTC start time before comparing results.
 
 ## Phase 5 — Risk & Portfolio Engine
 **Goal:** The gatekeeper that makes autonomous trading survivable.

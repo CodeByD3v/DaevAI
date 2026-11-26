@@ -42,6 +42,23 @@ class CandleProvenance(StrEnum):
     REST_BACKFILL = "REST_BACKFILL"
     RECOVERED = "RECOVERED"
 
+
+# A stored COMPLETE candle can be replaced only by an equally or more
+# authoritative observation. Same-quality/same-source conflicts use
+# first-writer-wins unless an operator explicitly requests repair.
+CANDLE_QUALITY_PRECEDENCE = {
+    CandleQuality.UNKNOWN.value: 0,
+    CandleQuality.INCOMPLETE.value: 1,
+    CandleQuality.COMPLETE.value: 2,
+}
+CANDLE_PROVENANCE_PRECEDENCE = {
+    CandleProvenance.UNKNOWN.value: 0,
+    CandleProvenance.AGGREGATED.value: 1,
+    CandleProvenance.WEBSOCKET.value: 2,
+    CandleProvenance.REST_BACKFILL.value: 3,
+    CandleProvenance.RECOVERED.value: 3,
+}
+
 class CandleClosedEvent(Event):
     """Emitted for a closed venue kline or an aggregated timeframe bar.
 

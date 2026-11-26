@@ -11,7 +11,7 @@ from sqlalchemy import bindparam, text
 
 from backtest.funding import settled_rates
 from core.database import Database
-from strategy.base import Bar
+from strategy.base import Bar, BarContinuityError, validate_contiguous_bars
 
 _SYMBOL_CHUNK = 40  # symbols per query, to keep memory bounded on a long period
 
@@ -26,7 +26,7 @@ _BARS_SQL = text(
 ).bindparams(bindparam("symbols", expanding=True))
 
 _SYMBOLS_SQL = text(
-    "SELECT DISTINCT symbol FROM candles WHERE timeframe = :tf AND quality = 'COMPLETE' "
+    "SELECT DISTINCT symbol FROM candles WHERE timeframe = :tf "
     "AND open_time_ms >= :start AND open_time_ms < :end ORDER BY 1"
 )
 
@@ -46,9 +46,15 @@ async def available_symbols(db: Database, timeframe: str, start_ms: int, end_ms:
 
 async def load_bars(
     db: Database, timeframe: str, start_ms: int, end_ms: int, symbols: list[str] | None = None,
+    *, require_contiguous: bool = True,
 ) -> dict[str, list[Bar]]:
-    """Closed candles in ``[start_ms, end_ms)`` per symbol, oldest first. ``symbols=None`` = every
-    symbol that has data in the window."""
+    """Closed candles in ``[start_ms, end_ms)`` per symbol, oldest first.
+
+    Research callers require continuity by default and fail closed if a
+    COMPLETE-only query reveals an internal missing interval. Paper warmup
+    may request ``require_contiguous=False`` because it takes only each
+    symbol's trailing contiguous run before restoring indicator state.
+    """
     wanted = symbols if symbols is not None else await available_symbols(db, timeframe, start_ms, end_ms)
     out: dict[str, list[Bar]] = {}
     for i in range(0, len(wanted), _SYMBOL_CHUNK):
@@ -61,6 +67,18 @@ async def load_bars(
             out.setdefault(sym, []).append(
                 Bar(int(t), float(o), float(h), float(low), float(c), float(v), None if tb is None else float(tb))
             )
+    if require_contiguous:
+        missing = sorted(set(wanted) - out.keys())
+        if missing:
+            raise BarContinuityError(
+                "no COMPLETE candles in the requested research interval for: " + ", ".join(missing[:10])
+            )
+    if require_contiguous:
+        from backtest.models import BacktestConfig
+
+        bar_ms = BacktestConfig(timeframe=timeframe).bar_ms
+        for symbol, bars in out.items():
+            validate_contiguous_bars(bars, bar_ms, symbol=symbol)
     return out
 
 

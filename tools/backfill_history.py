@@ -39,12 +39,15 @@ Usage:
     python tools/backfill_history.py --symbols all --timeframe 1m --days-back 7
     python tools/backfill_history.py --symbols BTCUSDT,ETHUSDT --timeframe 1h \\
         --data-type mark_price --start 2026-01-01
+    python tools/backfill_history.py --symbols all --profile paper-warmup --end 2026-11-26 --estimate
+    python tools/backfill_history.py --symbols all --profile research-4h --end 2026-11-26 --estimate
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 import time
 from datetime import UTC, datetime
@@ -92,6 +95,60 @@ _TIMEFRAME_MS = {
     "1h": 60 * 60_000,
     "4h": 4 * 60 * 60_000,
 }
+
+
+class RequestBudget:
+    """Per-run hard cap for Binance request weight; persisted pages remain resumable."""
+
+    def __init__(self, maximum: int | None) -> None:
+        if maximum is not None and maximum < _KLINES_WEIGHT:
+            raise ValueError(f"--max-request-weight must be at least {_KLINES_WEIGHT}")
+        self.maximum = maximum
+        self.used = 0
+        self.exhausted = False
+
+    def reserve(self, weight: int) -> bool:
+        if self.maximum is not None and self.used + weight > self.maximum:
+            self.exhausted = True
+            return False
+        self.used += weight
+        return True
+
+
+class ResumeCheckpoint:
+    """Small atomic page cursor file for a fixed, explicit repair window."""
+
+    def __init__(self, path: Path, signature: dict[str, object]) -> None:
+        self.path = path
+        self.signature = signature
+        self.cursors: dict[str, int] = {}
+        if path.exists():
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if saved.get("signature") != signature:
+                raise ValueError("checkpoint arguments differ; use the original window or a new --checkpoint path")
+            self.cursors = {str(k): int(v) for k, v in saved.get("cursors", {}).items()}
+
+    @staticmethod
+    def key(symbol: str, window_start_ms: int) -> str:
+        return f"{symbol}:{window_start_ms}"
+
+    def cursor(self, symbol: str, window_start_ms: int) -> int:
+        return self.cursors.get(self.key(symbol, window_start_ms), window_start_ms)
+
+    def advance(self, symbol: str, window_start_ms: int, next_open_ms: int) -> None:
+        self.cursors[self.key(symbol, window_start_ms)] = next_open_ms
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+        temporary.write_text(json.dumps({"signature": self.signature, "cursors": self.cursors}, indent=2),
+                             encoding="utf-8")
+        temporary.replace(self.path)
+
+
+def estimate_request_weight(bar_count: int) -> int:
+    """Upper bound for full Binance pages at the current 1,500-row page size."""
+    if bar_count <= 0:
+        return 0
+    return -(-bar_count // _PAGE_LIMIT) * _KLINES_WEIGHT
 
 
 def _parse_date(s: str) -> int:
@@ -228,13 +285,19 @@ async def _backfill_symbol(
     data_type: str = "candles",
     failures: list[str] | None = None,
     overwrite: bool = False,
+    request_budget: RequestBudget | None = None,
+    checkpoint: ResumeCheckpoint | None = None,
+    checkpoint_start_ms: int | None = None,
 ) -> int:
     path = _MARK_PRICE_KLINES_PATH if data_type == "mark_price" else _KLINES_PATH
     bar_ms = _TIMEFRAME_MS[timeframe]
     cursor = start_ms
+    original_start_ms = start_ms if checkpoint_start_ms is None else checkpoint_start_ms
     total_written = 0
 
     while cursor < end_ms:
+        if request_budget is not None and not request_budget.reserve(_KLINES_WEIGHT):
+            break
         try:
             raw = await rest_client.get(
                 path,
@@ -254,6 +317,8 @@ async def _backfill_symbol(
             break
 
         if not raw:
+            if checkpoint is not None:
+                checkpoint.advance(symbol, original_start_ms, end_ms)
             break
 
         # Separate variables per branch: the two parsers return different
@@ -279,6 +344,13 @@ async def _backfill_symbol(
             # returns a page that doesn't advance the cursor, so this
             # can't spin forever on a malformed/empty response.
             break
+        if checkpoint is not None:
+            # Each page is committed before the checkpoint moves. A short
+            # page means the venue has no more history in this window.
+            checkpoint.advance(
+                symbol, original_start_ms,
+                next_cursor if len(raw) >= _PAGE_LIMIT and next_cursor < end_ms else end_ms,
+            )
         cursor = next_cursor
 
         if len(raw) < _PAGE_LIMIT:
@@ -294,6 +366,11 @@ async def _backfill_symbol(
 async def run(args: argparse.Namespace) -> None:
     data_type = getattr(args, "data_type", "candles")
     overwrite = bool(getattr(args, "overwrite", False))
+    profile = getattr(args, "profile", None)
+    profile_key = profile if isinstance(profile, str) else ""
+    timeframe = getattr(args, "timeframe", None) or {
+        "paper-warmup": "1m", "research-4h": "4h",
+    }.get(profile_key, "1h")
     if overwrite and (data_type != "candles" or not args.start):
         print("--overwrite needs --data-type candles and an explicit --start (it replaces stored rows "
               "in that window with Binance's closed bars).", file=sys.stderr)
@@ -306,16 +383,34 @@ async def run(args: argparse.Namespace) -> None:
         print(f"Unsupported --data-type {data_type!r}. Choose from: {list(_DATA_TYPES)}", file=sys.stderr)
         sys.exit(2)
 
-    if args.timeframe not in _TIMEFRAME_MS:
-        print(f"Unsupported --timeframe {args.timeframe!r}. Choose from: {sorted(_TIMEFRAME_MS)}", file=sys.stderr)
+    if profile not in (None, "paper-warmup", "research-4h"):
+        print("--profile must be paper-warmup or research-4h", file=sys.stderr)
+        sys.exit(2)
+    if timeframe not in _TIMEFRAME_MS:
+        print(f"Unsupported --timeframe {timeframe!r}. Choose from: {sorted(_TIMEFRAME_MS)}", file=sys.stderr)
         sys.exit(2)
 
     end_ms = _parse_date(args.end) if args.end else int(time.time() * 1000)
     if args.start:
         start_ms = _parse_date(args.start)
+    elif profile == "paper-warmup":
+        start_ms = end_ms - 8 * 60 * 60 * 1000
+    elif profile == "research-4h":
+        start_ms = end_ms - 365 * 24 * 60 * 60 * 1000
     else:
         days_back = args.days_back or 30
         start_ms = end_ms - days_back * 24 * 60 * 60 * 1000
+
+    checkpoint_path = getattr(args, "checkpoint", None)
+    if checkpoint_path and not args.end:
+        print("--checkpoint requires a fixed --end so the same run can resume safely.", file=sys.stderr)
+        sys.exit(2)
+    max_request_weight = getattr(args, "max_request_weight", None)
+    try:
+        request_budget = RequestBudget(max_request_weight)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(2)
 
     database = Database(config.resolved_database_url)
     rest_client = BinanceRestClient(
@@ -337,16 +432,22 @@ async def run(args: argparse.Namespace) -> None:
             print("No symbols resolved -- nothing to backfill.", file=sys.stderr)
             sys.exit(1)
 
+        signature = {
+            "symbols": sorted(symbols), "timeframe": timeframe, "data_type": data_type,
+            "start_ms": start_ms, "end_ms": end_ms, "overwrite": overwrite,
+        }
+        checkpoint = ResumeCheckpoint(Path(checkpoint_path), signature) if checkpoint_path else None
+
         log.info(
             "backfill.starting",
             symbol_count=len(symbols),
-            timeframe=args.timeframe,
+            timeframe=timeframe,
             data_type=data_type,
             start=datetime.fromtimestamp(start_ms / 1000, tz=UTC).isoformat(),
             end=datetime.fromtimestamp(end_ms / 1000, tz=UTC).isoformat(),
         )
 
-        if data_type == "candles":
+        if data_type == "candles" and not getattr(args, "estimate", False):
             # `candles` is partitioned by month and the migration only
             # pre-creates a window around "now" -- a historical backfill
             # would otherwise fail on its first row outside that window.
@@ -354,14 +455,18 @@ async def run(args: argparse.Namespace) -> None:
             async with database.session() as session:
                 await ensure_partitions_covering(session, table="candles", start_ms=start_ms, end_ms=end_ms)
 
-        bar_ms = bar_ms_for(args.timeframe)
+        bar_ms = bar_ms_for(timeframe)
         first_bar, last_bar, expected = expected_bar_count(start_ms, end_ms, bar_ms)
         failures: list[str] = []
         incomplete: list[tuple[str, int]] = []
         grand_total = 0
-        for symbol in symbols:
-            if args.start:
-                # Forced window: fetch all of it, whatever is stored.
+        estimated_rows = 0
+        estimated_weight = 0
+        force_window = bool(args.start or profile)
+        for index, symbol in enumerate(symbols):
+            if force_window:
+                # Explicit/profile windows are verification windows, including
+                # UNKNOWN/INCOMPLETE rows within the stored range.
                 windows = [(start_ms, end_ms)]
             else:
                 # Database-first: ask what is stored, fetch only what's
@@ -373,27 +478,47 @@ async def run(args: argparse.Namespace) -> None:
                         )
                     else:
                         stored = await repository.get_candle_time_range(
-                            session, symbol=symbol, timeframe=args.timeframe,
+                            session, symbol=symbol, timeframe=timeframe,
                         )
                 windows = plan_missing_ranges(stored, start_ms, end_ms, bar_ms)
 
+            estimated_rows += sum(expected_bar_count(lo, hi, bar_ms)[2] for lo, hi in windows)
+            estimated_weight += sum(
+                estimate_request_weight(expected_bar_count(lo, hi, bar_ms)[2]) for lo, hi in windows
+            )
+
+            if getattr(args, "estimate", False):
+                continue
+
             for win_start, win_end in windows:
+                resume_start = checkpoint.cursor(symbol, win_start) if checkpoint is not None else win_start
+                if resume_start >= win_end:
+                    continue
                 grand_total += await _backfill_symbol(
                     rest_client, database,
-                    symbol=symbol, timeframe=args.timeframe,
-                    start_ms=win_start, end_ms=win_end, data_type=data_type, failures=failures,
-                    overwrite=overwrite,
+                    symbol=symbol, timeframe=timeframe,
+                    start_ms=resume_start, end_ms=win_end, data_type=data_type, failures=failures,
+                    overwrite=overwrite, request_budget=request_budget, checkpoint=checkpoint,
+                    checkpoint_start_ms=win_start,
                 )
+                if request_budget.exhausted:
+                    break
+
+            if request_budget.exhausted:
+                # Keep the report honest about symbols not visited in this
+                # invocation. A subsequent run with the same checkpoint resumes.
+                incomplete.extend((later, expected) for later in symbols[index + 1:] if expected > 0)
+                break
 
             # Re-read: how many whole bars of the window are now stored?
             if expected > 0:
                 async with database.session() as session:
                     count_fn = (
                         repository.count_mark_price_klines_between
-                        if data_type == "mark_price" else repository.count_candles_between
+                        if data_type == "mark_price" else repository.count_complete_candles_between
                     )
                     have = await count_fn(
-                        session, symbol=symbol, timeframe=args.timeframe,
+                        session, symbol=symbol, timeframe=timeframe,
                         start_ms=first_bar, end_ms=last_bar,
                     )
                 if have < expected:
@@ -401,8 +526,20 @@ async def run(args: argparse.Namespace) -> None:
                     log.info("backfill.coverage_gap", symbol=symbol, stored=have, expected=expected,
                              missing=expected - have)
 
-        log.info("backfill.complete", symbols=len(symbols), data_type=data_type, total_rows_written=grand_total)
+        if getattr(args, "estimate", False):
+            print("Estimate only; no partitions or candle rows were changed.")
+            print(f"Planned window: {timeframe}, {len(symbols)} symbol(s), up to {estimated_rows:,} bars.")
+            print(f"Upper-bound request weight at {_PAGE_LIMIT} rows/page: {estimated_weight:,}.")
+            print("Use --max-request-weight to cap each run; use a fixed --end and --checkpoint to resume.")
+            return
+
+        log.info("backfill.complete", symbols=len(symbols), data_type=data_type,
+                 total_rows_written=grand_total, request_weight=request_budget.used)
         print(f"Backfill complete: {grand_total} {data_type} rows written across {len(symbols)} symbol(s).")
+        if max_request_weight is not None:
+            print(f"Binance request weight used: {request_budget.used} / {max_request_weight}.")
+        if checkpoint is not None:
+            print(f"Resume checkpoint: {checkpoint.path}")
         if expected > 0:
             print(
                 f"Coverage of the window ({expected} bars each): "
@@ -411,8 +548,8 @@ async def run(args: argparse.Namespace) -> None:
             if incomplete:
                 worst = sorted(incomplete, key=lambda t: -t[1])[:10]
                 print("  Most missing: " + ", ".join(f"{sym} ({n})" for sym, n in worst))
-                print("  Missing bars can be genuine (a symbol listed inside the window) or holes inside the "
-                      "stored range; re-run with --start to force a refetch of the whole window.")
+                print("  Missing bars can be genuine (a symbol listed inside the window) or holes in stored data. "
+                      "Re-run with the same fixed window and checkpoint to resume; use a new checkpoint to restart.")
         if failures:
             bad = sorted(set(failures))
             print(f"FAILED page fetches for {len(bad)} symbol(s): {', '.join(bad[:20])}", file=sys.stderr)
@@ -433,9 +570,16 @@ def main() -> None:
         "--data-type", default="candles", choices=list(_DATA_TYPES),
         help="'candles' (Last-price OHLCV, default) or 'mark_price' (Mark Price OHLC, what Binance liquidates against).",
     )
-    parser.add_argument("--timeframe", default="1h", help=f"One of {sorted(_TIMEFRAME_MS)}. Default: 1h.")
+    parser.add_argument("--timeframe", default=None, help=f"One of {sorted(_TIMEFRAME_MS)}. Default: 1h, or the profile timeframe.")
+    parser.add_argument(
+        "--profile", choices=("paper-warmup", "research-4h"),
+        help="Prioritized verification window: recent 8h of 1m bars, or prior 365d of 4h bars.",
+    )
     parser.add_argument("--start", default=None, help="ISO date (YYYY-MM-DD). Default: resume from last stored candle, or --days-back.")
     parser.add_argument("--end", default=None, help="ISO date (YYYY-MM-DD). Default: now.")
+    parser.add_argument("--estimate", action="store_true", help="Report planned bars and an upper-bound kline request weight; do not alter candle data.")
+    parser.add_argument("--max-request-weight", type=int, default=None, help="Hard per-run Binance kline request-weight cap; pages already committed remain available for resume.")
+    parser.add_argument("--checkpoint", default=None, help="Atomic JSON page cursor for a fixed --end window; reuse the same arguments to resume.")
     parser.add_argument(
         "--overwrite", action="store_true",
         help="Candles only; needs --start. Replace rows already stored in the window with Binance's closed bars "

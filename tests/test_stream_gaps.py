@@ -96,7 +96,7 @@ class TestGapTracking:
         assert trade.stream == "aggTrade" and not trade.recoverable
         assert trade.recovery_status == "NOT_RECOVERABLE"
         assert kline.stream == "kline_1m" and kline.recoverable
-        assert kline.recovery_status == "PENDING"
+        assert kline.recovery_status == "UNRESOLVED"
         assert trade.connection_id == kline.connection_id == "group-7"
         assert trade.ended_ms >= trade.started_ms
 
@@ -105,11 +105,11 @@ class TestGapTracking:
         bus = _Bus()
         tracker = _StreamGapTracker(bus, "mark-price-array", ("mark_price",))
         tracker.open("connection lost")
-        await tracker.close(unresolved=True)
+        await tracker.close()
         (gap,) = bus.events
         assert gap.connection_id == "mark-price-array"
         assert gap.stream == "mark_price" and not gap.recoverable
-        assert gap.recovery_status == "UNRESOLVED"
+        assert gap.recovery_status == "NOT_RECOVERABLE"
 
     async def test_repeated_failed_reconnects_extend_one_gap(self) -> None:
         bus = _Bus()
@@ -354,16 +354,29 @@ class TestAgainstRealPostgres:
         try:
             async with db.session() as session:
                 try:
-                    gap = StreamGapEvent(
+                    pending = StreamGapEvent(
                         timestamp_ms=9, stream="zz_test", started_ms=1, ended_ms=10_001, reason="t",
+                        connection_id="runtime-1", recoverable=True, recovery_status="PENDING",
                     )
-                    first = await repository.upsert_stream_gaps(session, [gap])
-                    again = await repository.upsert_stream_gaps(session, [gap])
+                    unresolved = pending.model_copy(update={
+                        "timestamp_ms": 11, "ended_ms": 11_001, "recovery_status": "UNRESOLVED",
+                    })
+                    recovered = unresolved.model_copy(update={
+                        "timestamp_ms": 12, "ended_ms": 12_001, "recovery_status": "RECOVERED",
+                    })
+                    first = await repository.upsert_stream_gaps(session, [pending])
+                    again = await repository.upsert_stream_gaps(session, [pending])
+                    advanced = await repository.upsert_stream_gaps(session, [unresolved])
+                    finished = await repository.upsert_stream_gaps(session, [recovered])
+                    stale = await repository.upsert_stream_gaps(session, [unresolved])
                     liq = await repository.upsert_liquidations(session, [_liq(7, "ZZCOUNTUSDT")])
                     liq_again = await repository.upsert_liquidations(session, [_liq(7, "ZZCOUNTUSDT")])
-                    assert (first, again, liq, liq_again) == (1, 0, 1, 0)
-                    n = (await session.execute(text("SELECT count(*) FROM stream_gaps WHERE stream='zz_test'"))).scalar_one()
-                    assert n == 1
+                    assert (first, again, advanced, finished, stale, liq, liq_again) == (1, 0, 1, 1, 0, 1, 0)
+                    row = (await session.execute(text(
+                        "SELECT count(*), min(recovery_status), max(ended_ms) "
+                        "FROM stream_gaps WHERE stream='zz_test'"
+                    ))).one()
+                    assert row == (1, "RECOVERED", 12_001)
                 finally:
                     await session.rollback()
         finally:

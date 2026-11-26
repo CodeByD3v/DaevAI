@@ -52,7 +52,9 @@ async def run(dry_run: bool, limit: int) -> int:
             bar_ms = _BAR_MS[tf]
             end = now_ms // bar_ms * bar_ms                   # closed bars only
             start = min(s.created_ms for s in sigs)
-            bars = await load_bars(db, tf, start, end, sorted({s.symbol for s in sigs}))
+            bars = await load_bars(
+                db, tf, start, end, sorted({s.symbol for s in sigs}), require_contiguous=False,
+            )
             for s in sigs:
                 out = resolve_signal(s, bars.get(s.symbol, []), bar_ms, now_ms)
                 if out is None:

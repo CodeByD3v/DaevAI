@@ -83,6 +83,7 @@ _MAX_OI_SYMBOLS = 50
 # Startup recovery is intentionally bounded to 1,000 Binance request-weight
 # units, leaving at least 200 units for normal collector activity.
 _MAX_STARTUP_RECOVERY_WEIGHT = 1_000
+_STARTUP_HANDOFF_RESERVE_WEIGHT = 250
 _CANDLE_INTERVAL_MS = 60_000
 _FOUR_HOURS_MS = 4 * 60 * 60_000
 _KLINES_PATH = "/fapi/v1/klines"
@@ -125,6 +126,8 @@ class MarketService:
         self._config = config
         self._database = database
         self._recovery_stats: dict[str, int | str] = {}
+        self._recovery_cutoff_open_ms: int | None = None
+        self._recovery_weight_used = 0
 
         # Sub-components -- created eagerly so health() works even before
         # start(), but none of them hold network resources until started.
@@ -217,6 +220,16 @@ class MarketService:
             )
         await self._ws_manager.start()
         log.info("market_service.ws_manager_started")
+
+        # The first REST cutoff was captured before any socket was open. Do a
+        # final bounded catch-up after subscriptions are established so bars
+        # that closed during that pass are either published as recovered or
+        # leave an explicit PARTIAL/degraded state. Recovered events update
+        # aggregation/indicator state but never authorize retroactive entries.
+        if self._recovery_cutoff_open_ms is not None:
+            await self._recover_recent_candles(
+                active_symbols, window_start_ms=self._recovery_cutoff_open_ms, phase="handoff",
+            )
 
         # 4. Scheduler -- periodic maintenance jobs.
         self._scheduler.add_job(
@@ -318,6 +331,10 @@ class MarketService:
                 unhealthy.append(result.name)
                 if result.detail:
                     details.append(f"{result.name}: {result.detail}")
+
+        if self._recovery_stats.get("status") == "PARTIAL":
+            unhealthy.append("startup_candle_recovery")
+            details.append(f"startup_candle_recovery: {self._recovery_stats}")
 
         if unhealthy:
             detail = "; ".join(details) if details else ", ".join(unhealthy)
@@ -668,7 +685,13 @@ class MarketService:
                 remaining=self._candle_aggregator.forming_bar_count,
             )
 
-    async def _recover_recent_candles(self, active_symbols: Sequence[Symbol]) -> None:
+    async def _recover_recent_candles(
+        self,
+        active_symbols: Sequence[Symbol],
+        *,
+        window_start_ms: int | None = None,
+        phase: str = "initial",
+    ) -> None:
         """Fetch authoritative closed 1m klines after a restart.
 
         Recovery publishes events tagged REST_BACKFILL and recovered=True. Paper trading may use
@@ -693,8 +716,14 @@ class MarketService:
         latest_closed_open = now_ms // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS - _CANDLE_INTERVAL_MS
         # Two consecutive 4h windows reconstruct any current 4h/1h/15m/5m
         # bucket and the just-completed prior 4h interval.
-        start_ms = (now_ms // _FOUR_HOURS_MS) * _FOUR_HOURS_MS - _FOUR_HOURS_MS
+        start_ms = (
+            (now_ms // _FOUR_HOURS_MS) * _FOUR_HOURS_MS - _FOUR_HOURS_MS
+            if window_start_ms is None else window_start_ms
+        )
         end_ms = latest_closed_open + _CANDLE_INTERVAL_MS
+        if window_start_ms is None:
+            self._recovery_cutoff_open_ms = end_ms
+            self._recovery_weight_used = 0
         recovered_rows = 0
         missing_rows = 0
         failures = 0
@@ -725,6 +754,7 @@ class MarketService:
                 failures += 1
                 earliest_gap_ms = start_ms if earliest_gap_ms is None else min(earliest_gap_ms, start_ms)
                 log.warning("market_service.candle_recovery_read_failed", symbol=name, error=str(exc)[:200])
+                await asyncio.sleep(0)
                 continue
 
             observed: dict[int, CandleClosedEvent] = {}
@@ -749,17 +779,18 @@ class MarketService:
 
             expected_opens = list(range(first_expected, latest_closed_open + 1, _CANDLE_INTERVAL_MS))
             missing = [open_ms for open_ms in expected_opens if open_ms not in observed]
-            has_older_expected_gap = (
+            has_older_expected_gap = phase == "initial" and ((
                 latest is not None and latest < start_ms - _CANDLE_INTERVAL_MS
             ) or (
                 latest is None and market_symbol.onboard_date_ms is not None
                 and market_symbol.onboard_date_ms < start_ms
-            )
+            ))
             if has_older_expected_gap:
                 older_gap_symbols += 1
                 earliest_gap_ms = start_ms if earliest_gap_ms is None else min(earliest_gap_ms, start_ms)
             if not missing:
                 await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+                await asyncio.sleep(0)
                 continue
 
             stale_symbols += 1
@@ -767,13 +798,19 @@ class MarketService:
             earliest_gap_ms = request_start if earliest_gap_ms is None else min(earliest_gap_ms, request_start)
             request_limit = (latest_closed_open - request_start) // _CANDLE_INTERVAL_MS + 1
             request_weight = _kline_request_weight(request_limit)
-            if recovery_weight + request_weight > _MAX_STARTUP_RECOVERY_WEIGHT:
+            phase_limit = (
+                _MAX_STARTUP_RECOVERY_WEIGHT - _STARTUP_HANDOFF_RESERVE_WEIGHT
+                if phase == "initial" else _MAX_STARTUP_RECOVERY_WEIGHT
+            )
+            if self._recovery_weight_used + request_weight > phase_limit:
                 skipped_symbols += 1
                 missing_rows += len(missing)
                 await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+                await asyncio.sleep(0)
                 continue
 
             recovery_weight += request_weight  # count attempts, including failures
+            self._recovery_weight_used += request_weight
             try:
                 raw = await self._rest_client.get(
                     _KLINES_PATH,
@@ -797,30 +834,47 @@ class MarketService:
                 missing_rows += len(missing)
                 log.warning("market_service.candle_recovery_failed", symbol=name, error=str(exc)[:200])
             await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+            # A symbol's bounded seed window can still contain hundreds of
+            # events. Yield between symbols so heartbeats and stream tasks do
+            # not wait for the full-universe pass to finish.
+            await asyncio.sleep(0)
 
         has_gap = bool(stale_symbols or older_gap_symbols or skipped_symbols or failures)
         status = "RECOVERED" if not (skipped_symbols or failures or missing_rows or older_gap_symbols) else "PARTIAL"
         if has_gap and earliest_gap_ms is not None:
             await self._event_bus.publish(StreamGapEvent(
-                stream="kline_1m", connection_id="startup-recovery", started_ms=earliest_gap_ms,
-                ended_ms=now_ms, reason="startup candle reconciliation", recoverable=True,
+                stream="kline_1m", connection_id=f"startup-recovery-{phase}", started_ms=earliest_gap_ms,
+                ended_ms=now_ms, reason=f"startup candle reconciliation ({phase})", recoverable=True,
                 recovery_status=status, timestamp_ms=now_ms,
             ))
-        self._recovery_stats = {
+        phase_stats: dict[str, int | str] = {
             "status": status,
+            "phase": phase,
             "symbols": len(names),
             "stale_symbols": stale_symbols,
             "skipped_symbols": skipped_symbols,
-            "request_weight": recovery_weight,
+            "phase_request_weight": recovery_weight,
+            "request_weight": self._recovery_weight_used,
             "recovered_rows": recovered_rows,
             "missing_rows": missing_rows,
             "failures": failures,
             "older_gap_symbols": older_gap_symbols,
         }
-        if status == "RECOVERED":
-            log.info("market_service.candle_recovery_complete", **self._recovery_stats)
+        if phase == "initial" or not self._recovery_stats:
+            self._recovery_stats = phase_stats
         else:
-            log.warning("market_service.candle_recovery_partial", **self._recovery_stats)
+            previous_status = self._recovery_stats.get("status")
+            self._recovery_stats = {
+                **self._recovery_stats,
+                **{f"handoff_{key}": value for key, value in phase_stats.items() if key != "status"},
+                "handoff_status": status,
+                "status": "RECOVERED" if previous_status == "RECOVERED" and status == "RECOVERED" else "PARTIAL",
+                "request_weight": self._recovery_weight_used,
+            }
+        if status == "RECOVERED":
+            log.info("market_service.candle_recovery_complete", **phase_stats)
+        else:
+            log.warning("market_service.candle_recovery_partial", **phase_stats)
 
     @staticmethod
     def _parse_recovered_klines(symbol: str, raw: object, now_ms: int) -> list[CandleClosedEvent]:

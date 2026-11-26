@@ -37,6 +37,7 @@ T0 = 1_800_000_000_000 // H * H
 
 class Scripted:
     name = "scripted"
+    warmup_bars = 1
 
     def __init__(self, script: dict[tuple[str, int], TradeIntent] | None = None) -> None:
         self.script = script or {}
@@ -46,6 +47,9 @@ class Scripted:
         self.seen.append((symbol, bar.open_time_ms))
         return self.script.get((symbol, (bar.open_time_ms - T0) // H))
 
+    def reset(self, symbol: str) -> None:
+        pass
+
 
 def spec(name: str) -> Symbol:
     return Symbol(name=name, base_asset=name[:3], quote_asset="USDT", tick_size=D("0.01"), lot_size=D("0.001"),
@@ -54,6 +58,19 @@ def spec(name: str) -> Symbol:
 
 def long_intent(stop=95.0, target=110.0, max_bars=None, direction=Direction.LONG) -> TradeIntent:
     return TradeIntent(direction, stop, target, max_bars, 1.0, "test")
+
+
+def candle_event(
+    symbol: str, open_ms: int, close: float, *, quality=CandleQuality.COMPLETE,
+    provenance=CandleProvenance.WEBSOCKET, recovered: bool = False, timestamp_ms: int | None = None,
+) -> CandleClosedEvent:
+    price = D(str(close))
+    return CandleClosedEvent(
+        timestamp_ms=open_ms + H if timestamp_ms is None else timestamp_ms,
+        symbol=symbol, timeframe="1h", open_time_ms=open_ms,
+        open=price, high=price, low=price, close=price, volume=D(1), quote_volume=D(1), trade_count=1,
+        quality=quality, expected_count=1, received_count=1, provenance=provenance, recovered=recovered,
+    )
 
 
 class World:
@@ -144,6 +161,7 @@ async def test_expiry_closes_at_the_close_of_the_nth_bar_after_entry():
     await w.price("AAAUSDT", 102)
     await w.candle("AAAUSDT", 2, 102)                     # bar 2 held -> expire
     await w.price("AAAUSDT", 102)
+    await w.price("AAAUSDT", 102)                         # next live mark fills the latency-aware exit
     assert [c.reason for c in w.closed] == [EXPIRED]
     assert w.signals.outcomes["sig1"].outcome == EXPIRED
 
@@ -213,16 +231,36 @@ async def test_restart_restores_positions_and_keeps_counting_bars():
     await w.candle("AAAUSDT", 0, 100)
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 1, 100)                     # 1 bar held, saved with the ledger
+    assert w.exchange.ledger.positions["AAAUSDT"].meta["last_accounted_bar_open_ms"] == T0 + H
 
     w2 = World({}, store=store)
+    w2.t = w.t
     await w2.start()                                      # a fresh process restores from the store
     tr = w2.service._tracked["AAAUSDT"]
     assert tr.signal_id == "sig1" and tr.bars_held == 1 and tr.max_bars == 3 and tr.filled
+    await w2.bus.publish(candle_event(
+        "AAAUSDT", T0 + H, 100, provenance=CandleProvenance.REST_BACKFILL, recovered=True,
+        timestamp_ms=T0 + 2 * H,
+    ))
+    assert tr.bars_held == 1 and tr.last_accounted_bar_open_ms == T0 + H
     await w2.price("AAAUSDT", 100)
     await w2.candle("AAAUSDT", 2, 100)
-    await w2.candle("AAAUSDT", 3, 100)                    # third bar -> expiry
-    await w2.price("AAAUSDT", 100)
-    assert [c.reason for c in w2.closed] == [EXPIRED]
+    assert tr.bars_held == 2
+    w3 = World({}, store=store)
+    w3.t = w2.t
+    await w3.start()
+    tr3 = w3.service._tracked["AAAUSDT"]
+    assert tr3.bars_held == 2 and tr3.last_accounted_bar_open_ms == T0 + 2 * H
+    for open_ms in (T0 + H, T0 + 2 * H):
+        await w3.bus.publish(candle_event(
+            "AAAUSDT", open_ms, 100, provenance=CandleProvenance.REST_BACKFILL, recovered=True,
+            timestamp_ms=T0 + 3 * H,
+        ))
+    assert tr3.bars_held == 2
+    await w3.candle("AAAUSDT", 3, 100)                    # third accounted bar
+    await w3.price("AAAUSDT", 100)
+    await w3.price("AAAUSDT", 100)
+    assert [c.reason for c in w3.closed] == [EXPIRED]
 
 
 async def test_warm_up_feeds_the_strategy_without_trading():
@@ -233,14 +271,15 @@ async def test_warm_up_feeds_the_strategy_without_trading():
     assert not w.signals.signals and not w.exchange.ledger.positions
 
 
-async def test_unknown_or_incomplete_candle_is_rejected_before_strategy():
+@pytest.mark.parametrize("quality", [CandleQuality.UNKNOWN, CandleQuality.INCOMPLETE])
+async def test_unknown_or_incomplete_candle_is_rejected_before_strategy(quality):
     w = World({("AAAUSDT", 0): long_intent()})
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.bus.publish(CandleClosedEvent(
         timestamp_ms=T0 + H, symbol="AAAUSDT", timeframe="1h", open_time_ms=T0,
         open=D(100), high=D(100), low=D(100), close=D(100), volume=D(1), quote_volume=D(1),
-        trade_count=1, quality=CandleQuality.UNKNOWN,
+        trade_count=1, quality=quality,
     ))
     assert not w.strategy.seen
     assert not w.signals.signals
@@ -267,6 +306,52 @@ async def test_recovered_signal_intent_is_discarded_and_duplicate_bar_runs_once(
     assert not w.signals.signals
 
 
+async def test_stale_complete_observation_updates_strategy_but_cannot_create_an_entry():
+    w = World({("AAAUSDT", 0): long_intent()})
+    w.service._max_entry_age_ms = 30_000
+    await w.start()
+    w.t = T0 + H + 60_000
+    await w.bus.publish(candle_event("AAAUSDT", T0, 100, timestamp_ms=T0 + H))
+    assert w.strategy.seen == [("AAAUSDT", T0)]
+    assert not w.signals.signals
+    assert w.service.counts["stale_complete_events"] == 1
+    assert w.service.counts["stale_complete_intents_discarded"] == 1
+
+
+async def test_delayed_recovered_observation_rebuilds_state_without_authorizing_entry():
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()
+    w.t = T0 + 11 * H
+    await w.bus.publish(candle_event(
+        "AAAUSDT", T0, 100, provenance=CandleProvenance.REST_BACKFILL,
+        recovered=True, timestamp_ms=T0 + H,
+    ))
+    assert w.strategy.seen == [("AAAUSDT", T0)]
+    assert w.service.counts["recovered_intents_discarded"] == 1
+    assert not w.signals.signals
+
+
+async def test_strategy_stays_degraded_until_contiguous_post_gap_warmup():
+    w = World({("AAAUSDT", 5): long_intent()})
+    w.strategy.warmup_bars = 3
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.candle("AAAUSDT", 1, 100)
+    assert not (await w.service.health()).healthy
+    await w.bus.publish(candle_event(
+        "AAAUSDT", T0 + 2 * H, 100, quality=CandleQuality.UNKNOWN,
+        timestamp_ms=T0 + 3 * H,
+    ))
+    assert not (await w.service.health()).healthy
+    for i in (3, 4):
+        await w.candle("AAAUSDT", i, 100)
+        assert not (await w.service.health()).healthy
+    await w.candle("AAAUSDT", 5, 100)
+    assert (await w.service.health()).healthy
+    assert w.signals.signals["sig1"].status == SIGNAL_ORDERED
+
+
 async def test_open_position_expiry_is_counted_after_symbol_leaves_entry_universe():
     w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)}, allowed={"AAAUSDT"})
     await w.start()
@@ -278,8 +363,94 @@ async def test_open_position_expiry_is_counted_after_symbol_leaves_entry_univers
     w.service.restrict_to(frozenset())
     await w.candle("AAAUSDT", 1, 101)
     await w.price("AAAUSDT", 101)
+    await w.price("AAAUSDT", 101)
     assert [closed.reason for closed in w.closed] == [EXPIRED]
     assert "AAAUSDT" not in w.exchange.ledger.positions
+
+
+@pytest.mark.parametrize("quality", [CandleQuality.UNKNOWN, CandleQuality.INCOMPLETE])
+async def test_bad_quality_bar_counts_existing_position_but_expiry_waits_for_a_valid_mark(quality):
+    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)}, allowed={"AAAUSDT"})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    w.service.restrict_to(frozenset())
+    w.t = T0 + 2 * H
+    await w.bus.publish(candle_event(
+        "AAAUSDT", T0 + H, 101, quality=quality, timestamp_ms=T0 + 2 * H,
+    ))
+    tracked = w.service._tracked["AAAUSDT"]
+    assert tracked.bars_held == 1 and tracked.last_accounted_bar_open_ms == T0 + H
+    assert not w.closed and "AAAUSDT" in w.exchange.ledger.positions
+    await w.price("AAAUSDT", 101)
+    assert not w.closed and tracked.closing
+    await w.price("AAAUSDT", 101)
+    assert [closed.reason for closed in w.closed] == [EXPIRED]
+
+
+async def test_position_expiry_uses_mark_clock_when_no_candles_arrive():
+    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    pos = w.exchange.ledger.positions["AAAUSDT"]
+    due_ms = pos.opened_at_ms + H
+    w.t = due_ms - 1_000
+    await w.price("AAAUSDT", 100)
+    assert not w.closed
+    await w.price("AAAUSDT", 100)
+    await w.price("AAAUSDT", 100)
+    assert [closed.reason for closed in w.closed] == [EXPIRED]
+
+
+async def test_expiry_health_degrades_until_a_fresh_post_deadline_mark_arrives():
+    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    pos = w.exchange.ledger.positions["AAAUSDT"]
+    due_ms = pos.opened_at_ms + H
+    w.t = due_ms + 60_000
+    await w.bus.publish(MarkPriceUpdateEvent(
+        timestamp_ms=due_ms, symbol="AAAUSDT", mark_price=D(100), index_price=D(100),
+        estimated_settle_price=D(100),
+    ))
+    health = await w.service.health()
+    assert not health.healthy and "expiry awaiting a fresh post-deadline mark" in health.detail
+    assert not w.service._tracked["AAAUSDT"].closing
+
+
+async def test_legacy_restored_position_uses_a_conservative_non_replaying_cursor():
+    store = InMemoryStateStore()
+    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=3)}, store=store)
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 1, 100)
+    pos = w.exchange.ledger.positions["AAAUSDT"]
+    pos.meta.pop("last_accounted_bar_open_ms")
+    await w.exchange.persist()
+
+    restored = World({}, store=store)
+    restored.t = w.t
+
+    async def loader():
+        return {"AAAUSDT": [Bar(T0 + i * H, 100, 100, 100, 100, 1.0) for i in range(2)]}
+
+    restored.service._warmup_loader = loader
+    await restored.start()
+    tracked = restored.service._tracked["AAAUSDT"]
+    assert tracked.bars_held == 1 and tracked.last_accounted_bar_open_ms == T0 + H
+    assert restored.exchange.ledger.positions["AAAUSDT"].meta["last_accounted_bar_open_ms"] == T0 + H
+    await restored.bus.publish(candle_event(
+        "AAAUSDT", T0 + H, 100, provenance=CandleProvenance.REST_BACKFILL, recovered=True,
+        timestamp_ms=T0 + 2 * H,
+    ))
+    assert tracked.bars_held == 1
 
 
 @pytest.mark.parametrize(("exit_price", "reason"), [(112.0, TARGET), (93.0, STOP)])

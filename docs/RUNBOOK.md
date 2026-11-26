@@ -518,18 +518,102 @@ queue and restart it later; finished work is kept.
 ## Phase 4.1 P0-A rollout
 
 P0-A adds candle-quality and recovery columns plus a `connection_id` component to
-the `stream_gaps` primary key. Apply the migration before starting a release that
-writes those fields. Take a database backup, run the migration with the collector
-stopped, restart at a planned 4h boundary, and verify the bounded recovery report.
-The first post-deploy paper bar starts a new evidence epoch; record its UTC time.
+the `stream_gaps` primary key. Existing candles become `UNKNOWN`; only an
+authoritative backfill can mark them `COMPLETE`. Run the migration against a
+restored copy first. The local implementation was validated on a fresh PostgreSQL
+cluster and with legacy rows; that does not replace a restore rehearsal against a
+copy of the deployed schema and data.
+
+### Back up without stopping collection for the dump
+
+The historical database size was about 196 GB. A logical `pg_dump` takes a
+consistent snapshot while writes continue and does not block readers or writers,
+but a full dump can still add substantial disk and I/O load. Start it before the
+short migration window, write it to a separate durable volume with enough free
+space, use a low parallel-job count, and monitor database latency and free disk.
+For directory-format parallel dumps:
+
+```bash
+BACKUP_DIR=/mnt/backup                 # separate durable volume; verify free space first
+sudo -u postgres pg_dump -Fd -j 2 -f "$BACKUP_DIR/daevai-before-p0-a-$(date -u +%Y%m%dT%H%M%SZ)" daevai
+sudo -u postgres pg_restore --list "$BACKUP_DIR/daevai-before-p0-a-<timestamp>" > /dev/null
+```
+
+`pg_restore --list` checks that the archive is readable, but is not a restore
+test. Restore to an isolated PostgreSQL instance and verify schema, representative
+candle ranges, `stream_gaps`, `signals`, `signal_outcomes`, and `paper_state`
+before relying on the backup. PostgreSQL documents that `pg_dump` represents a
+consistent snapshot while concurrent access continues ([backup documentation](https://www.postgresql.org/docs/current/app-pgdump.html)).
+
+For self-managed EC2, also evaluate an online `pg_basebackup` with WAL or an
+EBS snapshot recovery path. A plain EBS snapshot is crash-consistent; use a
+PostgreSQL-aware flush/quiesce procedure or a verified WAL recovery plan. If the
+database and WAL live on multiple volumes, coordinate a multi-volume snapshot.
+Restore the snapshot or base backup to an isolated instance and run PostgreSQL
+recovery checks before calling it a valid rollback point ([AWS PostgreSQL backup guidance](https://docs.aws.amazon.com/whitepapers/latest/optimizing-postgresql-on-ec2-using-ebs/postgresql-backups.html), [EBS snapshot consistency](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-copying-volume.html)).
+
+### Historical candle rehabilitation
+
+Start with estimates; these commands do not create partitions or change candles:
+
+```bash
+python tools/backfill_history.py --symbols all --profile paper-warmup --end 2026-11-26T12:00:00+00:00 --estimate
+python tools/backfill_history.py --symbols all --profile research-4h --end 2026-11-26T12:00:00+00:00 --estimate
+```
+
+`paper-warmup` selects the trailing eight hours of 1m candles. `research-4h`
+selects the preceding 365 days of 4h candles for the active exchange universe.
+Use the latter as the first research rehabilitation window; it does not include
+delisted symbols and therefore does not remove survivorship bias. Estimates report
+bars and an upper bound on kline request weight. They do not predict compressed
+database growth; check free disk and table growth while staging the work. At the
+historical 817-symbol universe, the windows represent up to about 392,000 1m rows
+or 1.79 million 4h rows, before excluding already verified or unavailable bars.
+
+Run each approved window with a fixed `--end`, a request cap, and a checkpoint:
+
+```bash
+python tools/backfill_history.py --symbols all --profile paper-warmup --end 2026-11-26T12:00:00+00:00 --max-request-weight 1000 --checkpoint reports/paper-warmup.json
+python tools/backfill_history.py --symbols all --profile research-4h --end 2026-11-26T12:00:00+00:00 --max-request-weight 1000 --checkpoint reports/research-4h.json
+```
+
+Repeat the same command and checkpoint to resume after a budget stop or process
+restart. Each page is committed before its cursor advances. Use a new checkpoint
+to restart a window. The tool prints complete-row coverage;
+`python tools/audit_gaps.py --timeframe 4h --days 365` reports interior holes. Run only
+one repair job at a time and watch storage, I/O, and the request budget. This
+runbook does not authorize a large repair on AWS.
+
+Runtime kline disconnect records stay `UNRESOLVED` because the socket's symbol
+set is not persisted with each gap. Reconcile the affected window with the gap
+audit and authoritative backfill. After independently verifying the repaired
+coverage, an operator may advance the specific row:
+
+```sql
+UPDATE stream_gaps
+SET recovery_status = 'MANUALLY_VERIFIED'
+WHERE stream = 'kline_1m' AND connection_id = '<connection-id>'
+  AND started_ms = <started-ms> AND recovery_status IN ('UNRESOLVED', 'PARTIAL');
+```
+
+Do not mark a gap recovered from reconnection alone. Trade, mark-price and
+liquidation gaps remain `NOT_RECOVERABLE` because those observations cannot be
+replayed by the candle endpoint.
+
+### Apply the schema change
+
+Take the verified backup while collection is running. For the migration itself,
+stop the collector briefly so its final buffers flush and the schema lock is
+predictable. Apply at a planned 4h boundary and verify readiness before resuming
+paper evaluation. The first post-deploy paper bar starts a new evidence epoch;
+record its UTC time.
 
 On the Linux collector host, from the project root:
 
 ```bash
 sudo systemctl stop daevai
-sudo -u postgres pg_dump -Fc daevai > "$HOME/daevai-before-p0-a-$(date -u +%Y%m%dT%H%M%SZ).dump"
 .venv/bin/alembic current
-.venv/bin/alembic upgrade head
+PGOPTIONS='-c lock_timeout=5s' .venv/bin/alembic upgrade head
 .venv/bin/alembic current
 sudo systemctl start daevai
 sudo systemctl status daevai --no-pager
@@ -542,11 +626,16 @@ Expected startup logs include `market_service.candle_recovery_complete` or
 venue response, or stored coverage left at least one explicit gap; check
 `deavai-status` for per-symbol freshness and recent gap recovery states. Missing and
 legacy `UNKNOWN` candles remain unusable for paper decisions and backtests. The
-startup recovery cap is 1,000 Binance request-weight units, with per-symbol
-rotation when that cap is reached.
+startup recovery cap is 1,000 Binance request-weight units, with 250 reserved for
+the post-socket handoff and the remainder shared with the initial pass.
 
-If the new release cannot start, stop it, restore the prior application release,
-and downgrade to the previous migration head:
+If the new release cannot start, stop it and restore the prior application
+release. Keep the additive schema at the new head when the old application is
+compatible; verify its gap insert path against the new primary key before
+restarting. Do not run the downgrade as routine application rollback. Downgrading
+to `d8b3f6a1c492` drops candle quality/provenance/recovery columns and can delete
+duplicate runtime gap rows that the old primary key cannot represent. Only use it
+after a verified backup and a separate rollback decision:
 
 ```bash
 sudo systemctl stop daevai
@@ -555,7 +644,6 @@ sudo systemctl start daevai
 sudo systemctl status daevai --no-pager
 ```
 
-The downgrade removes candle-quality/provenance/recovery metadata. If two
-connections recorded a gap for the same stream at the same millisecond, it retains
-one row so the old primary key can be restored. Keep the pre-migration dump until
-the release is verified. Never reset `paper_state` as part of rollback.
+Keep the verified backup until the release is accepted. The migration and its
+rollback do not alter `paper_state`, balances, or positions; never reset them as
+part of deployment or rollback.

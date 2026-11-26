@@ -8,6 +8,7 @@ for a bounded late-arrival grace period before being persisted.
 
 from __future__ import annotations
 
+import heapq
 import time
 from decimal import Decimal
 from typing import NamedTuple
@@ -187,6 +188,8 @@ class CandleAggregator:
         self._timeframes = timeframes or AGGREGATE_TIMEFRAMES
         self._stale_grace_ms = max(0, stale_grace_ms)
         self._bars: dict[_BarKey, _FormingBar] = {}
+        self._by_symbol: dict[str, set[_BarKey]] = {}
+        self._expiry_heap: list[tuple[int, _BarKey]] = []
         self._current_open: dict[tuple[str, str], int] = {}
         self._emitted_through: dict[tuple[str, str], int] = {}
 
@@ -214,9 +217,7 @@ class CandleAggregator:
                          open_time_ms=event.open_time_ms, emitted_through=watermark)
                 continue
             key = _BarKey(symbol, tf_label, aligned)
-            bar = self._bars.get(key)
-            if bar is None:
-                bar = self._bars[key] = _FormingBar(aligned, tf_minutes)
+            bar = self._get_or_create(key, tf_minutes)
             duplicate_count = bar.duplicates
             bar.add(event)
             if bar.duplicates != duplicate_count:
@@ -249,9 +250,7 @@ class CandleAggregator:
             if watermark is not None and aligned <= watermark:
                 continue
             key = _BarKey(symbol, tf_label, aligned)
-            bar = self._bars.get(key)
-            if bar is None:
-                bar = self._bars[key] = _FormingBar(aligned, tf_minutes)
+            bar = self._get_or_create(key, tf_minutes)
             # One replay copy is shared across timeframe bars. Persisted
             # provenance stays unchanged; consumers still know this seed was
             # recovered without allocating one copy per timeframe.
@@ -261,11 +260,14 @@ class CandleAggregator:
 
     async def flush_recovered(self, now_ms: int, *, symbol: str | None = None) -> int:
         """Publish complete restored bars and aged incomplete bars safely."""
+        candidate_keys = (
+            tuple(self._bars) if symbol is None
+            else tuple(self._by_symbol.get(symbol.strip().upper(), ()))
+        )
         ready = [
-            key for key, bar in self._bars.items()
-            if (symbol is None or key.symbol == symbol.strip().upper())
-            and (bar.quality is CandleQuality.COMPLETE
-                 or bar.expected_close_ms + self._stale_grace_ms <= now_ms)
+            key for key in candidate_keys
+            if (bar := self._bars.get(key)) is not None
+            and (bar.quality is CandleQuality.COMPLETE or self._is_expired(bar, now_ms))
         ]
         for key in sorted(ready):
             await self._finalize(key, reason="startup_reconciliation")
@@ -279,24 +281,43 @@ class CandleAggregator:
         return max(event.timestamp_ms, event.open_time_ms + _ONE_MINUTE_MS)
 
     async def _finalize_ready(self, now_ms: int) -> int:
-        ready = [
-            key for key, bar in self._bars.items()
-            if bar.expected_close_ms + self._stale_grace_ms <= now_ms
-        ]
-        for key in sorted(ready):
-            await self._finalize(key, reason="late_grace_elapsed")
-        return len(ready)
+        count = 0
+        while self._expiry_heap and self._expiry_heap[0][0] <= now_ms:
+            _, key = heapq.heappop(self._expiry_heap)
+            bar = self._bars.get(key)
+            if bar is not None and self._is_expired(bar, now_ms):
+                await self._finalize(key, reason="late_grace_elapsed")
+                count += 1
+        return count
+
+    def _get_or_create(self, key: _BarKey, expected_count: int) -> _FormingBar:
+        bar = self._bars.get(key)
+        if bar is not None:
+            return bar
+        bar = _FormingBar(key.open_time_ms, expected_count)
+        self._bars[key] = bar
+        self._by_symbol.setdefault(key.symbol, set()).add(key)
+        heapq.heappush(self._expiry_heap, (bar.expected_close_ms + self._stale_grace_ms, key))
+        return bar
+
+    def _is_expired(self, bar: _FormingBar, now_ms: int) -> bool:
+        return bar.expected_close_ms + self._stale_grace_ms <= now_ms
 
     async def _finalize(self, key: _BarKey, *, reason: str) -> None:
         bar = self._bars.pop(key, None)
         if bar is None or bar.received == 0:
             return
         tracking_key = (key.symbol, key.timeframe)
+        symbol_keys = self._by_symbol.get(key.symbol)
+        if symbol_keys is not None:
+            symbol_keys.discard(key)
+            if not symbol_keys:
+                self._by_symbol.pop(key.symbol, None)
         self._emitted_through[tracking_key] = max(
             key.open_time_ms, self._emitted_through.get(tracking_key, -1),
         )
-        remaining = [candidate.open_time_ms for candidate in self._bars
-                     if (candidate.symbol, candidate.timeframe) == tracking_key]
+        remaining = [candidate.open_time_ms for candidate in symbol_keys or ()
+                     if candidate.timeframe == key.timeframe]
         if remaining:
             self._current_open[tracking_key] = max(remaining)
         else:
