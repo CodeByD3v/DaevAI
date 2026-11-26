@@ -274,6 +274,10 @@ class PaperExchange:
         """Entry orders accepted but not yet filled; each will take a position slot when it fills."""
         return sum(1 for orders in self._pending.values() for o in orders if not o.reduce_only)
 
+    def orders_awaiting_metadata(self) -> set[str]:
+        """Symbols whose pending fills cannot use verified quantity/price precision yet."""
+        return {symbol for symbol, orders in self._pending.items() if orders and symbol not in self._specs}
+
     async def get_portfolio(self) -> Portfolio:
         return self.ledger.snapshot(self._marks, self._clock())
 
@@ -310,7 +314,13 @@ class PaperExchange:
     # ── fills ───────────────────────────────────────────────────────────────
 
     async def _fill_order(self, order: _PaperOrder, price: Decimal, ts_ms: int) -> None:
-        spec = self._specs[order.symbol]
+        spec = self._specs.get(order.symbol)
+        if spec is None:
+            # Restored expiry can queue before exchangeInfo arrives. Keep the
+            # order pending for a subsequent mark with real specifications;
+            # returning lets this mark still run the protective checks below.
+            self.stats["fills_deferred_missing_spec"] += 1
+            return
         remaining = order.quantity - order.filled
         qty = remaining
         if self.config.fill_chunk_notional is not None:
@@ -378,8 +388,10 @@ class PaperExchange:
             if s * (price - pos.stop_loss) <= 0:
                 await self._exit_position(pos, price, self.config.taker_fee, True, STOP, ts_ms)
                 return
-        if any(o.reduce_only for o in self._pending.get(pos.symbol, [])):
+        if pos.symbol in self._specs and any(o.reduce_only for o in self._pending.get(pos.symbol, [])):
             return                                   # an exit order is already on its way
+        # An exit stalled on missing metadata must not indefinitely mask the
+        # existing target either. Stops/liquidation were already checked above.
         if pos.take_profit is not None:
             through = s * (price - pos.take_profit)
             if through > 0 or (through == 0 and not self.config.target_must_trade_through):

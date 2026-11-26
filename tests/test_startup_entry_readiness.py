@@ -13,7 +13,7 @@ import pytest
 
 from core.config import Settings
 from core.events import EventBus
-from execution.base import STOP
+from execution.base import CANCELED, EXPIRED, FILLED, LIQUIDATED, STOP, TARGET
 from execution.events import PositionClosedEvent
 from market.events import (
     CandleClosedEvent,
@@ -277,3 +277,172 @@ async def test_partial_startup_blocks_only_affected_entries_until_live_coverage(
     assert market._ws_manager._groups[0].stream_count == 4
     await market._ws_manager.stop()
     assert restarted_task is not None and restarted_task.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_reason,late_price", [
+    (EXPIRED, "101.27"), (STOP, "94.37"), (LIQUIDATED, "70"), (TARGET, "111.27"),
+])
+async def test_restored_expiry_before_exchange_info_keeps_protection_operational(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, exit_reason: str, late_price: str,
+) -> None:
+    """Real stream + registry lifecycle, with exchangeInfo delayed at the REST boundary."""
+    for key in ("BINANCE_API_KEY", "BINANCE_API_SECRET", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        monkeypatch.setenv(key, "test")
+    import market.market_service as market_module
+
+    now = {"ms": 1_800_000_000_000 // HOUR_MS * HOUR_MS}
+    monkeypatch.setattr(market_module.time, "time", lambda: now["ms"] / 1000)
+
+    class ExpiringLong:
+        name = "expiring_long"
+        warmup_bars = 1
+
+        def on_bar(self, symbol, bar):
+            stop = 75.0 if exit_reason == LIQUIDATED else 95.0
+            return TradeIntent(Direction.LONG, stop, 110.0, 1, 1.0, "persisted expiry")
+
+    state, signals = InMemoryStateStore(), InMemorySignalStore()
+    bus = EventBus()
+    config = PaperConfig(slippage=D(0), taker_fee=D(0), maker_fee=D(0), latency_ms=0)
+    exchange = PaperExchange(bus, config, clock_ms=lambda: now["ms"], state_store=state)
+    paper = PaperTradingService(
+        bus, exchange, ExpiringLong(), RiskEngine(RiskLimits(leverage=5)), signals,
+        timeframe="1h", clock_ms=lambda: now["ms"], id_factory=lambda: "seed",
+    )
+    await paper.start()
+    await bus.publish(SymbolsRefreshedEvent(timestamp_ms=now["ms"], symbols=(_symbol("AAAUSDT"),)))
+    mark = MarkPriceUpdateEvent(
+        timestamp_ms=now["ms"], symbol="AAAUSDT", mark_price=D(100),
+        index_price=D(100), estimated_settle_price=D(100),
+    )
+    await bus.publish(mark)
+    await bus.publish(_hour("AAAUSDT", now["ms"] - HOUR_MS, now["ms"]))
+    await bus.publish(mark)
+    assert signals.signals["seed"].max_bars == 1
+    assert exchange.ledger.positions["AAAUSDT"].meta["max_bars"] == 1
+    await paper.stop()
+
+    # Restore an actual strategy-created, persisted expiry after its deadline.
+    now["ms"] += 2 * HOUR_MS
+    bus = EventBus()
+    exchange = PaperExchange(bus, config, clock_ms=lambda: now["ms"], state_store=state)
+    paper = PaperTradingService(
+        bus, exchange, ExpiringLong(), RiskEngine(RiskLimits(leverage=5)), signals,
+        timeframe="1h", clock_ms=lambda: now["ms"], id_factory=lambda: "unexpected-entry",
+        require_market_entry_readiness=True,
+    )
+    await paper.start()
+    pos = exchange.ledger.positions["AAAUSDT"]
+    assert pos.opened_at_ms + HOUR_MS < now["ms"]
+    assert paper._tracked["AAAUSDT"].max_bars == 1
+    assert not exchange._specs
+    initial_balance = exchange.ledger.balance
+    liquidation_price = exchange.ledger.liquidation_price(pos)
+    closed: list[PositionClosedEvent] = []
+
+    async def collect(event: PositionClosedEvent) -> None:
+        closed.append(event)
+
+    bus.subscribe(PositionClosedEvent, collect)
+    messages: asyncio.Queue[str] = asyncio.Queue()
+    connected = asyncio.Event()
+
+    class Socket:
+        def __init__(self, queue):
+            self.queue = queue
+
+        async def __aiter__(self):
+            while True:
+                yield await self.queue.get()
+                self.queue.task_done()
+
+    @asynccontextmanager
+    async def connect(url, **kwargs):
+        if "markPrice" in url:
+            connected.set()
+        yield Socket(messages if "markPrice" in url else asyncio.Queue())
+
+    monkeypatch.setattr("market.websocket.websockets.connect", connect)
+    market = MarketService(bus, Settings(_env_file=None))  # type: ignore[call-arg]
+    market._rest_client.start = AsyncMock()  # type: ignore[method-assign]
+    market._scheduler = SimpleNamespace(add_job=Mock(), start=AsyncMock(), stop=AsyncMock())  # type: ignore[assignment]
+    metadata_requested, metadata_available = asyncio.Event(), asyncio.Event()
+
+    async def rest_get(path, params=None, weight=1):
+        assert path == "/fapi/v1/exchangeInfo"
+        metadata_requested.set()
+        await metadata_available.wait()
+        return {"symbols": [{
+            "symbol": "AAAUSDT", "baseAsset": "AAA", "quoteAsset": "USDT", "status": "TRADING",
+            "filters": [
+                {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+                {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+            ],
+        }]}
+
+    market._rest_client.get = rest_get  # type: ignore[method-assign]
+
+    async def fresh_mark(price: str) -> None:
+        now["ms"] += 1000
+        await messages.put(json.dumps({"data": [{"s": "AAAUSDT", "p": price, "E": now["ms"]}]}))
+        await asyncio.wait_for(messages.join(), 2)
+        # EventBus isolates exceptions: assert against swallowed handler failures too.
+        assert not [r for r in caplog.records if r.levelname in {"ERROR", "CRITICAL"}]
+
+    startup = asyncio.create_task(market.start())
+    try:
+        await asyncio.wait_for(metadata_requested.wait(), 2)
+        await asyncio.wait_for(connected.wait(), 2)
+        assert not market._symbol_registry.all()
+        assert market._ws_manager._groups == []
+        await fresh_mark("100")  # queues expiry, but cannot fill without specifications
+        expiry = exchange._orders["seed:EXPIRED"]
+        await fresh_mark("100")  # formerly raised KeyError before checking protection
+        assert not closed and not signals.outcomes
+        assert expiry.filled == 0
+        assert paper._tracked["AAAUSDT"].closing
+        health = await paper.health()
+        assert not health.healthy and "orders awaiting symbol specifications: AAAUSDT" in health.detail
+
+        await fresh_mark(late_price)
+        assert not startup.done() and not exchange._specs
+        if exit_reason == EXPIRED:
+            assert not closed and expiry.filled == 0
+        else:
+            assert len(closed) == 1 and closed[0].reason == exit_reason
+            expected_price = {STOP: D(late_price), LIQUIDATED: liquidation_price, TARGET: D(110)}[exit_reason]
+            assert closed[0].exit_price == expected_price
+            assert expiry.status == CANCELED and expiry.filled == 0
+
+        await bus.publish(_hour("AAAUSDT", now["ms"] // HOUR_MS * HOUR_MS - HOUR_MS, now["ms"]))
+        assert set(signals.signals) == {"seed"}
+        assert exchange.pending_entry_count() == 0
+        metadata_available.set()
+        await asyncio.wait_for(startup, 2)
+        assert exchange._specs["AAAUSDT"].tick_size == D("0.1")
+        assert "orders awaiting symbol specifications" not in (await paper.health()).detail
+        assert len(closed) == (0 if exit_reason == EXPIRED else 1)  # metadata cannot execute a cached mark
+        await fresh_mark("103.27")
+        assert len(closed) == 1 and closed[0].reason == exit_reason
+        if exit_reason == EXPIRED:
+            assert closed[0].exit_price == D("103.2")  # actual metadata + next live mark
+            assert closed[0].timestamp_ms == now["ms"] and expiry.status == FILLED
+        balance_after_close = exchange.ledger.balance
+        assert balance_after_close == initial_balance + closed[0].net_pnl
+        await fresh_mark("94")
+        assert len(closed) == 1 and len(signals.outcomes) == 1 and paper.counts["outcomes"] == 1
+        assert exchange.ledger.balance == balance_after_close
+        assert not exchange._pending["AAAUSDT"] and not exchange.ledger.positions
+        assert set(signals.signals) == {"seed"} and exchange.pending_entry_count() == 0
+        assert "AAAUSDT" in paper._entry_readiness_blocked
+        # A further process restore cannot resurrect the closed position/expiry.
+        restored = PaperExchange(EventBus(), config, state_store=state)
+        assert await restored.restore() and not restored.ledger.positions
+    finally:
+        if not startup.done():
+            startup.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await startup
+        await market.stop()
+        await paper.stop()

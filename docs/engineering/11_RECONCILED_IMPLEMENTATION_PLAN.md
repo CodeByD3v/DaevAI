@@ -215,8 +215,8 @@ The paper timeframe remains 1h by default. The first research rehabilitation win
 
 ### Verification record
 
-- Full local suite after the third review corrections: **543 passed, 7 skipped**. The seven skips are opt-in PostgreSQL checks; the previously recorded disposable-local PostgreSQL 18.6 run passed **all 7/7**. No PostgreSQL integration rerun was performed for these corrections; schema and repository code are unchanged.
-- Changed Python files: Ruff **passed**. Scoped runtime, benchmark and lifecycle test modules: MyPy **passed, 6 files**. `git diff --check` **passed**.
+- Full local suite after the final targeted R09 correction: **547 passed, 7 skipped** (third-review baseline: 543 passed, 7 skipped). The seven skips are opt-in PostgreSQL checks; the previously recorded disposable-local PostgreSQL 18.6 run passed **all 7/7**. No PostgreSQL integration rerun was performed for these corrections; schema and repository code are unchanged.
+- Final R09 changed Python files: Ruff **passed**; MyPy **passed, 3 files** (`paper/exchange.py`, `paper/service.py`, `tests/test_startup_entry_readiness.py`). `git diff --check` **passed**. The third-review runtime/benchmark/lifecycle MyPy result remains **6 files passed** at that revision.
 - PostgreSQL migration rehearsal: the full migration chain reached head; a seeded pre-migration candle retained its value and became `UNKNOWN`, a legacy stream gap gained safe default metadata, and a paper-state sentinel was unchanged. The new composite key accepted two connections with the same start time. Downgrade restored the old key, retained one of those colliding gap rows as documented, and preserved candle and paper state.
 - The prior synthetic results (214 MiB / 49,124 candles/s / 131 ms, then 503 MiB / 34,768.9 candles/s / 255 ms) are retained as historical observations, **not comparable regression evidence**. That harness used wall-clock-dependent windows and a different number of recovery observations according to time within the 4h bucket. See the matched third-review measurements below.
 - Third-review affected regression set: **154 passed** (startup lifecycle, replay boundaries, backtest engine, mark ingestion, WebSocket manager, paper and market services).
@@ -227,6 +227,64 @@ The paper timeframe remains 1h by default. The first research rehabilitation win
 - **R09 ingestion lifecycle:** `MarketService.start()` starts the real manager's independent mark-price stream before exchange-info loading or candle reconciliation. Starting all sockets later reuses this task. Startup cancellation/failure explicitly unwinds resources because Runtime cannot unwind a service whose start has not completed. The transport-level integration test restores a persisted position, holds recovery open, and passes stale, invalid and then current messages through the real stream read loop and parser; only the current price triggers its stop. It also checks entry blocking, task identity, cancellation, shutdown and mark-stream restart. Stream and per-position health report missing current marks.
 - **R09 truthful history:** Operational readiness reassessment no longer rewrites `_recovery_stats`. A symbol can resume entries after verified live coverage and strategy warmup while its original historical report remains `PARTIAL`, with original counts and handoff status. Historical gap repair remains separately verified.
 - **R11 replay bounds:** `load_research_bars()` returns only candles inside the assessor's approved full-bar interval. Parametrized loader-to-engine tests cover non-aligned starts/ends, known listing bounds, preserved warmup and an out-of-window extreme price that never reaches the strategy or evaluation. No execution-model changes are included.
+
+### Final targeted R09 correction (reviewed base `c00c485233a4623408dd7a8738d347c43513800c`)
+
+The reported dependency-ordering defect was independently reproduced. A strategy-created
+position with persisted `max_bars=1` was restored after its fill-based deadline, while
+the real symbol registry waited on a delayed exchangeInfo response. The real mark
+stream's transport received two fresh messages. The first queued expiry; the second
+raised `KeyError('AAAUSDT')` in `_fill_order`, logged and swallowed by EventBus before
+that exchange handler reached protection. All four new parametrized cases failed on
+this error before the fix.
+
+The explicit policy is to retain the expiry order, with zero fills, until actual symbol
+specifications arrive. `_fill_order` now returns on missing metadata and increments
+`fills_deferred_missing_spec`, allowing the same mark to continue through protection.
+Paper health reports `orders awaiting symbol specifications: <symbols>` while such
+orders are pending. This reason clears when metadata arrives or protection cancels
+the pending order. Missing metadata never receives invented tick or lot precision.
+Metadata publication itself executes no fill: an outstanding expiry resumes only on
+a subsequent live mark, using the supplied specifications and normal execution rules.
+
+Stops and liquidation keep their existing pricing rules. A reduce-only order stalled
+on metadata also no longer suppresses the existing target check. A protective exit
+cancels the deferred expiry. This preserves mark-based stop execution (without guessed
+tick rounding when specifications are absent), the existing liquidation model and
+the persisted target price. Startup ingestion, historical recovery, research replay
+and all new-entry readiness rules are unchanged.
+
+The four transport-level regressions cover expiry after metadata, a stop crossing,
+liquidation, and a target crossing before metadata. They run real registry initialization,
+WebSocket manager/stream/parser and paper handlers, with mocked REST/WebSocket network
+boundaries. They verify multiple fresh observations during the metadata delay, no
+swallowed handler errors, zero premature expiry fills, observable degradation and
+recovery, no fill on metadata arrival, current-mark execution afterward, cancellation
+of superseded expiry, exactly one closure/outcome/balance change, blocked new entries,
+and an empty ledger on a further restore after closure. The existing lifecycle tests
+continue to cover startup cancellation, shutdown and stream restart.
+
+Final verification commands (Windows Python 3.11.9, existing `.venv`):
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_startup_entry_readiness.py tests/test_paper_exchange.py tests/test_paper_service.py tests/test_mark_price.py tests/test_mark_price_sampling.py tests/test_websocket.py tests/test_market_service.py -q --tb=short
+# 160 passed in 2.03s
+.\.venv\Scripts\python.exe -m pytest tests -q --tb=short
+# 547 passed, 7 skipped in 27.63s
+.\.venv\Scripts\python.exe -m ruff check paper/exchange.py paper/service.py tests/test_startup_entry_readiness.py
+# All checks passed
+.\.venv\Scripts\python.exe -m mypy --explicit-package-bases paper/exchange.py paper/service.py tests/test_startup_entry_readiness.py
+# Success: no issues found in 3 source files
+git diff --check
+```
+
+Root-directory pytest discovery also finds ignored historical source archives under
+`reports/phase41-review3-work`, causing duplicate `tests.conftest` import errors. The
+full-suite command explicitly targets `tests/`, which contains every tracked test;
+no current repository tests are excluded. PostgreSQL deployment rehearsal remains
+separate. The matched benchmark evidence and AWS resource gates below are retained
+unchanged, not remeasured for this narrow correction. No merge, AWS deployment/restart,
+production migration, financial-state reset or P0-B work was performed.
 
 ### Matched performance evidence (third review)
 

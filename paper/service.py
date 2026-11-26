@@ -180,6 +180,7 @@ class PaperTradingService:
 
     async def health(self) -> HealthStatus:
         now_ms = self._clock()
+        awaiting_metadata = self._exchange.orders_awaiting_metadata()
         unprotected = [
             symbol for symbol in self._exchange.ledger.positions
             if (mark_ms := self._exchange.mark_timestamp_ms(symbol)) is None
@@ -201,6 +202,7 @@ class PaperTradingService:
             and self._exchange.persist_ok
             and not self._strategy_degraded
             and not self._expiry_degraded
+            and not awaiting_metadata
             and not unprotected
             and not (self._require_market_entry_readiness and self._entry_readiness_blocked)
         )
@@ -213,6 +215,8 @@ class PaperTradingService:
             details.append(f"strategy continuity/warmup pending: {len(self._strategy_degraded)} symbols")
         if self._expiry_degraded:
             details.append(f"expiry awaiting a fresh post-deadline mark: {','.join(sorted(self._expiry_degraded)[:5])}")
+        if awaiting_metadata:
+            details.append("orders awaiting symbol specifications: " + ",".join(sorted(awaiting_metadata)[:5]))
         if self._require_market_entry_readiness and self._entry_readiness_blocked:
             blocked = sorted(self._entry_readiness_blocked.items())[:5]
             details.append(
