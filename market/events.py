@@ -244,3 +244,18 @@ class SymbolsRefreshedEvent(Event):
     ``last_seen_ms`` in the table)."""
 
     symbols: tuple[Symbol, ...]
+
+
+class SymbolEntryReadinessEvent(Event):
+    """Whether paper trading may create a *new* entry for one symbol.
+
+    This is deliberately narrower than overall collector health. A symbol
+    stays blocked during startup reconciliation until a post-socket, verified
+    live 1m candle has been observed; other symbols can become eligible
+    independently. Existing positions are never affected by this event.
+    """
+
+    symbol: str
+    ready: bool
+    reason: str
+    recovery_status: str = ""

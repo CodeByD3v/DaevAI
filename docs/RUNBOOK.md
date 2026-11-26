@@ -561,14 +561,16 @@ python tools/backfill_history.py --symbols all --profile paper-warmup --end 2026
 python tools/backfill_history.py --symbols all --profile research-4h --end 2026-11-26T12:00:00+00:00 --estimate
 ```
 
-`paper-warmup` selects the trailing eight hours of 1m candles. `research-4h`
-selects the preceding 365 days of 4h candles for the active exchange universe.
-Use the latter as the first research rehabilitation window; it does not include
-delisted symbols and therefore does not remove survivorship bias. Estimates report
-bars and an upper bound on kline request weight. They do not predict compressed
-database growth; check free disk and table growth while staging the work. At the
-historical 817-symbol universe, the windows represent up to about 392,000 1m rows
-or 1.79 million 4h rows, before excluding already verified or unavailable bars.
+`paper-warmup` selects the prior 120 closed `PAPER_TIMEFRAME` bars (1h by default),
+not the short 1m restart-reconstruction window. It reports symbols with fewer than
+27 trailing contiguous verified strategy bars. `research-4h` selects the preceding
+365 days of 4h candles for the active exchange universe. Use the latter as the
+first research rehabilitation window; it does not include delisted symbols and
+therefore does not remove survivorship bias. Estimates report bars and an upper
+bound on kline request weight. They do not predict compressed database growth;
+check free disk and table growth while staging the work. At the historical
+817-symbol universe, the windows represent up to about 98,040 default-1h paper
+bars or 1.79 million 4h rows, before excluding already verified or unavailable bars.
 
 Run each approved window with a fixed `--end`, a request cap, and a checkpoint:
 
@@ -627,7 +629,12 @@ venue response, or stored coverage left at least one explicit gap; check
 `deavai-status` for per-symbol freshness and recent gap recovery states. Missing and
 legacy `UNKNOWN` candles remain unusable for paper decisions and backtests. The
 startup recovery cap is 1,000 Binance request-weight units, with 250 reserved for
-the post-socket handoff and the remainder shared with the initial pass.
+the post-socket handoff and the remainder shared with the initial pass. New paper
+entries are independently gated per symbol until handoff completes and that symbol
+has a verified live 1m candle. Stops, targets, liquidation checks and fresh-mark
+expiry for restored positions remain active while a symbol is gated. A later
+targeted repair or verified live coverage can reassess `PARTIAL` recovery; do not
+change a persisted runtime kline gap to repaired without verified manual repair.
 
 If the new release cannot start, stop it and restore the prior application
 release. Keep the additive schema at the new head when the old application is

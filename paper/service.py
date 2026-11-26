@@ -40,6 +40,7 @@ from market.events import (
     CandleProvenance,
     CandleQuality,
     MarkPriceUpdateEvent,
+    SymbolEntryReadinessEvent,
     SymbolsRefreshedEvent,
 )
 from paper.exchange import PaperExchange
@@ -96,6 +97,7 @@ class PaperTradingService:
         warmup_loader: Callable[[], Awaitable[Mapping[str, Sequence[Bar]]]] | None = None,
         max_entry_age_ms: int = 120_000,
         expiry_mark_max_age_ms: int = 15_000,
+        require_market_entry_readiness: bool = False,
     ) -> None:
         if timeframe not in _BAR_MS:
             raise ValueError(f"unsupported timeframe {timeframe!r}")
@@ -111,6 +113,7 @@ class PaperTradingService:
         self._clock = clock_ms or (lambda: int(time.time() * 1000))
         self._max_entry_age_ms = max(1, max_entry_age_ms)
         self._expiry_mark_max_age_ms = max(1, expiry_mark_max_age_ms)
+        self._require_market_entry_readiness = require_market_entry_readiness
         self._specs: dict[str, Symbol] = {}
         self._tracked: dict[str, _Tracked] = {}
         self._last_strategy_bar_open_ms: dict[str, int] = {}
@@ -118,6 +121,8 @@ class PaperTradingService:
         self._strategy_degraded: set[str] = set()
         self._strategy_unrebuildable: set[str] = set()
         self._expiry_degraded: set[str] = set()
+        self._entry_readiness_blocked: dict[str, str] = {}
+        self._entry_ready_symbols: set[str] = set()
         self._warmup_loader = warmup_loader
         self._started = False
         self.counts: dict[str, int] = {}
@@ -163,6 +168,7 @@ class PaperTradingService:
         self._bus.subscribe(SymbolsRefreshedEvent, self.on_symbols)
         self._bus.subscribe(CandleClosedEvent, self.on_candle)
         self._bus.subscribe(MarkPriceUpdateEvent, self.on_mark_price)
+        self._bus.subscribe(SymbolEntryReadinessEvent, self.on_entry_readiness)
         self._bus.subscribe(OrderFilledEvent, self.on_fill)
         self._bus.subscribe(OrderFailedEvent, self.on_order_failed)
         self._bus.subscribe(PositionClosedEvent, self.on_position_closed)
@@ -185,7 +191,13 @@ class PaperTradingService:
                 mark_ms is None or mark_ms < due_ms or now_ms - mark_ms > self._expiry_mark_max_age_ms
             ):
                 self._expiry_degraded.add(symbol)
-        ok = self._started and self._exchange.persist_ok and not self._strategy_degraded and not self._expiry_degraded
+        ok = (
+            self._started
+            and self._exchange.persist_ok
+            and not self._strategy_degraded
+            and not self._expiry_degraded
+            and not (self._require_market_entry_readiness and self._entry_readiness_blocked)
+        )
         details = [f"{len(self._tracked)} tracked"]
         if not self._exchange.persist_ok:
             details.append("state save failing")
@@ -193,6 +205,12 @@ class PaperTradingService:
             details.append(f"strategy continuity/warmup pending: {len(self._strategy_degraded)} symbols")
         if self._expiry_degraded:
             details.append(f"expiry awaiting a fresh post-deadline mark: {','.join(sorted(self._expiry_degraded)[:5])}")
+        if self._require_market_entry_readiness and self._entry_readiness_blocked:
+            blocked = sorted(self._entry_readiness_blocked.items())[:5]
+            details.append(
+                "new-entry readiness pending: "
+                + ",".join(f"{symbol} ({reason})" for symbol, reason in blocked)
+            )
         detail = "; ".join(details)
         return HealthStatus(name=self.name, healthy=ok, detail=detail)
 
@@ -233,6 +251,23 @@ class PaperTradingService:
         for s in event.symbols:
             if s.is_active:
                 self._specs[s.name] = s
+
+    async def on_entry_readiness(self, event: SymbolEntryReadinessEvent) -> None:
+        """Apply MarketService's per-symbol startup gate to new entries only."""
+        symbol = event.symbol.strip().upper()
+        if event.ready:
+            self._entry_ready_symbols.add(symbol)
+            self._entry_readiness_blocked.pop(symbol, None)
+        else:
+            self._entry_ready_symbols.discard(symbol)
+            self._entry_readiness_blocked[symbol] = event.reason
+        log.info(
+            "paper_trading.entry_readiness",
+            symbol=symbol,
+            ready=event.ready,
+            reason=event.reason,
+            recovery_status=event.recovery_status,
+        )
 
     async def on_candle(self, event: CandleClosedEvent) -> None:
         if event.timeframe != self._timeframe:
@@ -307,6 +342,16 @@ class PaperTradingService:
                          max_entry_age_ms=self._max_entry_age_ms)
             return
         if intent is None:
+            return
+        if self._require_market_entry_readiness and symbol not in self._entry_ready_symbols:
+            self._count("startup_entry_gate_intents_discarded")
+            log.info(
+                "paper_trading.startup_entry_gate_intent_discarded",
+                symbol=symbol,
+                timeframe=event.timeframe,
+                open_time_ms=event.open_time_ms,
+                reason=self._entry_readiness_blocked.get(symbol, "market_readiness_unknown"),
+            )
             return
         await self._act_on_intent(symbol, bar, intent)
 

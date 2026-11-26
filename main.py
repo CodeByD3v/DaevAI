@@ -104,6 +104,7 @@ def _build_paper_service(config, database, event_bus):  # type: ignore[no-untype
         timeframe=config.paper_timeframe, symbols=symbols, warmup_loader=warmup_loader,
         max_entry_age_ms=config.paper_entry_max_age_seconds * 1000,
         expiry_mark_max_age_ms=config.paper_expiry_mark_max_age_seconds * 1000,
+        require_market_entry_readiness=True,
     )
     return service
 

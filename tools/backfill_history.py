@@ -50,6 +50,7 @@ import asyncio
 import json
 import sys
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -71,6 +72,7 @@ from market.rest_client import BinanceRestClient
 from market.symbols import SymbolRegistry
 from storage import repository
 from storage.partitions import ensure_partitions_covering
+from strategy.ema_cross import EmaCrossStrategy
 
 log = get_logger(__name__)
 
@@ -84,6 +86,14 @@ _MARK_PRICE_KLINES_PATH = "/fapi/v1/markPriceKlines"
 _DATA_TYPES = ("candles", "mark_price")
 _KLINES_WEIGHT = 10  # weight for limit=1500, the max page size we request
 _PAGE_LIMIT = 1500
+
+# This deliberately matches main._build_paper_service's startup loader: it
+# reads the prior 120 closed bars at PAPER_TIMEFRAME. The strategy itself can
+# operate after fewer bars, but a 120-bar repair gives its EMA/ATR state a
+# substantially longer verified run and makes the repair profile useful for a
+# restart rather than merely enough to pass the first eligibility check.
+_PAPER_WARMUP_BARS = 120
+_PAPER_MIN_STRATEGY_BARS = EmaCrossStrategy().warmup_bars
 
 # Binance interval string -> bar duration in ms. Only the timeframes
 # this project actually stores (see market/candles.py) are supported;
@@ -200,6 +210,50 @@ def expected_bar_count(start_ms: int, end_ms: int, bar_ms: int) -> tuple[int, in
     if last_bar < first_bar:
         return first_bar, last_bar, 0
     return first_bar, last_bar, (last_bar - first_bar) // bar_ms + 1
+
+
+def paper_warmup_window(end_ms: int, timeframe: str) -> tuple[int, int]:
+    """The 120 completed configured-paper-timeframe bars before ``end_ms``.
+
+    ``end_ms`` is rounded down to the next strategy-bar boundary, making it
+    an exclusive boundary. The currently forming bar is never requested or
+    counted as warmup coverage.
+    """
+    bar_ms = bar_ms_for(timeframe)
+    closed_end_ms = end_ms // bar_ms * bar_ms
+    return closed_end_ms - _PAPER_WARMUP_BARS * bar_ms, closed_end_ms
+
+
+def profile_timeframe(
+    profile: str | None, requested_timeframe: str | None, paper_timeframe: str,
+) -> str:
+    """Resolve profile timeframes without silently diverging from paper."""
+    if profile == "paper-warmup":
+        if requested_timeframe is not None and requested_timeframe != paper_timeframe:
+            raise ValueError(
+                f"--profile paper-warmup follows configured PAPER_TIMEFRAME={paper_timeframe!r}; "
+                "omit --timeframe or make it match."
+            )
+        return paper_timeframe
+    if profile == "research-4h":
+        return requested_timeframe or "4h"
+    return requested_timeframe or "1h"
+
+
+def trailing_complete_bars(open_times: Iterable[int], *, last_open_ms: int, bar_ms: int) -> int:
+    """Count the consecutive verified bars ending at an expected close.
+
+    This intentionally measures a trailing run, not just a total count:
+    a complete bar before a later gap cannot warm the incremental strategy
+    state safely.
+    """
+    available = set(open_times)
+    count = 0
+    cursor = last_open_ms
+    while cursor in available:
+        count += 1
+        cursor -= bar_ms
+    return count
 
 
 def _parse_klines(symbol: str, timeframe: str, raw: list) -> list[CandleClosedEvent]:
@@ -368,15 +422,17 @@ async def run(args: argparse.Namespace) -> None:
     overwrite = bool(getattr(args, "overwrite", False))
     profile = getattr(args, "profile", None)
     profile_key = profile if isinstance(profile, str) else ""
-    timeframe = getattr(args, "timeframe", None) or {
-        "paper-warmup": "1m", "research-4h": "4h",
-    }.get(profile_key, "1h")
+    config = get_config()
+    try:
+        timeframe = profile_timeframe(profile_key or None, getattr(args, "timeframe", None), config.paper_timeframe)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(2)
     if overwrite and (data_type != "candles" or not args.start):
         print("--overwrite needs --data-type candles and an explicit --start (it replaces stored rows "
               "in that window with Binance's closed bars).", file=sys.stderr)
         sys.exit(2)
 
-    config = get_config()
     configure_logging(config)
 
     if data_type not in _DATA_TYPES:
@@ -386,18 +442,29 @@ async def run(args: argparse.Namespace) -> None:
     if profile not in (None, "paper-warmup", "research-4h"):
         print("--profile must be paper-warmup or research-4h", file=sys.stderr)
         sys.exit(2)
+    if profile == "paper-warmup" and data_type != "candles":
+        print("--profile paper-warmup requires --data-type candles (the paper strategy uses candle bars).",
+              file=sys.stderr)
+        sys.exit(2)
     if timeframe not in _TIMEFRAME_MS:
         print(f"Unsupported --timeframe {timeframe!r}. Choose from: {sorted(_TIMEFRAME_MS)}", file=sys.stderr)
         sys.exit(2)
 
-    end_ms = _parse_date(args.end) if args.end else int(time.time() * 1000)
-    if args.start:
+    requested_end_ms = _parse_date(args.end) if args.end else int(time.time() * 1000)
+    if profile == "paper-warmup":
+        if args.start:
+            print("--profile paper-warmup chooses its 120-bar window; do not combine it with --start.",
+                  file=sys.stderr)
+            sys.exit(2)
+        start_ms, end_ms = paper_warmup_window(requested_end_ms, timeframe)
+    elif args.start:
+        end_ms = requested_end_ms
         start_ms = _parse_date(args.start)
-    elif profile == "paper-warmup":
-        start_ms = end_ms - 8 * 60 * 60 * 1000
     elif profile == "research-4h":
+        end_ms = requested_end_ms
         start_ms = end_ms - 365 * 24 * 60 * 60 * 1000
     else:
+        end_ms = requested_end_ms
         days_back = args.days_back or 30
         start_ms = end_ms - days_back * 24 * 60 * 60 * 1000
 
@@ -459,6 +526,7 @@ async def run(args: argparse.Namespace) -> None:
         first_bar, last_bar, expected = expected_bar_count(start_ms, end_ms, bar_ms)
         failures: list[str] = []
         incomplete: list[tuple[str, int]] = []
+        insufficient_paper_warmup: list[tuple[str, int]] = []
         grand_total = 0
         estimated_rows = 0
         estimated_weight = 0
@@ -504,12 +572,6 @@ async def run(args: argparse.Namespace) -> None:
                 if request_budget.exhausted:
                     break
 
-            if request_budget.exhausted:
-                # Keep the report honest about symbols not visited in this
-                # invocation. A subsequent run with the same checkpoint resumes.
-                incomplete.extend((later, expected) for later in symbols[index + 1:] if expected > 0)
-                break
-
             # Re-read: how many whole bars of the window are now stored?
             if expected > 0:
                 async with database.session() as session:
@@ -525,10 +587,42 @@ async def run(args: argparse.Namespace) -> None:
                     incomplete.append((symbol, expected - have))
                     log.info("backfill.coverage_gap", symbol=symbol, stored=have, expected=expected,
                              missing=expected - have)
+                if profile == "paper-warmup":
+                    async with database.session() as session:
+                        rows = await repository.get_candles(
+                            session, symbol=symbol, timeframe=timeframe,
+                            start_ms=first_bar, end_ms=last_bar + bar_ms,
+                        )
+                    contiguous = trailing_complete_bars(
+                        (row.open_time_ms for row in rows if row.quality == CandleQuality.COMPLETE.value),
+                        last_open_ms=last_bar, bar_ms=bar_ms,
+                    )
+                    if contiguous < _PAPER_MIN_STRATEGY_BARS:
+                        insufficient_paper_warmup.append((symbol, contiguous))
+                        log.info(
+                            "backfill.paper_warmup_insufficient", symbol=symbol,
+                            verified_trailing_bars=contiguous,
+                            required_bars=_PAPER_MIN_STRATEGY_BARS,
+                            timeframe=timeframe,
+                        )
+
+            if request_budget.exhausted:
+                # Keep the report honest about symbols not visited in this
+                # invocation. A subsequent run with the same checkpoint resumes.
+                later_symbols = symbols[index + 1:]
+                incomplete.extend((later, expected) for later in later_symbols if expected > 0)
+                if profile == "paper-warmup":
+                    insufficient_paper_warmup.extend((later, 0) for later in later_symbols)
+                break
 
         if getattr(args, "estimate", False):
             print("Estimate only; no partitions or candle rows were changed.")
             print(f"Planned window: {timeframe}, {len(symbols)} symbol(s), up to {estimated_rows:,} bars.")
+            if profile == "paper-warmup":
+                print(
+                    f"Paper warmup target: {_PAPER_WARMUP_BARS} closed {timeframe} bars per symbol; "
+                    f"the current strategy requires {_PAPER_MIN_STRATEGY_BARS} trailing verified bars."
+                )
             print(f"Upper-bound request weight at {_PAGE_LIMIT} rows/page: {estimated_weight:,}.")
             print("Use --max-request-weight to cap each run; use a fixed --end and --checkpoint to resume.")
             return
@@ -550,6 +644,20 @@ async def run(args: argparse.Namespace) -> None:
                 print("  Most missing: " + ", ".join(f"{sym} ({n})" for sym, n in worst))
                 print("  Missing bars can be genuine (a symbol listed inside the window) or holes in stored data. "
                       "Re-run with the same fixed window and checkpoint to resume; use a new checkpoint to restart.")
+        if profile == "paper-warmup":
+            ready = len(symbols) - len(insufficient_paper_warmup)
+            print(
+                f"Paper strategy warmup: {ready}/{len(symbols)} symbol(s) have at least "
+                f"{_PAPER_MIN_STRATEGY_BARS} trailing verified {timeframe} bars."
+            )
+            if insufficient_paper_warmup:
+                worst_warmups = sorted(insufficient_paper_warmup, key=lambda item: (item[1], item[0]))[:10]
+                print(
+                    "  Insufficient contiguous verified warmup: "
+                    + ", ".join(
+                        f"{symbol} ({have}/{_PAPER_MIN_STRATEGY_BARS})" for symbol, have in worst_warmups
+                    )
+                )
         if failures:
             bad = sorted(set(failures))
             print(f"FAILED page fetches for {len(bad)} symbol(s): {', '.join(bad[:20])}", file=sys.stderr)
@@ -573,7 +681,7 @@ def main() -> None:
     parser.add_argument("--timeframe", default=None, help=f"One of {sorted(_TIMEFRAME_MS)}. Default: 1h, or the profile timeframe.")
     parser.add_argument(
         "--profile", choices=("paper-warmup", "research-4h"),
-        help="Prioritized verification window: recent 8h of 1m bars, or prior 365d of 4h bars.",
+        help="Prioritized verification window: prior 120 closed PAPER_TIMEFRAME bars, or prior 365d of 4h bars.",
     )
     parser.add_argument("--start", default=None, help="ISO date (YYYY-MM-DD). Default: resume from last stored candle, or --days-back.")
     parser.add_argument("--end", default=None, help="ISO date (YYYY-MM-DD). Default: now.")

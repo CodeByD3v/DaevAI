@@ -13,7 +13,7 @@ python tools/run_backtest.py --timeframe 15m --start 2026-11-05 --symbols BTCUSD
 ```
 
 Read-only (SELECT only), so it is safe against the live database. `--out DIR` writes `metrics.json`,
-`trades.csv` and `equity.csv`. `--universe usdt-perp-crypto` limits trading to USDT-margined crypto perpetuals (see below); `--no-warmup` turns the warm-up off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
+`trades.csv`, `equity.csv`, and a machine-readable `coverage.json`. `--universe usdt-perp-crypto` limits trading to USDT-margined crypto perpetuals (see below); `--no-warmup` turns the warm-up off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
 cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-positions --assumed-funding`) are flags.
 
 **Memory:** a year of 1h bars for the whole universe is too much for the 2 GB server while the collector and the paper
@@ -68,8 +68,17 @@ An indicator strategy needs bars before it can signal (the EMA baseline needs 27
 day or so of every run is spent warming up and trading nothing. The runner therefore loads the strategy's
 `warmup_bars` extra bars **before** `--start` and feeds them to the strategy only: nothing is traded, no
 equity is recorded, and intents made on them are discarded, so nothing leaks into the result. The report
-shows how many warm-up bars were used. If the database has no bars before `--start`, the warm-up is
-shorter and the early part of the window is still partly cold. Use a fresh strategy object per run.
+shows how many warm-up bars were used. A research run now excludes a symbol when its verified warm-up,
+requested window, or internal continuity is insufficient; it does not silently begin cold. Use a fresh
+strategy object per run.
+
+## Coverage and boundaries
+
+The runner reports each candidate's requested and actual start/end, expected and observed verified bars,
+missing internal intervals, and known listing/delivery boundaries. It permits an on-board boundary without
+requiring bars before a known listing date. Conversely, a symbol whose known delivery date truncates the
+requested window is excluded rather than being force-closed at the apparent end of data and represented as
+a complete research run. The console summary and `coverage.json` list every exclusion and reason.
 
 ## Universe
 

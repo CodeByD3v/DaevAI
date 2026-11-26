@@ -6,8 +6,10 @@ Run a backtest on stored candles and print a metrics report.
     python tools/run_backtest.py --timeframe 1h --start 2026-11-05 --out reports/ema_run1
 
 Read-only: it only SELECTs. Run ``python tools/audit_gaps.py`` first so you know
-the data has no holes. With ``--out DIR`` it also writes ``metrics.json``,
-``trades.csv`` and ``equity.csv``. See docs/BACKTESTING.md for the fill model
+the data has no holes. The runner validates exact requested-window coverage
+before replay and excludes insufficient symbols. With ``--out DIR`` it also
+writes ``metrics.json``, ``coverage.json``, ``trades.csv`` and ``equity.csv``.
+See docs/BACKTESTING.md for the fill model
 and its assumptions.
 """
 
@@ -26,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backtest.data import available_symbols, load_bars, load_funding
+from backtest.data import available_symbols, load_funding, load_research_bars
 from backtest.engine import Backtester
 from backtest.funding import FundingSchedule
 from backtest.metrics import buy_and_hold, compute_metrics
@@ -34,7 +36,6 @@ from backtest.models import BacktestConfig, BacktestResult
 from backtest.universe import UNIVERSES, UniverseSelection, select_universe
 from core.config import get_config
 from core.database import Database
-from strategy.base import BarContinuityError
 from strategy.ema_cross import EmaCrossStrategy
 
 
@@ -106,11 +107,20 @@ def _benchmark_lines(m: dict[str, object]) -> list[str]:
 def _universe_lines(m: dict[str, object], universe: UniverseSelection | None) -> list[str]:
     lines = []
     if universe is not None:
-        line = f"  Universe: {universe.universe} ({len(universe.selected)} traded"
+        details = m.get("universe")
+        traded = len(universe.selected)
+        coverage_excluded = 0
+        if isinstance(details, dict):
+            traded = int(details.get("traded", traded))
+            excluded_coverage = details.get("coverage_excluded", {})
+            coverage_excluded = len(excluded_coverage) if isinstance(excluded_coverage, dict) else 0
+        line = f"  Universe: {universe.universe} ({traded} coverage-qualified"
         if universe.excluded:
             line += f", {len(universe.excluded)} excluded"
             if universe.unclassified:
                 line += f", of which {len(universe.unclassified)} not in the symbols table"
+        if coverage_excluded:
+            line += f", {coverage_excluded} excluded for verified coverage"
         lines.append(line + ")")
     warm = m.get("warmup_bars", 0)
     lines.append(f"  Warm-up: {warm} earlier bars fed to the strategy, not traded" if warm else "  Warm-up: none")
@@ -120,6 +130,9 @@ def _universe_lines(m: dict[str, object], universe: UniverseSelection | None) ->
 def write_outputs(out: Path, result: BacktestResult, metrics: dict[str, object]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str), encoding="utf-8")
+    coverage = metrics.get("coverage")
+    if isinstance(coverage, dict):
+        (out / "coverage.json").write_text(json.dumps(coverage, indent=2, default=str), encoding="utf-8")
     with (out / "trades.csv").open("w", newline="", encoding="utf-8") as fh:
         rows = [asdict(t) for t in result.trades]
         writer = csv.DictWriter(fh, fieldnames=list(rows[0]) if rows else ["symbol"])
@@ -154,14 +167,21 @@ async def run(args: argparse.Namespace) -> int:
         if not selection.selected:
             print("No symbols left after applying the universe filter.", file=sys.stderr)
             return 1
-        try:
-            bars = await load_bars(db, args.timeframe, load_start_ms, end_ms, selection.selected)
-        except BarContinuityError as exc:
-            print(f"Refusing an unverified research run: {exc}", file=sys.stderr)
-            return 2
+        research = await load_research_bars(
+            db,
+            args.timeframe,
+            requested_start_ms=start_ms,
+            requested_end_ms=end_ms,
+            data_start_ms=load_start_ms,
+            symbols=selection.selected,
+            required_warmup_bars=warmup,
+        )
+        bars = research.bars
         if not bars:
-            print("No candles found for that window and timeframe.", file=sys.stderr)
-            return 1
+            print("No symbols have sufficient verified coverage for this research window.", file=sys.stderr)
+            for symbol, reason in sorted(research.excluded.items())[:20]:
+                print(f"  {symbol}: {reason}", file=sys.stderr)
+            return 2
         stored = await load_funding(db, list(bars), start_ms, end_ms)
     finally:
         await db.stop()
@@ -172,13 +192,28 @@ async def run(args: argparse.Namespace) -> int:
     metrics["warmup_bars"] = result.warmup_bars
     metrics["buy_and_hold"] = buy_and_hold(bars, start_ms)
     metrics["universe"] = {
-        "name": selection.universe, "traded": len(selection.selected),
+        "name": selection.universe, "traded": len(bars),
         "excluded": selection.excluded, "unclassified": selection.unclassified,
+        "coverage_excluded": research.excluded,
+    }
+    metrics["coverage"] = research.coverage_dict()
+    metrics["coverage_summary"] = {
+        "requested_start_ms": start_ms,
+        "requested_end_ms": end_ms,
+        "universe_candidates": len(selection.selected),
+        "qualified_symbols": len(bars),
+        "excluded_symbols": len(research.excluded),
     }
     print(format_report(metrics, config, selection))
+    if research.excluded:
+        print("\nCoverage exclusions (not replayed):")
+        for symbol, reason in sorted(research.excluded.items())[:20]:
+            print(f"  {symbol}: {reason}")
+        if len(research.excluded) > 20:
+            print(f"  ... and {len(research.excluded) - 20} more (see coverage.json)")
     if args.out:
         write_outputs(Path(args.out), result, metrics)
-        print(f"\nWrote metrics.json, trades.csv and equity.csv to {args.out}")
+        print(f"\nWrote metrics.json, coverage.json, trades.csv and equity.csv to {args.out}")
     return 0
 
 

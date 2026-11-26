@@ -352,10 +352,13 @@ the remaining item is a multi-day run on the server.
 - [x] Persist a separate per-position held-bar cursor; suppress stale entry intents and require a fresh post-deadline mark for time expiry.
 - [x] Fail closed on internal gaps in research inputs and leave signal resolution unresolved across missing entry/holding bars.
 - [x] Provide resumable, request-budgeted historical verification with dry-run estimates, explicit coverage, and paper-warmup/4h-research profiles.
+- [x] Gate new paper entries per symbol until startup handoff and verified live coverage are complete; existing-position protection remains active while a limited symbol is reconciled.
+- [x] Make paper-warmup use 120 closed `PAPER_TIMEFRAME` bars and report insufficient trailing strategy warmup rather than treating 1m restart reconstruction as strategy history.
+- [x] Report requested/actual research coverage, known listing and delivery boundaries, missing intervals, and explicit symbol exclusions; do not label a delivery-truncated run as a verified complete run.
 - [x] Add bounded candle-quality, per-symbol freshness, recovery and stream-gap diagnostics to `deploy/deavai-status.sh`.
 - [ ] Apply migration `f4a1c9d2e730`, restart at a planned 4h boundary, and verify the first live recovery report and status output on the deployed host.
 
-**Status (2026-11-26):** Corrective implementation and local verification are in progress on `codex/phase-4-1-p0-a`; this is not an accepted review or deployment. The handoff records source checks, PostgreSQL migration validation, synthetic measurements, and remaining production-only verification. No AWS/database migration or service restart has been performed. After any eventual deployment, new paper outcomes begin a new evidence epoch; record its UTC start time before comparing results.
+**Status (2026-11-26):** Corrective implementation and local verification, including the second independent-review corrections, are in progress on `codex/phase-4-1-p0-a`; this is not an accepted review or deployment. The handoff records source checks, PostgreSQL migration validation, synthetic measurements, and remaining production-only verification. No AWS/database migration or service restart has been performed. After any eventual deployment, new paper outcomes begin a new evidence epoch; record its UTC start time before comparing results.
 
 ## Phase 5 — Risk & Portfolio Engine
 **Goal:** The gatekeeper that makes autonomous trading survivable.

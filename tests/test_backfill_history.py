@@ -26,7 +26,10 @@ from tools.backfill_history import (
     _parse_mark_price_klines,
     estimate_request_weight,
     expected_bar_count,
+    paper_warmup_window,
     plan_missing_ranges,
+    profile_timeframe,
+    trailing_complete_bars,
 )
 
 
@@ -43,6 +46,25 @@ def test_request_budget_never_reserves_past_its_limit() -> None:
     assert budget.reserve(10)
     assert not budget.reserve(10)
     assert budget.used == 20 and budget.exhausted
+
+
+def test_paper_warmup_profile_uses_the_configured_strategy_timeframe_and_120_closed_bars() -> None:
+    end = 1_001_234_567
+    expected_end = (end // 3_600_000) * 3_600_000
+    start, closed_end = paper_warmup_window(end, "1h")
+    assert closed_end == expected_end
+    assert start == closed_end - 120 * 3_600_000
+    start_4h, closed_end_4h = paper_warmup_window(end, "4h")
+    assert closed_end_4h == (end // (4 * 3_600_000)) * (4 * 3_600_000)
+    assert closed_end_4h - start_4h == 120 * 4 * 3_600_000
+    assert profile_timeframe("paper-warmup", None, "4h") == "4h"
+    with pytest.raises(ValueError, match="PAPER_TIMEFRAME"):
+        profile_timeframe("paper-warmup", "1m", "4h")
+
+
+def test_paper_warmup_requires_a_trailing_verified_run_not_a_total_count() -> None:
+    assert trailing_complete_bars((0, 60_000, 120_000), last_open_ms=120_000, bar_ms=60_000) == 3
+    assert trailing_complete_bars((0, 120_000, 180_000), last_open_ms=180_000, bar_ms=60_000) == 2
 
 
 def test_resume_checkpoint_is_atomic_and_bound_to_a_fixed_window(tmp_path: Path) -> None:
