@@ -19,13 +19,15 @@ _BARS_SQL = text(
     """
     SELECT symbol, open_time_ms, open, high, low, close, volume, taker_buy_volume
     FROM candles
-    WHERE timeframe = :tf AND open_time_ms >= :start AND open_time_ms < :end AND symbol IN :symbols
+    WHERE timeframe = :tf AND quality = 'COMPLETE'
+      AND open_time_ms >= :start AND open_time_ms < :end AND symbol IN :symbols
     ORDER BY symbol, open_time_ms
     """
 ).bindparams(bindparam("symbols", expanding=True))
 
 _SYMBOLS_SQL = text(
-    "SELECT DISTINCT symbol FROM candles WHERE timeframe = :tf AND open_time_ms >= :start AND open_time_ms < :end ORDER BY 1"
+    "SELECT DISTINCT symbol FROM candles WHERE timeframe = :tf AND quality = 'COMPLETE' "
+    "AND open_time_ms >= :start AND open_time_ms < :end ORDER BY 1"
 )
 
 _FUNDING_SQL = text(

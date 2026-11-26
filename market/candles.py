@@ -1,51 +1,9 @@
-"""
-OHLCV aggregation across timeframes.
+"""Idempotent OHLCV aggregation across Binance candle timeframes.
 
-The WebSocket manager subscribes only to ``kline_1m`` streams to keep
-the per-connection stream count low.  This module listens for 1-minute
-``CandleClosedEvent``s and aggregates them into higher-timeframe bars
-(5m, 15m, 1h, 4h).  When a higher-timeframe bar completes, a new
-``CandleClosedEvent`` is published with the aggregated OHLCV data.
-
-See docs/ARCHITECTURE.md §5.1 (``candles.py — OHLCV aggregation
-across timeframes``).
-
-Bar closing is TIME-driven, not COUNT-driven: a bar closes either when
-it receives its expected number of constituent 1m candles (the common,
-fast path), OR as soon as a new 1m candle arrives whose open time
-belongs to a LATER bucket -- whichever happens first. The second path
-matters because WebSocket reconnects are a normal, expected occurrence
-over any long-running period (Binance itself recycles connections
-periodically), and a reconnect can drop one or more 1m candles. Closing
-strictly on an exact count means a single missed 1m candle would
-discard the ENTIRE higher-timeframe bar (e.g. losing a whole 4h candle
-over one missed minute) -- a permanent, silent gap in the resulting
-dataset. Closing on time progression instead means a missed candle
-just means slightly less precise OHLC for that one bar (accumulated
-from however many constituent candles actually arrived), which is a
-far smaller cost than losing the bar entirely.
-
-evict_stale() remains as a secondary safety net for the case time-driven
-closing can't handle on its own: a stream that goes completely silent
-(no candles at all, for any symbol/timeframe) has no new candle to
-trigger the "time moved on" comparison, so those bars still need a
-periodic sweep. Consistent with the reasoning above, evict_stale() now
-also emits whatever partial data a stale bar accumulated (if any)
-before discarding it, rather than silently dropping it -- there's no
-principled reason "closed because a newer candle arrived" and "closed
-because it was swept as stale" should be treated differently.
-
-Usage (wired by MarketService)::
-
-    aggregator = CandleAggregator(event_bus)
-    event_bus.subscribe(CandleClosedEvent, aggregator.on_candle_closed)
-    # No start/stop needed -- it's purely event-driven.
-    #
-    # Wire evict_stale() into the Scheduler for a periodic sweep (every
-    # few minutes) so a bar that never completes -- e.g. because the
-    # stream went silent entirely -- doesn't sit in memory forever.
-    # See MarketService.start(). evict_stale() is async now (it may
-    # publish partial bars), so it must be awaited.
+Only closed 1m candles are consumed. Each higher timeframe is assembled
+from unique, correctly aligned minute opens. Missing minutes remain
+INCOMPLETE; absent quality metadata remains UNKNOWN. Partial bars are held
+for a bounded late-arrival grace period before being persisted.
 """
 
 from __future__ import annotations
@@ -56,16 +14,10 @@ from typing import NamedTuple
 
 from core.events import Publisher
 from core.logging import get_logger
-from market.events import CandleClosedEvent
+from market.events import CandleClosedEvent, CandleProvenance, CandleQuality
 
 log = get_logger(__name__)
 
-# ── Configuration ────────────────────────────────────────────────────────────
-
-# Timeframes to aggregate, in ascending order of duration.
-# Each entry: (label, number of 1m candles that compose it).
-# Only 1m → higher is supported; chaining (e.g. building 1h from 15m)
-# is not needed because every higher bar is an exact multiple of 1m.
 AGGREGATE_TIMEFRAMES: list[tuple[str, int]] = [
     ("5m", 5),
     ("15m", 15),
@@ -73,147 +25,157 @@ AGGREGATE_TIMEFRAMES: list[tuple[str, int]] = [
     ("4h", 240),
 ]
 
-# Duration of one minute in milliseconds -- used to align bar open times
-# to exact boundaries (e.g. a 5m bar starting at a multiple of 300_000 ms).
 _ONE_MINUTE_MS = 60_000
-
-# How long past a bar's expected close time to wait before giving up on
-# it and evicting it from memory. A WebSocket reconnect (with backoff up
-# to ~60s, see market/websocket.py) can legitimately delay a candle by
-# up to roughly a minute -- 5 minutes gives real reconnect gaps room to
-# recover on their own before we conclude the bar is permanently stuck.
 _DEFAULT_STALE_GRACE_MS = 5 * 60_000
 
 
 class _BarKey(NamedTuple):
-    """Unique identifier for a forming bar: (symbol, timeframe, aligned open time)."""
+    """Unique forming-bar identity: canonical symbol, timeframe, open."""
+
     symbol: str
     timeframe: str
     open_time_ms: int
 
 
 class _FormingBar:
-    """Accumulates 1m candles into a higher-timeframe bar.
-
-    The bar is considered complete when it has received the expected
-    number of constituent 1m candles.
-
-    Attributes
-    ----------
-    open_time_ms:
-        Aligned open time of this bar (e.g. for a 5m bar, the ms
-        timestamp of the start of the 5-minute window).
-    expected_count:
-        How many 1m candles compose this bar (5 for 5m, 60 for 1h, …).
-    received:
-        Number of 1m candles aggregated so far.
-    open / high / low / close / volume / quote_volume / trade_count:
-        Running OHLCV aggregation.
-    """
+    """Stores one selected record per constituent minute."""
 
     __slots__ = (
-        "close",
+        "_incomplete_count",
+        "_unknown_count",
+        "constituents",
+        "duplicates",
         "expected_count",
-        "high",
-        "low",
-        "open",
         "open_time_ms",
-        "quote_volume",
-        "received",
-        "taker_buy_known",
-        "taker_buy_quote_volume",
-        "taker_buy_volume",
-        "trade_count",
-        "volume",
     )
 
     def __init__(self, open_time_ms: int, expected_count: int) -> None:
         self.open_time_ms = open_time_ms
         self.expected_count = expected_count
-        self.received: int = 0
-        self.open: Decimal = Decimal(0)
-        self.high: Decimal = Decimal(0)
-        self.low: Decimal = Decimal(0)
-        self.close: Decimal = Decimal(0)
-        self.volume: Decimal = Decimal(0)
-        self.quote_volume: Decimal = Decimal(0)
-        self.trade_count: int = 0
-        # Taker-buy volume is summed only while every constituent 1m candle
-        # carried it; one unknown candle makes the whole bar unknown (None
-        # when emitted) rather than a silently understated sum.
-        self.taker_buy_known: bool = True
-        self.taker_buy_volume: Decimal = Decimal(0)
-        self.taker_buy_quote_volume: Decimal = Decimal(0)
+        self.constituents: dict[int, CandleClosedEvent] = {}
+        self.duplicates = 0
+        self._incomplete_count = 0
+        self._unknown_count = 0
 
-    def add(self, candle: CandleClosedEvent) -> None:
-        """Fold one 1m candle into this forming bar."""
-        if self.received == 0:
-            # First constituent candle — take its open price.
-            self.open = candle.open
-            self.high = candle.high
-            self.low = candle.low
-        else:
-            # Subsequent candles — extend high/low.
-            self.high = max(self.high, candle.high)
-            self.low = min(self.low, candle.low)
+    def _count_quality(self, candle: CandleClosedEvent, delta: int) -> None:
+        if candle.quality is CandleQuality.INCOMPLETE:
+            self._incomplete_count += delta
+        elif candle.quality is CandleQuality.UNKNOWN:
+            self._unknown_count += delta
 
-        # Close always comes from the latest candle.
-        self.close = candle.close
+    @staticmethod
+    def _source_rank(candle: CandleClosedEvent) -> tuple:
+        quality_rank = {
+            CandleQuality.COMPLETE: 2,
+            CandleQuality.INCOMPLETE: 1,
+            CandleQuality.UNKNOWN: 0,
+        }[candle.quality]
+        provenance_rank = {
+            CandleProvenance.REST_BACKFILL: 3,
+            CandleProvenance.RECOVERED: 3,
+            CandleProvenance.WEBSOCKET: 2,
+            CandleProvenance.AGGREGATED: 1,
+            CandleProvenance.UNKNOWN: 0,
+        }[candle.provenance]
+        payload = tuple(str(getattr(candle, name)) for name in (
+            "open", "high", "low", "close", "volume", "quote_volume",
+            "trade_count", "taker_buy_volume", "taker_buy_quote_volume",
+        ))
+        # Conflicting duplicates prefer better quality, authoritative
+        # provenance, the latest observation, then a stable payload order.
+        return quality_rank, provenance_rank, candle.timestamp_ms, payload
 
-        # Volume and trade count are summed.
-        self.volume += candle.volume
-        self.quote_volume += candle.quote_volume
-        self.trade_count += candle.trade_count
-
-        if candle.taker_buy_volume is None or candle.taker_buy_quote_volume is None:
-            self.taker_buy_known = False
-        elif self.taker_buy_known:
-            self.taker_buy_volume += candle.taker_buy_volume
-            self.taker_buy_quote_volume += candle.taker_buy_quote_volume
-
-        self.received += 1
+    def add(self, candle: CandleClosedEvent) -> bool:
+        """Insert or resolve one minute. Repeats never add volume twice."""
+        previous = self.constituents.get(candle.open_time_ms)
+        if previous is None:
+            self.constituents[candle.open_time_ms] = candle
+            self._count_quality(candle, 1)
+            return True
+        self.duplicates += 1
+        if self._source_rank(candle) > self._source_rank(previous):
+            self.constituents[candle.open_time_ms] = candle
+            self._count_quality(previous, -1)
+            self._count_quality(candle, 1)
+            return True
+        return False
 
     @property
-    def is_complete(self) -> bool:
-        return self.received >= self.expected_count
+    def received(self) -> int:
+        return len(self.constituents)
 
     @property
     def expected_close_ms(self) -> int:
-        """Wall-clock time this bar should have completed by, assuming no
-        missed candles. Used by CandleAggregator.evict_stale() to detect
-        bars that got stuck (e.g. a WebSocket reconnect dropped one of
-        their constituent 1m candles) rather than measuring anything
-        about received candles themselves."""
         return self.open_time_ms + self.expected_count * _ONE_MINUTE_MS
+
+    @property
+    def expected_open_times(self) -> range:
+        return range(self.open_time_ms, self.expected_close_ms, _ONE_MINUTE_MS)
+
+    @property
+    def has_all_constituents(self) -> bool:
+        # Each accepted constituent is minute-aligned and was grouped by
+        # its aligned bucket, so N unique keys can only mean all N opens.
+        return self.received == self.expected_count
+
+    @property
+    def quality(self) -> CandleQuality:
+        if not self.has_all_constituents or self._incomplete_count:
+            return CandleQuality.INCOMPLETE
+        if self._unknown_count:
+            return CandleQuality.UNKNOWN
+        return CandleQuality.COMPLETE
+
+    @property
+    def ordered(self) -> list[CandleClosedEvent]:
+        return [self.constituents[t] for t in sorted(self.constituents)]
+
+    def aggregate(self, key: _BarKey) -> CandleClosedEvent:
+        candles = self.ordered
+        first, last = candles[0], candles[-1]
+        taker_known = all(
+            candle.taker_buy_volume is not None and candle.taker_buy_quote_volume is not None
+            for candle in candles
+        )
+        recovered = any(candle.recovered for candle in candles)
+        return CandleClosedEvent(
+            symbol=key.symbol,
+            timeframe=key.timeframe,
+            open_time_ms=self.open_time_ms,
+            open=first.open,
+            high=max(candle.high for candle in candles),
+            low=min(candle.low for candle in candles),
+            close=last.close,
+            volume=sum((candle.volume for candle in candles), Decimal(0)),
+            quote_volume=sum((candle.quote_volume for candle in candles), Decimal(0)),
+            trade_count=sum(candle.trade_count for candle in candles),
+            taker_buy_volume=(
+                sum((c.taker_buy_volume for c in candles if c.taker_buy_volume is not None), Decimal(0))
+                if taker_known else None
+            ),
+            taker_buy_quote_volume=(
+                sum((c.taker_buy_quote_volume for c in candles if c.taker_buy_quote_volume is not None), Decimal(0))
+                if taker_known else None
+            ),
+            quality=self.quality,
+            expected_count=self.expected_count,
+            received_count=self.received,
+            provenance=CandleProvenance.AGGREGATED,
+            recovered=recovered,
+            timestamp_ms=max(candle.timestamp_ms for candle in candles),
+        )
 
 
 def _align_open_time(candle_open_ms: int, bar_minutes: int) -> int:
-    """Round a 1m candle's open time down to the nearest higher-timeframe
-    boundary.
-
-    Example: a 1m candle at 09:37 belongs to the 5m bar starting at 09:35
-    (``candle_open_ms - candle_open_ms % (5 * 60_000)``).
-    """
+    """Align a UTC minute open to its epoch-based timeframe boundary."""
+    if bar_minutes <= 0:
+        raise ValueError("bar_minutes must be positive")
     period_ms = bar_minutes * _ONE_MINUTE_MS
     return candle_open_ms - (candle_open_ms % period_ms)
 
 
 class CandleAggregator:
-    """Aggregates 1m candles into higher timeframes.
-
-    Purely event-driven — no background tasks, no lifecycle protocol
-    needed.  Register :meth:`on_candle_closed` as an EventBus subscriber
-    for ``CandleClosedEvent`` and it will publish new
-    ``CandleClosedEvent``s for each completed higher-timeframe bar.
-
-    Parameters
-    ----------
-    event_bus:
-        The EventBus to publish aggregated candle events on.
-    timeframes:
-        List of ``(label, minutes)`` tuples.  Defaults to
-        :data:`AGGREGATE_TIMEFRAMES` (5m, 15m, 1h, 4h).
-    """
+    """Aggregate closed 1m bars, deduplicate, and expose explicit quality."""
 
     def __init__(
         self,
@@ -223,179 +185,144 @@ class CandleAggregator:
     ) -> None:
         self._event_bus = event_bus
         self._timeframes = timeframes or AGGREGATE_TIMEFRAMES
-        self._stale_grace_ms = stale_grace_ms
-
-        # Map of bar key -> forming bar.  Completed bars are removed
-        # immediately after publishing to avoid unbounded memory growth.
+        self._stale_grace_ms = max(0, stale_grace_ms)
         self._bars: dict[_BarKey, _FormingBar] = {}
-
-        # Map of (symbol, timeframe) -> the open_time_ms of whichever
-        # bucket is currently forming for that pair. Used by
-        # on_candle_closed to detect "a new candle arrived for a LATER
-        # bucket than the one currently forming" -- the signal that
-        # drives time-based bar closing. See module docstring.
         self._current_open: dict[tuple[str, str], int] = {}
+        self._emitted_through: dict[tuple[str, str], int] = {}
 
-        log.info(
-            "candle_aggregator.init",
-            timeframes=[tf for tf, _ in self._timeframes],
-        )
+        log.info("candle_aggregator.init", timeframes=[tf for tf, _ in self._timeframes])
 
     async def on_candle_closed(self, event: CandleClosedEvent) -> None:
-        """EventBus handler for ``CandleClosedEvent``.
-
-        Only processes 1m candles — higher-timeframe candles (including
-        ones *we* published) are ignored to prevent infinite loops.
-        """
+        """Consume valid 1m candles only; other timeframes are our output."""
         if event.timeframe != "1m":
+            return
+        symbol = event.symbol.strip().upper()
+        if not symbol or event.open_time_ms < 0 or event.open_time_ms % _ONE_MINUTE_MS:
+            log.warning("candle_aggregator.invalid_minute_boundary", symbol=event.symbol,
+                        open_time_ms=event.open_time_ms)
+            return
+        if event.high < max(event.open, event.close) or event.low > min(event.open, event.close):
+            log.warning("candle_aggregator.invalid_ohlc", symbol=symbol, open_time_ms=event.open_time_ms)
             return
 
         for tf_label, tf_minutes in self._timeframes:
             aligned = _align_open_time(event.open_time_ms, tf_minutes)
-            tracking_key = (event.symbol, tf_label)
-
-            current_open = self._current_open.get(tracking_key)
-            if current_open is not None and current_open != aligned:
-                # A candle arrived for a bucket other than the one
-                # currently forming -- since 1m candles arrive in
-                # chronological order, this means time has moved past
-                # the old bucket's window, whether or not it ever
-                # received every constituent candle. Close it out now
-                # with whatever it has, rather than waiting for it to
-                # time out via evict_stale(). See module docstring.
-                old_key = _BarKey(event.symbol, tf_label, current_open)
-                old_bar = self._bars.pop(old_key, None)
-                if old_bar is not None and old_bar.received > 0:
-                    await self._emit(old_key, old_bar, reason="time_advanced")
-                self._current_open.pop(tracking_key, None)
-
-            bar = self._bars.get(_BarKey(event.symbol, tf_label, aligned))
+            tracking_key = (symbol, tf_label)
+            watermark = self._emitted_through.get(tracking_key)
+            if watermark is not None and aligned <= watermark:
+                log.info("candle_aggregator.late_after_emit", symbol=symbol, timeframe=tf_label,
+                         open_time_ms=event.open_time_ms, emitted_through=watermark)
+                continue
+            key = _BarKey(symbol, tf_label, aligned)
+            bar = self._bars.get(key)
             if bar is None:
-                bar = _FormingBar(open_time_ms=aligned, expected_count=tf_minutes)
-                self._bars[_BarKey(event.symbol, tf_label, aligned)] = bar
-                self._current_open[tracking_key] = aligned
-
+                bar = self._bars[key] = _FormingBar(aligned, tf_minutes)
+            duplicate_count = bar.duplicates
             bar.add(event)
+            if bar.duplicates != duplicate_count:
+                log.warning("candle_aggregator.duplicate_constituent", symbol=symbol,
+                            timeframe=tf_label, constituent_open_ms=event.open_time_ms,
+                            selected_timestamp_ms=bar.constituents[event.open_time_ms].timestamp_ms)
+            self._current_open[tracking_key] = max(aligned, self._current_open.get(tracking_key, aligned))
+            if bar.quality is CandleQuality.COMPLETE:
+                await self._finalize(key, reason="all_constituents_received")
 
-            if bar.is_complete:
-                key = _BarKey(event.symbol, tf_label, aligned)
-                # Mutate state BEFORE awaiting, not after -- matches the
-                # time_advanced path above. If this awaited first, a
-                # concurrently-interleaved candle for this same
-                # (symbol, timeframe)'s NEXT bucket could see this bar
-                # still sitting in self._bars (not yet deleted), pop it
-                # out from under this coroutine via the time_advanced
-                # path, and emit it a second time -- then this coroutine
-                # would resume and `del self._bars[key]` a key that's
-                # already gone, raising KeyError. Not reachable through
-                # a single connection group's sequential message
-                # processing today, but would become reachable the
-                # moment dynamic resubscription can cause two groups to
-                # briefly deliver the same symbol concurrently.
-                del self._bars[key]
-                self._current_open.pop(tracking_key, None)
-                await self._emit(key, bar, reason="count_complete")
+        await self._finalize_ready(self._event_time_ms(event))
+
+    def seed(self, event: CandleClosedEvent) -> bool:
+        """Restore one verified stored minute into the forming aggregates.
+
+        This changes in-memory aggregation state only. It does not publish
+        the old minute or write it back to storage.
+        """
+        if (event.timeframe != "1m" or event.quality is not CandleQuality.COMPLETE
+                or event.open_time_ms < 0 or event.open_time_ms % _ONE_MINUTE_MS):
+            return False
+        symbol = event.symbol.strip().upper()
+        if not symbol:
+            return False
+        recovered_event = event.model_copy(update={"recovered": True})
+        for tf_label, tf_minutes in self._timeframes:
+            aligned = _align_open_time(event.open_time_ms, tf_minutes)
+            tracking_key = (symbol, tf_label)
+            watermark = self._emitted_through.get(tracking_key)
+            if watermark is not None and aligned <= watermark:
+                continue
+            key = _BarKey(symbol, tf_label, aligned)
+            bar = self._bars.get(key)
+            if bar is None:
+                bar = self._bars[key] = _FormingBar(aligned, tf_minutes)
+            # One replay copy is shared across timeframe bars. Persisted
+            # provenance stays unchanged; consumers still know this seed was
+            # recovered without allocating one copy per timeframe.
+            bar.add(recovered_event)
+            self._current_open[tracking_key] = max(aligned, self._current_open.get(tracking_key, aligned))
+        return True
+
+    async def flush_recovered(self, now_ms: int, *, symbol: str | None = None) -> int:
+        """Publish complete restored bars and aged incomplete bars safely."""
+        ready = [
+            key for key, bar in self._bars.items()
+            if (symbol is None or key.symbol == symbol.strip().upper())
+            and (bar.quality is CandleQuality.COMPLETE
+                 or bar.expected_close_ms + self._stale_grace_ms <= now_ms)
+        ]
+        for key in sorted(ready):
+            await self._finalize(key, reason="startup_reconciliation")
+        return len(ready)
+
+    @staticmethod
+    def _event_time_ms(event: CandleClosedEvent) -> int:
+        # REST timestamps describe retrieval time, not minute availability.
+        if event.recovered or event.provenance in (CandleProvenance.RECOVERED, CandleProvenance.REST_BACKFILL):
+            return event.open_time_ms + _ONE_MINUTE_MS
+        return max(event.timestamp_ms, event.open_time_ms + _ONE_MINUTE_MS)
+
+    async def _finalize_ready(self, now_ms: int) -> int:
+        ready = [
+            key for key, bar in self._bars.items()
+            if bar.expected_close_ms + self._stale_grace_ms <= now_ms
+        ]
+        for key in sorted(ready):
+            await self._finalize(key, reason="late_grace_elapsed")
+        return len(ready)
+
+    async def _finalize(self, key: _BarKey, *, reason: str) -> None:
+        bar = self._bars.pop(key, None)
+        if bar is None or bar.received == 0:
+            return
+        tracking_key = (key.symbol, key.timeframe)
+        self._emitted_through[tracking_key] = max(
+            key.open_time_ms, self._emitted_through.get(tracking_key, -1),
+        )
+        remaining = [candidate.open_time_ms for candidate in self._bars
+                     if (candidate.symbol, candidate.timeframe) == tracking_key]
+        if remaining:
+            self._current_open[tracking_key] = max(remaining)
+        else:
+            self._current_open.pop(tracking_key, None)
+        await self._emit(key, bar, reason=reason)
 
     async def _emit(self, key: _BarKey, bar: _FormingBar, *, reason: str) -> None:
-        """Publish a ``CandleClosedEvent`` for a completed (or force-closed)
-        higher-timeframe bar.
-
-        `reason` is purely diagnostic (log field), distinguishing the
-        three ways a bar can end up here: the fast path (exactly the
-        expected number of 1m candles arrived), a newer candle showing
-        up before that count was reached (time-driven close, partial
-        data), or the periodic staleness sweep catching a fully silent
-        stream (also partial data). Downstream consumers of
-        CandleClosedEvent can't currently tell these apart from the
-        event alone -- if that distinction becomes important (e.g. for
-        a backtest that wants to exclude partial bars), the event schema
-        would need a `partial: bool` field. Not added preemptively since
-        nothing consumes it yet (see docs/ROADMAP.md Phase 2).
-        """
-        event = CandleClosedEvent(
-            symbol=key.symbol,
-            timeframe=key.timeframe,
-            open_time_ms=bar.open_time_ms,
-            open=bar.open,
-            high=bar.high,
-            low=bar.low,
-            close=bar.close,
-            volume=bar.volume,
-            quote_volume=bar.quote_volume,
-            trade_count=bar.trade_count,
-            taker_buy_volume=bar.taker_buy_volume if bar.taker_buy_known else None,
-            taker_buy_quote_volume=bar.taker_buy_quote_volume if bar.taker_buy_known else None,
-            timestamp_ms=int(time.time() * 1000),
-        )
+        event = bar.aggregate(key)
+        if event.quality is CandleQuality.INCOMPLETE:
+            log.warning("candle_aggregator.incomplete_bar", symbol=key.symbol, timeframe=key.timeframe,
+                        open_time_ms=key.open_time_ms, received=event.received_count,
+                        expected=event.expected_count, reason=reason)
         await self._event_bus.publish(event)
-        log.debug(
-            "candle_aggregator.bar_closed",
-            symbol=key.symbol,
-            timeframe=key.timeframe,
-            reason=reason,
-            received=bar.received,
-            expected=bar.expected_count,
-            open=str(bar.open),
-            close=str(bar.close),
-            volume=str(bar.volume),
-        )
+        log.debug("candle_aggregator.bar_closed", symbol=key.symbol, timeframe=key.timeframe,
+                  reason=reason, received=bar.received, expected=bar.expected_count,
+                  quality=event.quality.value, open=str(event.open), close=str(event.close),
+                  volume=str(event.volume))
 
     @property
     def forming_bar_count(self) -> int:
-        """Number of bars currently being accumulated (diagnostic)."""
         return len(self._bars)
 
     async def evict_stale(self, now_ms: int | None = None) -> int:
-        """Drop forming bars that are well past their expected close time
-        without ever completing via either closing path.
-
-        This is the fallback for when time-driven closing (see
-        on_candle_closed) can't help: a stream that's gone completely
-        silent has no new candle arriving to trigger that comparison, so
-        without this sweep such bars would sit in self._bars forever,
-        growing unbounded over a long-running process.
-
-        Consistent with on_candle_closed's time-driven path, a stale bar
-        with any accumulated data (received > 0) is emitted as a partial
-        CandleClosedEvent before being discarded, rather than silently
-        dropped -- there's no principled reason this closing path should
-        lose data that the other closing path preserves.
-
-        Called periodically by MarketService via the Scheduler (a coarse
-        sweep every few minutes), not on every candle -- an O(n) scan on
-        every single 1m tick across hundreds of symbols would be
-        wasteful, and staleness here is measured in minutes, not
-        seconds, so a periodic sweep loses nothing.
-
-        Returns the number of bars evicted (0 in the healthy case, which
-        is the expected/common return value).
-        """
+        """Emit expired partial bars as INCOMPLETE/UNKNOWN, never verified."""
         now = now_ms if now_ms is not None else int(time.time() * 1000)
-        stale_keys = [
-            key
-            for key, bar in self._bars.items()
-            if now - bar.expected_close_ms > self._stale_grace_ms
-        ]
-
-        for key in stale_keys:
-            bar = self._bars.pop(key)
-            self._current_open.pop((key.symbol, key.timeframe), None)
-            log.warning(
-                "candle_aggregator.stale_bar_evicted",
-                symbol=key.symbol,
-                timeframe=key.timeframe,
-                received=bar.received,
-                expected=bar.expected_count,
-                overdue_ms=now - bar.expected_close_ms,
-            )
-            if bar.received > 0:
-                await self._emit(key, bar, reason="stale_eviction")
-
-        if stale_keys:
-            log.info(
-                "candle_aggregator.eviction_swept",
-                evicted=len(stale_keys),
-                remaining=len(self._bars),
-            )
-
-        return len(stale_keys)
+        count = await self._finalize_ready(now)
+        if count:
+            log.info("candle_aggregator.eviction_swept", evicted=count, remaining=len(self._bars))
+        return count

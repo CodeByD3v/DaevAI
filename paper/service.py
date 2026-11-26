@@ -35,7 +35,12 @@ from core.health import HealthStatus
 from core.logging import get_logger
 from execution.base import EXPIRED, REJECTED
 from execution.events import OrderFailedEvent, OrderFilledEvent, PositionClosedEvent
-from market.events import CandleClosedEvent, SymbolsRefreshedEvent
+from market.events import (
+    CandleClosedEvent,
+    CandleProvenance,
+    CandleQuality,
+    SymbolsRefreshedEvent,
+)
 from paper.exchange import PaperExchange
 from paper.store import (
     SIGNAL_LOST,
@@ -102,6 +107,7 @@ class PaperTradingService:
         self._clock = clock_ms or (lambda: int(time.time() * 1000))
         self._specs: dict[str, Symbol] = {}
         self._tracked: dict[str, _Tracked] = {}
+        self._last_bar_open_ms: dict[str, int] = {}
         self._warmup_loader = warmup_loader
         self._started = False
         self.counts: dict[str, int] = {}
@@ -147,10 +153,19 @@ class PaperTradingService:
         return self._started
 
     def warm_up(self, bars_by_symbol: Mapping[str, Sequence[Bar]]) -> None:
-        """Feed stored closed bars to the strategy so its indicators are ready; intents are discarded."""
+        """Warm indicators from the trailing contiguous verified bar run."""
         for symbol, bars in bars_by_symbol.items():
-            for bar in bars:
+            if not bars:
+                continue
+            ordered = sorted(bars, key=lambda bar: bar.open_time_ms)
+            trailing = [ordered[-1]]
+            for bar in reversed(ordered[:-1]):
+                if trailing[0].open_time_ms - bar.open_time_ms != self._bar_ms:
+                    break
+                trailing.insert(0, bar)
+            for bar in trailing:
                 self._strategy.on_bar(symbol, bar)
+            self._last_bar_open_ms[symbol] = trailing[-1].open_time_ms
 
     # ── event handlers ──────────────────────────────────────────────────────
 
@@ -167,15 +182,42 @@ class PaperTradingService:
     async def on_candle(self, event: CandleClosedEvent) -> None:
         if event.timeframe != self._timeframe:
             return
-        symbol = event.symbol
-        if self._allowed is not None and symbol not in self._allowed:
+        if event.quality is not CandleQuality.COMPLETE:
+            self._count("rejected_data_quality")
+            log.warning("paper_trading.candle_rejected", symbol=event.symbol, timeframe=event.timeframe,
+                        open_time_ms=event.open_time_ms, quality=event.quality.value,
+                        expected_count=event.expected_count, received_count=event.received_count)
             return
+        symbol = event.symbol.strip().upper()
+        previous_open = self._last_bar_open_ms.get(symbol)
+        if previous_open is not None and event.open_time_ms <= previous_open:
+            self._count("ignored_duplicate_or_late_bar")
+            log.warning("paper_trading.duplicate_or_late_bar", symbol=symbol, timeframe=event.timeframe,
+                        open_time_ms=event.open_time_ms, last_processed_open_ms=previous_open)
+            return
+        self._last_bar_open_ms[symbol] = event.open_time_ms
         bar = Bar(
             event.open_time_ms, float(event.open), float(event.high), float(event.low), float(event.close),
             float(event.volume),
             None if event.taker_buy_volume is None else float(event.taker_buy_volume),
         )
-        await self._count_bar(symbol, event.open_time_ms)
+        recovered = event.recovered or event.provenance in (
+            CandleProvenance.RECOVERED, CandleProvenance.REST_BACKFILL,
+        )
+        await self._count_bar(symbol, event.open_time_ms, close_if_due=not recovered)
+        if recovered:
+            intent = self._strategy.on_bar(symbol, bar)
+            if intent is not None:
+                self._count("recovered_intents_discarded")
+                log.info(
+                    "paper_trading.recovered_intent_discarded",
+                    symbol=symbol,
+                    timeframe=event.timeframe,
+                    open_time_ms=event.open_time_ms,
+                )
+            return
+        if self._allowed is not None and symbol not in self._allowed:
+            return
         intent = self._strategy.on_bar(symbol, bar)
         if intent is None:
             return
@@ -210,7 +252,7 @@ class PaperTradingService:
 
     # ── the chain ───────────────────────────────────────────────────────────
 
-    async def _count_bar(self, symbol: str, bar_open_ms: int) -> None:
+    async def _count_bar(self, symbol: str, bar_open_ms: int, *, close_if_due: bool = True) -> None:
         tr = self._tracked.get(symbol)
         if tr is None or not tr.filled or tr.closing:
             return
@@ -218,7 +260,7 @@ class PaperTradingService:
         if pos is None or bar_open_ms + self._bar_ms <= pos.opened_at_ms:
             return          # this bar closed before the entry filled
         tr.bars_held += 1
-        if tr.max_bars is not None and tr.bars_held >= tr.max_bars:
+        if close_if_due and tr.max_bars is not None and tr.bars_held >= tr.max_bars:
             tr.closing = True
             await self._exchange.close_position(symbol, f"{tr.signal_id}:{EXPIRED}", EXPIRED)
         await self._remember(symbol)

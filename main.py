@@ -122,7 +122,7 @@ async def run() -> None:
         trades_retention_days=config.trades_retention_days,
         mark_price_sample_seconds=config.mark_price_sample_seconds,
     )
-    market_service = MarketService(event_bus, config)
+    market_service = MarketService(event_bus, config, database)
 
     paper_service = None
     if config.paper_trading_enabled:

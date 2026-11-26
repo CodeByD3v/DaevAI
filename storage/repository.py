@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.logging import get_logger
 from market.events import (
     CandleClosedEvent,
+    CandleProvenance,
     FundingRateEvent,
     LiquidationEvent,
     MarketTickEvent,
@@ -84,24 +85,51 @@ async def upsert_candles(
             "trade_count": e.trade_count,
             "taker_buy_volume": e.taker_buy_volume,
             "taker_buy_quote_volume": e.taker_buy_quote_volume,
+            "quality": e.quality.value,
+            "expected_count": e.expected_count,
+            "received_count": e.received_count,
+            "provenance": e.provenance.value,
+            "recovered": e.recovered,
         }
         for e in events
     ]
-    stmt = pg_insert(CandleRecord).values(rows)
-    if overwrite:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["symbol", "timeframe", "open_time_ms"],
-            set_={
-                name: getattr(stmt.excluded, name)
-                for name in (
-                    "open", "high", "low", "close", "volume", "quote_volume",
-                    "trade_count", "taker_buy_volume", "taker_buy_quote_volume",
-                )
-            },
-        )
-    else:
-        stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "timeframe", "open_time_ms"])
-    await session.execute(stmt)
+    recovered = [
+        row for row in rows
+        if row["recovered"] or row["provenance"] == CandleProvenance.RECOVERED.value
+    ]
+    ordinary = [
+        row for row in rows
+        if not row["recovered"] and row["provenance"] != CandleProvenance.RECOVERED.value
+    ]
+
+    async def _upsert(batch: list[dict], *, replace: bool) -> None:
+        if not batch:
+            return
+        stmt = pg_insert(CandleRecord).values(batch)
+        if replace:
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["symbol", "timeframe", "open_time_ms"],
+                set_={
+                    name: getattr(stmt.excluded, name)
+                    for name in (
+                        "open", "high", "low", "close", "volume", "quote_volume", "trade_count",
+                        "taker_buy_volume", "taker_buy_quote_volume", "quality", "expected_count",
+                        "received_count", "provenance",
+                        "recovered",
+                    )
+                },
+            )
+        else:
+            stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "timeframe", "open_time_ms"])
+        await session.execute(stmt)
+
+    # Await inline so the transaction owns both writes. Recovered REST
+    # observations are authoritative repairs; ordinary live events remain
+    # append-only, and explicit operator backfills still use overwrite=True.
+    if recovered:
+        await _upsert(recovered, replace=True)
+    if ordinary:
+        await _upsert(ordinary, replace=overwrite)
     return len(rows)
 
 
@@ -384,20 +412,23 @@ async def upsert_liquidations(session: AsyncSession, events: Sequence[Liquidatio
 
 async def upsert_stream_gaps(session: AsyncSession, events: Sequence[StreamGapEvent]) -> int:
     """Idempotently persist stream-disconnect periods, keyed on
-    (stream, started_ms). Returns the number of rows inserted."""
+    (stream, connection_id, started_ms). Returns the number of rows inserted."""
     if not events:
         return 0
     rows = [
         {
             "stream": e.stream,
+            "connection_id": e.connection_id,
             "started_ms": e.started_ms,
-            "ended_ms": e.ended_ms,
+            "ended_ms": e.ended_ms if e.ended_ms is not None else e.timestamp_ms,
             "reason": e.reason[:200],
+            "recoverable": e.recoverable,
+            "recovery_status": e.recovery_status[:24],
         }
         for e in events
     ]
     stmt = pg_insert(StreamGapRecord).values(rows)
-    stmt = stmt.on_conflict_do_nothing(index_elements=["stream", "started_ms"])
+    stmt = stmt.on_conflict_do_nothing(index_elements=["stream", "connection_id", "started_ms"])
     result = await session.execute(stmt)
     inserted = getattr(result, "rowcount", None)
     return inserted if isinstance(inserted, int) and inserted >= 0 else len(rows)

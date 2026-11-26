@@ -143,6 +143,10 @@ class StorageService:
         self._mark_prices: list[MarkPriceUpdateEvent] = []
         self._liquidations: list[LiquidationEvent] = []
         self._stream_gaps: list[StreamGapEvent] = []
+        self._gap_received = 0
+        self._gap_stored = 0
+        self._gap_dropped = 0
+        self._gap_inflight = 0
         # Liquidation counters (cumulative since start). received - stored
         # - dropped - waiting in the buffer = duplicates absorbed by the
         # primary key, so every received row is accounted for.
@@ -188,6 +192,11 @@ class StorageService:
         self._scheduler.add_job(
             name="liquidation_stats",
             coro_factory=self._log_liquidation_stats,
+            interval_seconds=_STATS_LOG_INTERVAL_S,
+        )
+        self._scheduler.add_job(
+            name="stream_gap_stats",
+            coro_factory=self._log_stream_gap_stats,
             interval_seconds=_STATS_LOG_INTERVAL_S,
         )
         if self._trades_retention_days > 0:
@@ -269,6 +278,7 @@ class StorageService:
         await self._append(self._liquidations, event)
 
     async def _on_stream_gap(self, event: StreamGapEvent) -> None:
+        self._gap_received += 1
         await self._append(self._stream_gaps, event)
 
     async def _on_symbols_refreshed(self, event: SymbolsRefreshedEvent) -> None:
@@ -303,6 +313,7 @@ class StorageService:
             mark_prices, self._mark_prices = self._mark_prices, []
             liquidations, self._liquidations = self._liquidations, []
             stream_gaps, self._stream_gaps = self._stream_gaps, []
+            self._gap_inflight += len(stream_gaps)
             self._liq_inflight += len(liquidations)
             symbols, self._symbols = self._symbols, []
 
@@ -367,6 +378,9 @@ class StorageService:
                     if table == "liquidations":
                         self._liq_dropped += len(events)
                         self._liq_inflight -= len(events)
+                    if table == "stream_gaps":
+                        self._gap_dropped += len(events)
+                        self._gap_inflight -= len(events)
                     break
                 else:
                     self._table_errors.pop(table, None)
@@ -376,6 +390,9 @@ class StorageService:
                     if table == "liquidations":
                         self._liq_stored += written
                         self._liq_inflight -= len(events)
+                    if table == "stream_gaps":
+                        self._gap_stored += written
+                        self._gap_inflight -= len(events)
                     break
 
         self._last_flush_counts = counts
@@ -403,6 +420,22 @@ class StorageService:
         # warning when rows were lost, so it stands out in the log
         emit = log.warning if stats["dropped"] else log.info
         emit("storage_service.liquidation_stats", **stats)
+
+    def stream_gap_stats(self) -> dict[str, int]:
+        waiting = len(self._stream_gaps) + self._gap_inflight
+        duplicates = max(0, self._gap_received - self._gap_stored - self._gap_dropped - waiting)
+        return {
+            "received": self._gap_received,
+            "stored": self._gap_stored,
+            "dropped": self._gap_dropped,
+            "waiting": waiting,
+            "duplicates": duplicates,
+        }
+
+    async def _log_stream_gap_stats(self) -> None:
+        stats = self.stream_gap_stats()
+        emit = log.warning if stats["dropped"] else log.info
+        emit("storage_service.stream_gap_stats", **stats)
 
     async def _ensure_partitions(self) -> None:
         try:

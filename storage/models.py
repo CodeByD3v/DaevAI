@@ -86,6 +86,13 @@ class CandleRecord(Base):
     # sell-side volume = volume - taker_buy_volume. Never 0 as a stand-in.
     taker_buy_volume: Mapped[Decimal | None] = mapped_column(_QTY, nullable=True)
     taker_buy_quote_volume: Mapped[Decimal | None] = mapped_column(_QTY, nullable=True)
+    # Old rows migrate to UNKNOWN. Consumers must opt in to COMPLETE; absence
+    # of metadata is never interpreted as a verified candle.
+    quality: Mapped[str] = mapped_column(String(12), nullable=False, default="UNKNOWN")
+    expected_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    received_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    provenance: Mapped[str] = mapped_column(String(24), nullable=False, default="UNKNOWN")
+    recovered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class TradeRecord(Base):
@@ -293,9 +300,12 @@ class StreamGapRecord(Base):
     __tablename__ = "stream_gaps"
 
     stream: Mapped[str] = mapped_column(String(32), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="")
     started_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     ended_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reason: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    recoverable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    recovery_status: Mapped[str] = mapped_column(String(24), nullable=False, default="NOT_RECOVERABLE")
 
 
 class SignalRecord(Base):

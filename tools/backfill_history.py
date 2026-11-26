@@ -47,7 +47,7 @@ import argparse
 import asyncio
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -58,7 +58,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.config import get_config
 from core.database import Database
 from core.logging import configure_logging, get_logger
-from market.events import CandleClosedEvent, MarkPriceKlineEvent
+from market.events import (
+    CandleClosedEvent,
+    CandleProvenance,
+    CandleQuality,
+    MarkPriceKlineEvent,
+)
 from market.rest_client import BinanceRestClient
 from market.symbols import SymbolRegistry
 from storage import repository
@@ -93,7 +98,7 @@ def _parse_date(s: str) -> int:
     """Parse a ``YYYY-MM-DD`` (or full ISO) date string into epoch ms, UTC."""
     dt = datetime.fromisoformat(s)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return int(dt.timestamp() * 1000)
 
 
@@ -150,11 +155,17 @@ def _parse_klines(symbol: str, timeframe: str, raw: list) -> list[CandleClosedEv
         try:
             if not _is_closed(row, now_ms):
                 continue  # still forming -- never store a partial bar
+            open_time_ms = int(row[0])
+            interval_ms = bar_ms_for(timeframe)
+            if open_time_ms % interval_ms:
+                log.warning("backfill.invalid_candle_boundary", symbol=symbol, timeframe=timeframe,
+                            open_time_ms=open_time_ms)
+                continue
             events.append(
                 CandleClosedEvent(
                     symbol=symbol,
                     timeframe=timeframe,
-                    open_time_ms=int(row[0]),
+                    open_time_ms=open_time_ms,
                     open=Decimal(str(row[1])),
                     high=Decimal(str(row[2])),
                     low=Decimal(str(row[3])),
@@ -165,6 +176,11 @@ def _parse_klines(symbol: str, timeframe: str, raw: list) -> list[CandleClosedEv
                     # Kline rows: [9] taker buy base volume, [10] taker buy quote volume.
                     taker_buy_volume=Decimal(str(row[9])),
                     taker_buy_quote_volume=Decimal(str(row[10])),
+                    quality=CandleQuality.COMPLETE,
+                    expected_count=1 if timeframe == "1m" else None,
+                    received_count=1 if timeframe == "1m" else None,
+                    provenance=CandleProvenance.REST_BACKFILL,
+                    recovered=False,
                     timestamp_ms=now_ms,
                 )
             )
@@ -326,8 +342,8 @@ async def run(args: argparse.Namespace) -> None:
             symbol_count=len(symbols),
             timeframe=args.timeframe,
             data_type=data_type,
-            start=datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc).isoformat(),
-            end=datetime.fromtimestamp(end_ms / 1000, tz=timezone.utc).isoformat(),
+            start=datetime.fromtimestamp(start_ms / 1000, tz=UTC).isoformat(),
+            end=datetime.fromtimestamp(end_ms / 1000, tz=UTC).isoformat(),
         )
 
         if data_type == "candles":

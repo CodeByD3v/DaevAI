@@ -1,6 +1,6 @@
 # DaevAI — Reconciled Implementation Plan (docs 01–10 vs. the real system)
 
-**Date:** 2026-11-26 | **Status:** proposal for owner approval. No production change is made or implied by this document.
+**Date:** 2026-11-26 | **Status:** P0-A implementation authorized and completed locally; the remaining P0/P1/P2 ordering and owner decisions below remain proposals. No production change is made or implied by this document.
 **Scope:** reconciles `docs/engineering/01–10` with the code and server as they stand after the Nov 22–24 work, `ROADMAP.md` (Nov 23 copy), `BACKTESTING.md` (Nov 24 rewrite) and the pasted server output.
 
 ---
@@ -191,3 +191,13 @@ sudo -u postgres psql -P pager=off -d daevai -c "select key, length(value), upda
 ## 11. What this plan deliberately does not do
 
 It does not rewrite working services, add a broker or microservices, add a multi-tenant account model, start ML before a deterministic candidate survives validation, or trade real money. It does not treat the proposed PF > 1.2 / Sharpe > 1 floors as proof of edge; the gate is the positive cost-stressed confidence interval.
+
+## 12. P0-A implementation handoff (local, 2026-11-26)
+
+P0-A is implemented locally for DAI-03, DAI-08 and DAI-14. The change adds a fail-closed `COMPLETE` candle gate, explicit quality/provenance/count fields, idempotent constituent selection, chronological OHLC aggregation, a late-arrival grace period, and a bounded startup reconciliation of recent 1m observations. Recovery rows remain identifiable and can repair stored rows; recovered strategy intents are discarded. Paper warmup uses the trailing contiguous complete run. Existing-position mark-price exits remain active, and held-bar expiry is counted before the allowed-entry universe filter.
+
+Each WebSocket connection family now records a gap with connection identity and duration. Kline gaps are marked recoverable and initially `PENDING`; trade, mark-price and liquidation gaps are non-recoverable. Startup recovery emits a separate `RECOVERED` or `PARTIAL` summary. The new status report bounds freshness checks to the last 24 hours and groups recent gaps by recovery state.
+
+Migration `f4a1c9d2e730` adds candle metadata and gap identity/status. Existing candle rows deliberately migrate as `UNKNOWN` and are excluded from backtests and paper decisions until a trusted backfill repairs them. Deployment remains outstanding: back up the database, stop the collector, apply the migration, restart at a 4h boundary, and verify recovery and freshness. The detailed deploy and rollback steps are in `docs/RUNBOOK.md`; paper behavior and the evidence-epoch rule are in `docs/PAPER_TRADING.md`. This session did not connect to AWS or run the migration on any shared database.
+
+Local verification: `pytest -q` **515 passed, 6 skipped**; Ruff passed for every changed source, test and migration file; MyPy passed for all 11 changed runtime modules; `alembic heads` reports `f4a1c9d2e730 (head)`; and `git diff --check` passed. Repository-wide Ruff still reports 65 findings outside the changed-file set. Repository-wide MyPy reports 79 errors across 10 test modules, primarily mock/fixture typing; the 11 runtime modules pass the scoped check. No database migration or AWS deployment was performed.

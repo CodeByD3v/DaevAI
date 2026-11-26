@@ -18,13 +18,16 @@ PAPER_MAX_POSITIONS=10
 PAPER_LATENCY_MS=300
 ```
 
-1. `alembic upgrade head` (only creates 3 tables; safe while the collector runs).
+1. `alembic upgrade head` before restarting the collector. For the P0-A migration and rollback sequence, see [`RUNBOOK.md`](RUNBOOK.md#phase-41-p0-a-rollout).
 2. Restart the service just after a 4h boundary (see the runbook). It refuses to start if `ENVIRONMENT=live`.
 3. Boot log shows `paper_trading.started` and `paper_trading.warmed_up`.
 
 ## What happens
 
 - A closed candle on `PAPER_TIMEFRAME` goes to the strategy. If it proposes a trade, the signal is written to `signals` first.
+- Only candles marked `COMPLETE` can warm the strategy or create a paper decision. Missing or legacy `UNKNOWN` bars are logged and skipped. The startup replay fills a bounded recent 1m window from stored complete observations and Binance REST, then rebuilds complete aggregate bars. Restored bars may warm indicators and advance bars held on existing positions, but any entry intent from that replay is discarded.
+- Candle aggregation deduplicates constituents by minute open, chooses conflicting duplicates deterministically, and calculates OHLC in timestamp order. A missing minute stays open for a five-minute late-arrival grace period; after that the emitted bar is `INCOMPLETE` and is ineligible for a new decision.
+- A symbol allow-list restricts new entries. It does not prevent held-bar expiry accounting for an already open position; mark-price stops, targets and liquidation checks continue through the existing paper exchange.
 - Risk sizes it (same `size_position` as the backtester), then the order goes to the paper exchange, which fills at the next mark
   price after the latency, with slippage and fees. Stop, target, expiry and liquidation close it; funding is charged.
 - Closing writes a `signal_outcomes` row (`verification_source = paper_exchange`). Signals that were rejected or never traded are
@@ -55,5 +58,8 @@ FROM signal_outcomes WHERE verification_source = 'paper_exchange' GROUP BY outco
   restore each other's positions.
 - If saving the ledger fails, the service's health turns red (the trade continues; check the log for `persist_failed`).
 - Memory: it adds a small per-symbol indicator state; watch swap on the 2 GB server.
+- Startup recovery is bounded to the prior and current 4h windows and caps recovery requests at 1,000 Binance request-weight units per process start. Symbols are rotated fairly when that budget is exhausted; missing observations remain explicit and appear in the startup-recovery gap summary. The current official USDⓈ-M kline weights are 1 for limits below 100, 2 for limits 100–499, and 5 for limits 500–1,000 ([Binance kline documentation](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)).
+- The bounded replay examines at most 479 closed 1m opens per active symbol and works one symbol at a time. After replay, only constituents for still-forming aggregate bars remain in aggregator memory; the current 4h bucket is naturally retained until it closes or its late-arrival grace expires.
+- A P0-A deployment starts a new paper evidence epoch. Record its UTC start time and compare only outcomes produced after the first full live bar.
 - Paper and backtest differ slightly (sizing reference price, tick rounding); the parity test in `tests/test_paper_service.py`
   states the tolerances.

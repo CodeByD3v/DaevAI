@@ -9,7 +9,13 @@ import pytest
 from core.events import EventBus
 from execution.base import EXPIRED, STOP, TARGET
 from execution.events import PositionClosedEvent
-from market.events import CandleClosedEvent, MarkPriceUpdateEvent, SymbolsRefreshedEvent
+from market.events import (
+    CandleClosedEvent,
+    CandleProvenance,
+    CandleQuality,
+    MarkPriceUpdateEvent,
+    SymbolsRefreshedEvent,
+)
 from paper.exchange import PaperConfig, PaperExchange
 from paper.service import PaperTradingService
 from paper.store import (
@@ -93,7 +99,8 @@ class World:
         c = D(str(close))
         await self.bus.publish(CandleClosedEvent(
             timestamp_ms=self.t, symbol=symbol, timeframe="1h", open_time_ms=T0 + i * H, open=c, high=c, low=c,
-            close=c, volume=D(1), quote_volume=D(1), trade_count=1,
+            close=c, volume=D(1), quote_volume=D(1), trade_count=1, quality=CandleQuality.COMPLETE,
+            expected_count=1, received_count=1, provenance=CandleProvenance.WEBSOCKET,
         ))
 
 
@@ -193,7 +200,7 @@ async def test_only_the_configured_timeframe_and_symbols_reach_the_strategy():
     c = D(100)
     await w.bus.publish(CandleClosedEvent(
         timestamp_ms=w.t, symbol="AAAUSDT", timeframe="4h", open_time_ms=T0, open=c, high=c, low=c, close=c,
-        volume=c, quote_volume=c, trade_count=1,
+        volume=c, quote_volume=c, trade_count=1, quality=CandleQuality.COMPLETE,
     ))
     assert w.strategy.seen == [("AAAUSDT", T0)]
 
@@ -224,6 +231,55 @@ async def test_warm_up_feeds_the_strategy_without_trading():
     w.service.warm_up({"AAAUSDT": [Bar(T0, 100, 100, 100, 100, 1.0)]})
     assert w.strategy.seen == [("AAAUSDT", T0)]
     assert not w.signals.signals and not w.exchange.ledger.positions
+
+
+async def test_unknown_or_incomplete_candle_is_rejected_before_strategy():
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.bus.publish(CandleClosedEvent(
+        timestamp_ms=T0 + H, symbol="AAAUSDT", timeframe="1h", open_time_ms=T0,
+        open=D(100), high=D(100), low=D(100), close=D(100), volume=D(1), quote_volume=D(1),
+        trade_count=1, quality=CandleQuality.UNKNOWN,
+    ))
+    assert not w.strategy.seen
+    assert not w.signals.signals
+    assert w.service.counts["rejected_data_quality"] == 1
+
+
+async def test_recovered_signal_intent_is_discarded_and_duplicate_bar_runs_once():
+    w = World({("AAAUSDT", 0): long_intent()})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    recovered = CandleClosedEvent(
+        timestamp_ms=T0 + H, symbol="AAAUSDT", timeframe="1h", open_time_ms=T0,
+        open=D(100), high=D(100), low=D(100), close=D(100), volume=D(1), quote_volume=D(1),
+        trade_count=1, quality=CandleQuality.COMPLETE, expected_count=1, received_count=1,
+        provenance=CandleProvenance.REST_BACKFILL, recovered=True,
+    )
+    await w.bus.publish(recovered)
+    assert w.strategy.seen == [("AAAUSDT", T0)]
+    assert w.service.counts["recovered_intents_discarded"] == 1
+    assert not w.signals.signals and not w.exchange.ledger.positions
+
+    await w.bus.publish(recovered.model_copy(update={"provenance": CandleProvenance.WEBSOCKET, "recovered": False}))
+    assert len(w.strategy.seen) == 1
+    assert not w.signals.signals
+
+
+async def test_open_position_expiry_is_counted_after_symbol_leaves_entry_universe():
+    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)}, allowed={"AAAUSDT"})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    assert "AAAUSDT" in w.exchange.ledger.positions
+
+    w.service.restrict_to(frozenset())
+    await w.candle("AAAUSDT", 1, 101)
+    await w.price("AAAUSDT", 101)
+    assert [closed.reason for closed in w.closed] == [EXPIRED]
+    assert "AAAUSDT" not in w.exchange.ledger.positions
 
 
 @pytest.mark.parametrize(("exit_price", "reason"), [(112.0, TARGET), (93.0, STOP)])

@@ -105,14 +105,17 @@ python tools/check_database.py            # every line should say [ OK ]; a [FAI
 $env:BINANCE_API_KEY="test"; $env:BINANCE_API_SECRET="test"
 $env:POSTGRES_USER="test"; $env:POSTGRES_PASSWORD="test"
 
-ruff check .
-mypy market/ core/ shared/ tests/ tools/
+ruff check market/candles.py market/events.py market/market_service.py market/websocket.py paper/service.py storage/models.py storage/persistence_service.py storage/repository.py tools/backfill_history.py backtest/data.py main.py tests/test_candles.py tests/test_market_service.py tests/test_paper_service.py tests/test_stream_gaps.py tests/test_taker_buyer.py tests/test_backfill_history.py tests/test_backtest_data_quality.py tests/test_candle_quality.py storage/migrations/versions/f4a1c9d2e730_candle_quality_and_stream_recovery.py
+mypy --explicit-package-bases market/candles.py market/events.py market/market_service.py market/websocket.py paper/service.py storage/models.py storage/persistence_service.py storage/repository.py tools/backfill_history.py backtest/data.py main.py
 python -m pytest tests/ -v
 ```
 
-Expect: `All checks passed!`, `Success: no issues found`, and all tests passing
-(80+ at last count). If anything fails here, stop — don't proceed to a 24h run on
-code that doesn't even pass its own test suite.
+For the 2026-11-26 P0-A implementation, those scoped lint/type checks passed and
+the full suite reported 515 passed, 6 skipped. The broader `ruff check .` and
+`mypy --explicit-package-bases market/ core/ shared/ tests/ tools/` commands still
+report findings in unrelated legacy files; counts and the affected file groups are
+recorded in `docs/engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md` §12. Do not
+describe the repository-wide checks as clean until that backlog is resolved.
 
 Then unset those test env vars so your real `.env` values take over:
 ```powershell
@@ -127,8 +130,8 @@ Remove-Item Env:\BINANCE_API_KEY, Env:\BINANCE_API_SECRET, Env:\POSTGRES_USER, E
 alembic upgrade head
 ```
 
-Should complete with no errors. This just applies the empty Phase 0 baseline —
-nothing to inspect afterward yet.
+Should complete with no errors. This applies every migration pending for the
+configured database. Inspect Alembic's current head before starting the service.
 
 ---
 
@@ -225,6 +228,7 @@ Select-String "stale_bar_evicted" daevai.log | Measure-Object
 # Open the CSV and scan the status column
 notepad monitor_report.csv
 ```
+
 
 **Definition of done** (see `docs/ROADMAP.md`, Phase 1 exit criteria):
 - `status` column reads `ok` for the overwhelming majority of ~288 rows
@@ -510,3 +514,48 @@ stage runs it checks free disk every 30 seconds and stops the queue cleanly belo
 `CHECK_SECONDS`), and it logs free disk, available memory and swap in use every 10 minutes. Exit codes: 0 all done,
 1 a stage failed, 2 stopped for low disk. On a 2 GB machine, if swap in use stays large in those lines, stop the
 queue and restart it later; finished work is kept.
+
+## Phase 4.1 P0-A rollout
+
+P0-A adds candle-quality and recovery columns plus a `connection_id` component to
+the `stream_gaps` primary key. Apply the migration before starting a release that
+writes those fields. Take a database backup, run the migration with the collector
+stopped, restart at a planned 4h boundary, and verify the bounded recovery report.
+The first post-deploy paper bar starts a new evidence epoch; record its UTC time.
+
+On the Linux collector host, from the project root:
+
+```bash
+sudo systemctl stop daevai
+sudo -u postgres pg_dump -Fc daevai > "$HOME/daevai-before-p0-a-$(date -u +%Y%m%dT%H%M%SZ).dump"
+.venv/bin/alembic current
+.venv/bin/alembic upgrade head
+.venv/bin/alembic current
+sudo systemctl start daevai
+sudo systemctl status daevai --no-pager
+sudo journalctl -u daevai --since '-30 min' --no-pager | grep -E 'candle_recovery|daevai.ready'
+sudo /usr/local/bin/deavai-status
+```
+
+Expected startup logs include `market_service.candle_recovery_complete` or
+`market_service.candle_recovery_partial`. A partial result means the REST budget,
+venue response, or stored coverage left at least one explicit gap; check
+`deavai-status` for per-symbol freshness and recent gap recovery states. Missing and
+legacy `UNKNOWN` candles remain unusable for paper decisions and backtests. The
+startup recovery cap is 1,000 Binance request-weight units, with per-symbol
+rotation when that cap is reached.
+
+If the new release cannot start, stop it, restore the prior application release,
+and downgrade to the previous migration head:
+
+```bash
+sudo systemctl stop daevai
+.venv/bin/alembic downgrade d8b3f6a1c492
+sudo systemctl start daevai
+sudo systemctl status daevai --no-pager
+```
+
+The downgrade removes candle-quality/provenance/recovery metadata. If two
+connections recorded a gap for the same stream at the same millisecond, it retains
+one row so the old primary key can be restored. Keep the pre-migration dump until
+the release is verified. Never reset `paper_state` as part of rollback.

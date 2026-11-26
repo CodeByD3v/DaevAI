@@ -45,6 +45,8 @@ from core.health import HealthStatus
 from core.logging import get_logger
 from market.events import (
     CandleClosedEvent,
+    CandleProvenance,
+    CandleQuality,
     CandleUpdateEvent,
     LiquidationEvent,
     MarketTickEvent,
@@ -90,6 +92,56 @@ _JITTER_FACTOR = 0.5  # ±50 % jitter
 # so a group exceeding this without any message is treated as
 # non-functional even though its socket is technically still open.
 _STALE_DATA_THRESHOLD_S = 180.0
+
+_FIXED_INTERVAL_MS = {
+    "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+    "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
+    "4h": 14_400_000, "6h": 21_600_000, "8h": 28_800_000,
+    "12h": 43_200_000, "1d": 86_400_000,
+}
+
+
+class _StreamGapTracker:
+    """Small per-connection gap recorder shared by the existing streams."""
+
+    def __init__(self, event_bus: Publisher, connection_id: str, streams: tuple[str, ...]) -> None:
+        self._event_bus = event_bus
+        self.connection_id = connection_id
+        self.streams = streams
+        self.started_ms: int | None = None
+        self.reason = ""
+        self.recorded = 0
+
+    def open(self, reason: str) -> None:
+        if self.started_ms is None:
+            self.started_ms = int(time.time() * 1000)
+            self.reason = reason[:200]
+
+    async def close(self, *, unresolved: bool = False) -> None:
+        if self.started_ms is None:
+            return
+        ended_ms = int(time.time() * 1000)
+        started_ms, reason = self.started_ms, self.reason
+        self.started_ms = None
+        self.reason = ""
+        for stream in self.streams:
+            recoverable = stream == "kline_1m"
+            status = "UNRESOLVED" if unresolved else ("PENDING" if recoverable else "NOT_RECOVERABLE")
+            try:
+                await self._event_bus.publish(StreamGapEvent(
+                    stream=stream,
+                    connection_id=self.connection_id,
+                    started_ms=started_ms,
+                    ended_ms=ended_ms,
+                    reason=reason,
+                    recoverable=recoverable,
+                    recovery_status=status,
+                    timestamp_ms=ended_ms,
+                ))
+                self.recorded += 1
+            except Exception:
+                logger.exception("websocket.gap_publish_failed", stream=stream,
+                                 connection_id=self.connection_id)
 
 # The all-symbols Mark Price array stream -- ONE stream covering every
 # symbol, pushed by Binance itself every 3s by default (the faster
@@ -152,6 +204,7 @@ class _ConnectionGroup:
         "_connected_at",
         "_consecutive_failures",
         "_event_bus",
+        "_gap_tracker",
         "_group_id",
         "_last_message_ts",
         "_stop_event",
@@ -170,6 +223,12 @@ class _ConnectionGroup:
         self._base_url = base_url
         self._streams = list(streams)
         self._event_bus = event_bus
+        categories: list[str] = []
+        if any("@aggTrade" in name for name in streams):
+            categories.append("aggTrade")
+        if any("@kline_1m" in name for name in streams):
+            categories.append("kline_1m")
+        self._gap_tracker = _StreamGapTracker(event_bus, f"group-{group_id}", tuple(categories))
         self._task: asyncio.Task[None] | None = None
         self._connected = False
         self._connected_at: float = 0.0
@@ -191,7 +250,7 @@ class _ConnectionGroup:
             stream_count=len(self._streams),
         )
 
-    async def stop(self) -> None:
+    async def stop(self, *, record_unresolved_gap: bool = False) -> None:
         """Signal the loop to stop and wait for the task to finish."""
         self._stop_event.set()
         if self._task is not None:
@@ -202,6 +261,8 @@ class _ConnectionGroup:
                 pass
             self._task = None
         self._connected = False
+        if record_unresolved_gap:
+            await self._gap_tracker.close(unresolved=True)
         logger.info("connection_group.stopped", group_id=self._group_id)
 
     async def force_reconnect(self, reason: str = "stale_no_data") -> None:
@@ -229,6 +290,7 @@ class _ConnectionGroup:
             group_id=self._group_id,
             reason=reason,
         )
+        self._gap_tracker.open(reason)
         await self.stop()
         self.start()
 
@@ -347,7 +409,19 @@ class _ConnectionGroup:
                         group_id=self._group_id,
                         stream_count=len(self._streams),
                     )
+                    await self._gap_tracker.close()
                     await self._read_loop(ws)
+                if not self._stop_event.is_set():
+                    self._connected = False
+                    self._gap_tracker.open("closed by server")
+                    self._consecutive_failures += 1
+                    delay = _backoff_delay(attempt)
+                    attempt += 1
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                        break
+                    except TimeoutError:
+                        continue
 
             except asyncio.CancelledError:
                 logger.debug("ws.cancelled", group_id=self._group_id)
@@ -355,6 +429,7 @@ class _ConnectionGroup:
 
             except (ConnectionClosed, ConnectionError, TimeoutError) as exc:
                 self._connected = False
+                self._gap_tracker.open(str(exc) or type(exc).__name__)
                 self._consecutive_failures += 1
                 delay = _backoff_delay(attempt)
                 logger.warning(
@@ -377,6 +452,7 @@ class _ConnectionGroup:
 
             except Exception:
                 self._connected = False
+                self._gap_tracker.open("unexpected websocket error")
                 self._consecutive_failures += 1
                 delay = _backoff_delay(attempt)
                 logger.exception(
@@ -473,23 +549,37 @@ class _ConnectionGroup:
         try:
             k: dict[str, Any] = data["k"]
             is_closed = bool(k["x"])
-            cls = CandleClosedEvent if is_closed else CandleUpdateEvent
-            event = cls(
-                symbol=str(data["s"]),
-                timeframe=str(k["i"]),
-                open_time_ms=int(k["t"]),
-                open=Decimal(str(k["o"])),
-                high=Decimal(str(k["h"])),
-                low=Decimal(str(k["l"])),
-                close=Decimal(str(k["c"])),
-                volume=Decimal(str(k["v"])),
-                quote_volume=Decimal(str(k["q"])),
-                trade_count=int(k["n"]),
+            timeframe = str(k["i"])
+            open_time_ms = int(k["t"])
+            interval_ms = _FIXED_INTERVAL_MS.get(timeframe)
+            aligned = interval_ms is not None and open_time_ms >= 0 and open_time_ms % interval_ms == 0
+            candle_fields: dict[str, Any] = {
+                "symbol": str(data["s"]),
+                "timeframe": timeframe,
+                "open_time_ms": open_time_ms,
+                "open": Decimal(str(k["o"])),
+                "high": Decimal(str(k["h"])),
+                "low": Decimal(str(k["l"])),
+                "close": Decimal(str(k["c"])),
+                "volume": Decimal(str(k["v"])),
+                "quote_volume": Decimal(str(k["q"])),
+                "trade_count": int(k["n"]),
                 # "V" / "Q": taker buy base / quote volume. Absent -> unknown.
-                taker_buy_volume=Decimal(str(k["V"])) if "V" in k else None,
-                taker_buy_quote_volume=Decimal(str(k["Q"])) if "Q" in k else None,
-                timestamp_ms=int(data["E"]),
-            )
+                "taker_buy_volume": Decimal(str(k["V"])) if "V" in k else None,
+                "taker_buy_quote_volume": Decimal(str(k["Q"])) if "Q" in k else None,
+                "timestamp_ms": int(data["E"]),
+            }
+            event: CandleClosedEvent | CandleUpdateEvent
+            if is_closed:
+                event = CandleClosedEvent(
+                    **candle_fields,
+                    quality=CandleQuality.COMPLETE if aligned else CandleQuality.UNKNOWN,
+                    expected_count=1 if timeframe == "1m" else None,
+                    received_count=1 if timeframe == "1m" else None,
+                    provenance=CandleProvenance.WEBSOCKET,
+                )
+            else:
+                event = CandleUpdateEvent(**candle_fields)
         except (KeyError, InvalidOperation, ValueError, TypeError) as exc:
             logger.warning(
                 "ws.kline_parse_error",
@@ -536,6 +626,7 @@ class _MarkPriceStream:
         "_connected_at",
         "_consecutive_failures",
         "_event_bus",
+        "_gap_tracker",
         "_last_message_ts",
         "_stop_event",
         "_task",
@@ -544,6 +635,7 @@ class _MarkPriceStream:
     def __init__(self, base_url: str, event_bus: Publisher) -> None:
         self._base_url = base_url
         self._event_bus = event_bus
+        self._gap_tracker = _StreamGapTracker(event_bus, "mark-price-array", ("mark_price",))
         self._task: asyncio.Task[None] | None = None
         self._connected = False
         self._connected_at: float = 0.0
@@ -558,7 +650,7 @@ class _MarkPriceStream:
         self._task = asyncio.create_task(self._run_loop(), name="ws-mark-price-arr")
         logger.info("mark_price_stream.started")
 
-    async def stop(self) -> None:
+    async def stop(self, *, record_unresolved_gap: bool = False) -> None:
         self._stop_event.set()
         if self._task is not None:
             self._task.cancel()
@@ -568,6 +660,8 @@ class _MarkPriceStream:
                 pass
             self._task = None
         self._connected = False
+        if record_unresolved_gap:
+            await self._gap_tracker.close(unresolved=True)
         logger.info("mark_price_stream.stopped")
 
     async def force_reconnect(self, reason: str = "stale_no_data") -> None:
@@ -579,6 +673,7 @@ class _MarkPriceStream:
         the same reason as _ConnectionGroup: reuses the already-tested
         lifecycle methods."""
         logger.warning("mark_price_stream.force_reconnect", reason=reason)
+        self._gap_tracker.open(reason)
         await self.stop()
         self.start()
 
@@ -639,7 +734,19 @@ class _MarkPriceStream:
                     self._consecutive_failures = 0
                     attempt = 0
                     logger.info("mark_price_stream.connected")
+                    await self._gap_tracker.close()
                     await self._read_loop(ws)
+                if not self._stop_event.is_set():
+                    self._connected = False
+                    self._gap_tracker.open("closed by server")
+                    self._consecutive_failures += 1
+                    delay = _backoff_delay(attempt)
+                    attempt += 1
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                        break
+                    except TimeoutError:
+                        continue
 
             except asyncio.CancelledError:
                 logger.debug("mark_price_stream.cancelled")
@@ -647,6 +754,7 @@ class _MarkPriceStream:
 
             except (ConnectionClosed, ConnectionError, TimeoutError) as exc:
                 self._connected = False
+                self._gap_tracker.open(str(exc) or type(exc).__name__)
                 self._consecutive_failures += 1
                 delay = _backoff_delay(attempt)
                 logger.warning(
@@ -664,6 +772,7 @@ class _MarkPriceStream:
 
             except Exception:
                 self._connected = False
+                self._gap_tracker.open("unexpected websocket error")
                 self._consecutive_failures += 1
                 delay = _backoff_delay(attempt)
                 logger.exception(
@@ -776,6 +885,7 @@ class _LiquidationStream:
     def __init__(self, base_url: str, event_bus: Publisher) -> None:
         self._base_url = base_url
         self._event_bus = event_bus
+        self._connection_id = "liquidation-array"
         self._task: asyncio.Task[None] | None = None
         self._connected = False
         self._consecutive_failures = 0
@@ -793,7 +903,7 @@ class _LiquidationStream:
         self._task = asyncio.create_task(self._run_loop(), name="ws-liquidations")
         logger.info("liquidation_stream.started")
 
-    async def stop(self) -> None:
+    async def stop(self, *, record_unresolved_gap: bool = False) -> None:
         self._stop_event.set()
         if self._task is not None:
             self._task.cancel()
@@ -803,6 +913,8 @@ class _LiquidationStream:
                 pass
             self._task = None
         self._connected = False
+        if record_unresolved_gap:
+            await self._close_gap(unresolved=True)
         logger.info(
             "liquidation_stream.stopped",
             published=self.published_count, gaps=self.gaps_recorded,
@@ -840,6 +952,14 @@ class _LiquidationStream:
                 if not self._stop_event.is_set():
                     self._connected = False
                     self._open_gap("closed by server")
+                    self._consecutive_failures += 1
+                    delay = _backoff_delay(attempt)
+                    attempt += 1
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                        break
+                    except TimeoutError:
+                        continue
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - reconnect on anything
@@ -867,7 +987,7 @@ class _LiquidationStream:
             self._gap_started_ms = int(time.time() * 1000)
             self._gap_reason = reason[:200]
 
-    async def _close_gap(self) -> None:
+    async def _close_gap(self, *, unresolved: bool = False) -> None:
         """The stream is connected again: publish the gap that just ended.
         Never raises -- losing a gap record must not break the stream."""
         started = self._gap_started_ms
@@ -881,7 +1001,8 @@ class _LiquidationStream:
             await self._event_bus.publish(
                 StreamGapEvent(
                     stream=_LIQUIDATION_GAP_NAME, started_ms=started, ended_ms=ended,
-                    reason=reason, timestamp_ms=ended,
+                    reason=reason, connection_id=self._connection_id, recoverable=False,
+                    recovery_status="UNRESOLVED" if unresolved else "NOT_RECOVERABLE", timestamp_ms=ended,
                 )
             )
             self.gaps_recorded += 1
@@ -1154,8 +1275,9 @@ class WebSocketManager:
         # stream alongside them (not part of `groups` -- see its own
         # start() comment for why it's managed separately).
         await asyncio.gather(
-            *(g.stop() for g in groups), self._mark_price_stream.stop(),
-            *([self._liquidation_stream.stop()] if self._liquidation_stream else []),
+            *(g.stop(record_unresolved_gap=True) for g in groups),
+            self._mark_price_stream.stop(record_unresolved_gap=True),
+            *([self._liquidation_stream.stop(record_unresolved_gap=True)] if self._liquidation_stream else []),
             return_exceptions=True,
         )
 
@@ -1197,6 +1319,7 @@ class WebSocketManager:
                 "disconnected_groups": 0,
                 "stale_groups": 0,
                 "total_streams": 0,
+                "gap_events_recorded": self._gap_events_recorded(),
                 "details": [],
             }
 
@@ -1225,6 +1348,8 @@ class WebSocketManager:
                 "stale": _group_is_stale(g, now),
                 "streams": g.stream_count,
                 "consecutive_failures": g.consecutive_failures,
+                "connection_id": f"group-{g.group_id}",
+                "gap_events_recorded": g._gap_tracker.recorded,
                 "last_message_age_s": (
                     round(now - g.last_message_ts, 1)
                     if g.last_message_ts > 0
@@ -1241,8 +1366,15 @@ class WebSocketManager:
             "disconnected_groups": disconnected,
             "stale_groups": stale,
             "total_streams": sum(g.stream_count for g in groups),
+            "gap_events_recorded": self._gap_events_recorded(),
             "details": details,
         }
+
+    def _gap_events_recorded(self) -> int:
+        total = self._mark_price_stream._gap_tracker.recorded
+        if self._liquidation_stream is not None:
+            total += self._liquidation_stream.gaps_recorded
+        return total + sum(group._gap_tracker.recorded for group in self._groups)
 
     async def health(self) -> HealthStatus:
         """Service lifecycle protocol -- see core/lifecycle.py. Every other
@@ -1258,7 +1390,8 @@ class WebSocketManager:
             healthy=healthy,
             detail=(
                 f"{detail['status']}: {detail['connected_groups']}/{detail['total_groups']} "
-                f"groups connected, {detail['stale_groups']} stale (no data)"
+                f"groups connected, {detail['stale_groups']} stale (no data), "
+                f"{detail['gap_events_recorded']} gap events recorded"
             ),
         )
 

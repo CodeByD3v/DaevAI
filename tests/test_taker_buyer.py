@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from market.candles import CandleAggregator
-from market.events import CandleClosedEvent
+from market.events import CandleClosedEvent, CandleProvenance, CandleQuality
 from storage import repository
 from storage.models import CandleRecord
 from tests.test_websocket import MockEventBus as WsBus
@@ -32,6 +32,10 @@ def _1m(minute: int, buy: str | None = "4", buy_quote: str | None = "200000") ->
         volume=Decimal(10), quote_volume=Decimal(500_000), trade_count=100,
         taker_buy_volume=None if buy is None else Decimal(buy),
         taker_buy_quote_volume=None if buy_quote is None else Decimal(buy_quote),
+        quality=CandleQuality.COMPLETE,
+        expected_count=1,
+        received_count=1,
+        provenance=CandleProvenance.WEBSOCKET,
         timestamp_ms=0,
     )
 
@@ -107,6 +111,8 @@ class TestParsers:
         (event,) = _parse_klines("BTCUSDT", "1m", row and [row])
         assert event.taker_buy_volume == Decimal("4.5")
         assert event.taker_buy_quote_volume == Decimal("250.5")
+        assert event.provenance is CandleProvenance.REST_BACKFILL
+        assert event.recovered is False
 
 
 class TestStorage:
@@ -133,6 +139,37 @@ class TestStorage:
         assert "volume = excluded.volume" in captured[1]
         # the key columns are never rewritten
         assert "open_time_ms = excluded" not in captured[1]
+
+    @pytest.mark.asyncio
+    async def test_recovered_observation_repairs_existing_row_without_overwrite_flag(self) -> None:
+        captured: list[str] = []
+
+        class _Session:
+            async def execute(self, stmt) -> None:
+                captured.append(str(stmt.compile(dialect=postgresql.dialect())))
+
+        recovered = _1m(0).model_copy(update={"recovered": True})
+        await repository.upsert_candles(_Session(), [recovered])  # type: ignore[arg-type]
+        assert len(captured) == 1
+        assert "DO UPDATE SET" in captured[0]
+        assert "quality = excluded.quality" in captured[0]
+        assert "recovered = excluded.recovered" in captured[0]
+
+    @pytest.mark.asyncio
+    async def test_manual_rest_backfill_keeps_the_overwrite_guard(self) -> None:
+        captured: list[str] = []
+
+        class _Session:
+            async def execute(self, stmt) -> None:
+                captured.append(str(stmt.compile(dialect=postgresql.dialect())))
+
+        manual_backfill = _1m(0).model_copy(update={
+            "provenance": CandleProvenance.REST_BACKFILL,
+            "recovered": False,
+        })
+        await repository.upsert_candles(_Session(), [manual_backfill])  # type: ignore[arg-type]
+        assert len(captured) == 1
+        assert "DO NOTHING" in captured[0]
 
 
 class TestMigration:

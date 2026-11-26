@@ -38,7 +38,7 @@ class TestParseDate:
 
 
 class TestParseKlines:
-    def _raw_row(self, open_time=1000, close_time=1999):
+    def _raw_row(self, open_time=0, close_time=3_599_999):
         return [
             open_time, "50000.00", "50100.00", "49900.00", "50050.00",
             "12.5", close_time, "625000.00", 42, "6.0", "300000.00", "0",
@@ -50,7 +50,7 @@ class TestParseKlines:
         e = events[0]
         assert e.symbol == "BTCUSDT"
         assert e.timeframe == "1h"
-        assert e.open_time_ms == 1000
+        assert e.open_time_ms == 0
         assert e.open == Decimal("50000.00")
         assert e.close == Decimal("50050.00")
         assert e.quote_volume == Decimal("625000.00")
@@ -71,15 +71,19 @@ class TestOnlyClosedBarsAreStored:
 
     def test_the_bar_still_in_progress_is_dropped(self) -> None:
         now = int(time.time() * 1000)
-        closed = self._row(now - 120_000, now - 60_001)
-        forming = self._row(now - 30_000, now + 29_999)
-        assert [e.open_time_ms for e in _parse_klines("X", "1m", [closed, forming])] == [now - 120_000]
+        current_minute = now // 60_000 * 60_000
+        closed_open = current_minute - 120_000
+        closed = self._row(closed_open, closed_open + 59_999)
+        forming = self._row(current_minute, current_minute + 59_999)
+        assert [e.open_time_ms for e in _parse_klines("X", "1m", [closed, forming])] == [closed_open]
 
     def test_same_rule_for_mark_price_klines(self) -> None:
         now = int(time.time() * 1000)
-        closed = self._row(now - 120_000, now - 60_001)
-        forming = self._row(now - 30_000, now + 29_999)
-        assert [e.open_time_ms for e in _parse_mark_price_klines("X", "1m", [closed, forming])] == [now - 120_000]
+        current_minute = now // 60_000 * 60_000
+        closed_open = current_minute - 120_000
+        closed = self._row(closed_open, closed_open + 59_999)
+        forming = self._row(current_minute, current_minute + 59_999)
+        assert [e.open_time_ms for e in _parse_mark_price_klines("X", "1m", [closed, forming])] == [closed_open]
 
 
 BAR = 60_000
