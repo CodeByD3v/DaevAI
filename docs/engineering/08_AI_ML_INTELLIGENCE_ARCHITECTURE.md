@@ -1,0 +1,105 @@
+# DaevAI — AI/ML Intelligence Architecture
+
+Date: 2026-11-26 | Proposed design, W09/W10/W12/W15. Grounded in uploaded `docs/MODELING.md`, `docs/DESIGN.md` should be reconciled by implementer, and documents 01–07. Models below are candidates, not deployed systems or demonstrated profitable models.
+
+## 1. Product decisions
+
+The goal is a human-supervised autonomous quantitative research and trading operating system: continuously collect, understand, discover, evaluate, rank, allocate, execute within approved policies, monitor and learn. AWS backend runs independently of the workstation. Repository scope: all active eligible Binance USD-M futures collected, long and short, multiple horizons from minutes to days; suggested first models 15m–4h (owner decision pending). Keep delisted assets for point-in-time research; tradability is liquidity/cost dependent, not a permanent handpicked list. No forced trade. Research and paper first; real execution separately gated. Personal vs multi-user product remains undecided; scoped identities now avoid collisions without building unnecessary multi-tenancy.
+
+## 2. Decision pipeline and responsibilities
+
+```mermaid
+flowchart TD
+ A[Market collector and history] --> B[Quality and causal feature service]
+ B --> C[Eligibility and lightweight scanner]
+ C --> D[Strategy candidates]
+ C --> E[Regime and volatility models]
+ D --> F[Predictive signal and return models]
+ E --> F
+ C --> G[Optional foundation forecasts]
+ G --> F
+ H[External intelligence verified events] --> F
+ F --> I[Cost and uncertainty aware ranking]
+ I --> J[Deterministic portfolio risk and reservation]
+ J --> K[Paper or authorized execution]
+ K --> L[Outcomes and attribution]
+ L --> M[Offline training and registry]
+ M --> N[Shadow and approval gates]
+ N --> F
+```
+
+Early hard safety/health gates run before expensive inference; final risk checks are atomic immediately before order reservation. Risk models advise; no model, ranking or LLM can override constraints. Missing inputs or unavailable model mean explicit abstention, not fabricated scores. Fallbacks must be separately validated and identified. No fixed hand-weighted composite scoring: this explicitly follows MODELING.md §10 and supersedes any illustrative weighted scanner idea in 02/06. Start transparent single-factor rankings/independent rules; learn combinations on training data and prove incremental value.
+
+| Model family | Initial candidate / challenger | Output and consumer |
+|---|---|---|
+| Market regime | Causal rule baseline / HMM, mixture or boosted model | Trend/volatility state probabilities, unknown flag; strategy eligibility |
+| Volatility | EWMA / Student-t GARCH, HAR | Conditional variance, quantiles; sizing and cost models |
+| Direction | Logistic / LightGBM or XGBoost | Calibrated long/short/no-trade or side-specific probability; signal generation |
+| Meta-label | Logistic / boosted classifier | Probability candidate meets defined outcome; accept/reject research |
+| Barrier | Logistic/boosted / competing-risk survival | TP-first probability by side/horizon; timeout distinguished in raw outcome |
+| Return | Ridge / boosted regression | Expected net return on fixed notional/horizon, uncertainty; ranking |
+| Downside | Empirical quantiles / quantile boosted model | MAE and adverse return quantiles; risk advisory |
+| Holding time | Empirical / survival model | Time-to-exit distribution, censoring; exposure planning |
+| Cross-sectional rank | Single-factor or ridge / LightGBM Ranker, XGBoost Ranker | Comparable score within timestamp/horizon group; allocation candidate ordering |
+| Forecast | Naive/zero-return / Kronos, Chronos-Bolt, TimesFM | Forecast distribution and sampled candle paths; optional features |
+| Tabular foundation | Ridge/boosting / TabPFN, TabFM candidates | Classification/regression challengers, resource/license validation |
+| Anomaly | Robust Z-score/EWMA / Isolation Forest, change-point, later autoencoder | Market anomaly vs collector health; risk caution or abstain |
+| Sentiment/event | Verified rules/FinBERT / Grok provider | Provenance-bearing context; no direct trade instructions |
+| Performance monitoring | Rolling calibration, CUSUM / adaptive drift | Alarms and challenger proposal; no automatic promotion |
+
+## 3. Inputs, targets and temporal rules
+
+Reuse existing candle, trade, funding, open interest, mark-price, liquidation, symbol history and quality metadata. Begin with causal candle features; live-only features have shorter coverage. OI sampling is coarse; liquidation snapshots are lower bounds; raw trades subject to retention. Never treat missing as zero. External news/depth not present by default. Preserve `event_time`, `available_time`, `decision_time`, source, quality, units, feature version and history. Compute identical batch and streaming features with closed bars and known-at timestamps; test prefix invariance. Fit scaling/imputation/feature selection only on train; required missing data must abstain under MODELING.md, optional missingness needs explicitly validated schema/model.
+
+Primary label from MODELING.md: side-specific P(target before stop), timeout label 0; preserve raw TP/SL/timeout/liquidation/ambiguous/unresolved outcome and actual net return. Generate label using corrected shared replay with entry fill after decision, fees, slippage, actual funding and mark-price liquidation. Do not fabricate barrier order from OHLC when ambiguous: conservative documented replay and ambiguity flag or exclusion; report impact. Label availability is after exit/expiry/reconciliation, never signal time. Direction prediction can compare long and short net returns under equivalent horizon/risk; define no-trade by predeclared economic threshold; don't choose best side using test outcomes. Fixed-horizon net-return labels must state benchmark, leverage/notional units and costs. For ranking, group by decision timestamp/horizon with consistent eligible universe; separate independent horizons or normalize via validated utility. Meta-labels for executed and hypothetical signals are separate populations; avoid treating rejected trades as real fills. Correct selection bias by logging all eligible candidates and reasons; counterfactual labels use same assumptions and explicit source.
+
+## 4. Proposed contracts (adapt to existing code)
+
+```python
+@dataclass(frozen=True)
+class Prediction:
+    prediction_id: str
+    symbol: str
+    side: str | None
+    decision_ms: int
+    max_input_available_ms: int
+    horizon_ms: int
+    model_id: str
+    feature_manifest_hash: str
+    target_version: str
+    status: str  # valid, abstain, stale, fallback, error
+    probability: float | None
+    expected_net_return: float | None
+    downside_quantile: float | None
+    units: str
+    expires_ms: int
+    reasons: tuple[str, ...]
+```
+
+Use separate typed payloads for regime/volatility/ranking where fields do not apply; avoid a single schema that falsely labels every output a probability. Prediction must be immutable, finite, within valid probability range, versioned and unexpired. Signal carries strategy version, side, entry rule, stop, target, expiry, prediction IDs and feature snapshot; risk decision records approved size, reservation, limits, rejection codes and policy version. Use actual signal/portfolio IDs and atomic ledger contracts from 03/04. Preserve all decision evidence and original model outputs; do not rewrite past predictions after retraining.
+
+## 5. Model development sequence
+
+1. Fix data and simulator; preserve EMA control and establish matched no-skill/take-every-trade baselines.
+2. Build features and chronological datasets; research deterministic breakout/trend/cross-sectional hypotheses, statistical regime and volatility baselines.
+3. Train logistic/ridge models; report calibration and out-of-sample net return. Compare LightGBM/XGBoost one at a time, calibrate on disjoint chronological period (isotonic only if enough samples; compare sigmoid calibration).
+4. Add barrier/return/downside predictions and cross-sectional rank; test marginal contribution via matched ablations. No majority vote or unvalidated ensemble.
+5. Benchmark Kronos and other forecasting challengers: check exact artifact/license, training cutoff, context length, sampling/horizon, compute profile. Use genuinely post-cutoff prospective data if overlap uncertain. Compare MAE/quantile coverage and incremental economic benefit; zero-shot outputs as optional features first. Avoid inference on every tick or every symbol.
+6. External intelligence (09) only after numerical baseline; isolated enrichment and ablation. Sequence models (TCN/LSTM/transformer) only if boosted models plateau with sufficient data. RL last and limited to sizing/selection research, costs in reward and deterministic risk constraints; no unrestricted live exploration.
+
+## 6. Scanner, ranking and orchestration
+
+All-active collection stays unchanged. Eligibility uses status, freshness, warmup, liquidity and estimated costs. Lightweight features for all eligible assets; more expensive inference for shortlisted candidates using reproducible filters. Candidate strategies remain independently versioned, with no hidden strategy replacement. Rank by validated expected net utility, uncertainty and exposure impact (not arbitrary model confidence); subtract costs only once depending on target definition. Compare ranking against single-factor baseline, top-k net returns, turnover, concentration, calibration and regime/liquidity slices. Portfolio optimizer is optional later; hard constraints on aggregate exposure, leverage, loss, margin and concurrent reservations remain independent. Zero candidates is valid. Model unavailable: block affected candidate or use explicit approved fallback; never disable risk or protective exits.
+
+## 7. Deployment boundaries and usability
+
+Proposed logical modules: `features/`, `intelligence/{scanner,regime,ranker,orchestrator}.py`, `models/{statistical,predictive,foundation,risk,training,inference,evaluation,registry}/`, `research/`, `analytics/`, external provider adapters (09). Adapt existing interfaces, no empty scaffolding or premature microservices. Separate training workers from ingestion; bounded queues, timeout, freshness and resource budgets. Schedule lightweight statistical/ML inference at candle close or defined candidate events; heavy models only for shortlists. Workstation shows data freshness, model version, true status (loaded/inactive/fallback), forecast horizon, calibrated confidence vs heuristic score, candidate acceptance/rejection reason, risk, trade attribution and history. Do not advertise AI when only deterministic rules are running. User configures authorized modes and limits; closing UI must not stop backend. Read-only API first; authenticated mutations later with explicit authorization and audit.
+
+## 8. Acceptance criteria
+
+- Dataset labels reconcile with corrected backtester; point-in-time and live/batch parity tests pass.
+- Each model has baseline, target, manifest, time split, calibration, economic and statistical report; failures remain recorded.
+- ≥3 chronological folds, cost stress and untouched/prospective test; beat take-every-trade and EMA controls with positive cost-stressed confidence interval per MODELING.md. Candidate artifacts may be tracked but only approved models enter serving registry (10).
+- Inference output bounds, stale/NaN/schema mismatch, resource timeout, unavailable model and duplicate event tests.
+- Deterministic risk cannot be bypassed; no live orders, no automatic self-modification. No hard-coded illustrative predictions shown as live.
+- AWS deployment and actual profitability remain unverified in this package.

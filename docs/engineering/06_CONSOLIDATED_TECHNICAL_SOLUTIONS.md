@@ -221,7 +221,7 @@ Phase 4.1–4.5 names are proposals. Phase 5 safety design should proceed alongs
 
 ## 11. Coding-agent implementation instruction
 
-Read documents 01–06 and the existing ROADMAP, ARCHITECTURE, BACKTESTING, PAPER_TRADING, MODELING and RUNBOOK. Document 01 contains source findings, 02 research design, 03 simulation and paper specifications, 04 contracts and migration, 05 the stable work register, and 06 this consolidated solution. Treat overlaps as one ticket, not six independent tasks.
+Read documents 01–10 and the existing ROADMAP, ARCHITECTURE, BACKTESTING, PAPER_TRADING, MODELING and RUNBOOK. Document 01 contains source findings, 02 research design, 03 simulation and paper specifications, 04 contracts and migration, 05 the stable work register, and 06 this consolidated solution. Treat overlaps as one ticket, not six independent tasks.
 
 Initially operate read-only. Verify each DAI and W item against the current code and AWS deployment. Classify confirmed, fixed, conditional, limitation, deferred or not applicable, citing exact evidence. Produce a verified register, actual loss attribution report where data permits, a dependency-aware plan and the first proposed patch with tests. Ask for approval before modifying production. Do not reset accounts, delete data, reveal secrets, enable live trading or optimize on holdout data. Never claim profitability, complete tests or successful deployment without evidence. If no strategy passes, report that result and keep research/paper only.
 
@@ -234,3 +234,24 @@ Initially operate read-only. Verify each DAI and W item against the current code
 - [05 — Master implementation plan](05_MASTER_IMPLEMENTATION_PLAN.md): W01–W15 backlog, tickets, rollout and acceptance.
 
 This is a synthesis of those documents and the subsequent solution discussion, not a new source-code or AWS audit. The original review reported 45 passing backtest tests; its paper test run was blocked by missing `structlog`. No additional tests or production modifications were performed to create this document. Exact current loss causes, strategy viability, resource capacity and any AWS-only fixes remain to be established. All new interfaces, milestones and numerical research thresholds are proposed and subject to verification and owner approval.
+
+## 13. Statistical, AI/ML and external intelligence extension (2026-11-26)
+
+This extension resolves the decisions from the subsequent model architecture discussion. It supplements, rather than duplicates, the W01–W15 backlog. Read [07](07_STATISTICAL_MODELING_ENGINE.md), [08](08_AI_ML_INTELLIGENCE_ARCHITECTURE.md), [09](09_EXTERNAL_MARKET_INTELLIGENCE.md) and [10](10_MODEL_VALIDATION_AND_DEPLOYMENT.md) for implementation and test details.
+
+| Decision | Solution / reference | Work mapping |
+|---|---|---|
+| Statistical strategy credibility | Block bootstrap, Monte Carlo, PSR/DSR/PBO as applicable, hypothesis tests, sensitivity, dependence-aware uncertainty | W06/W10; 07 |
+| Statistical market understanding | EWMA, Student-t GARCH/HAR, rule-based regimes then causal HMM; Kalman/ARIMA/OU as research challengers | W09/W12/W15; 07/08 |
+| Execution probability and costs | Empirical conditional slippage, latency, spread and fill/time-to-fill models only with adequate evidence | W07; 07 |
+| Signal prediction | Logistic/ridge then boosting, meta-labeling, TP-first and net-return/quantile predictions; timeout negative and actual outcome retained | W15; 08 |
+| Opportunity ranking | Transparent factor baseline then validated learned cross-sectional ranking; no arbitrary weighted composite | W09/W15; 08 |
+| Foundation models | Kronos, Chronos-Bolt, TimesFM, TabFM/TabPFN challengers; cutoff and compute checks, optional features first | W15; 08/10 |
+| Risk and anomaly | Expected Shortfall, covariance shrinkage, volatility, quantile downside, robust Z-score; deterministic hard limits unchanged | W12/W15; 07/08 |
+| External intelligence | Official announcements first, FinBERT and optional Grok/X provider; point-in-time verified structured events, no execution authority | W09/W15; 09 |
+| Open-source reuse | FreqAI/Qlib/NautilusTrader first references; Kronos/FinBERT, TradingAgents, Grok-based bots as candidates; verify licensing/security | W10/W13/W15; 09 |
+| Governance and learning | Chronological splits, purge/embargo, manifests, registry, shadow/paper, drift, controlled retraining and rollback | W10/W15; 10 |
+
+**Precedence clarification:** repository MODELING.md explicitly avoids hand-weighted composite scores and keyword-adjusted sentiment. Any illustrative weighted scanner in earlier documents is superseded by single-factor/independent transparent baselines or learned, validated weights. The registry ship gate remains beating take-every-trade and Phase 3 controls with positive cost-stressed confidence interval; PF/Sharpe floors are supplemental proposals. Store research artifacts separately from approved serving registry. No automatic promotion. Missing required features mean abstain, not zero-fill. Keep all-active collection, long/short and multiple horizons; first horizons and budgets are owner decisions.
+
+**End goal:** human-supervised autonomous quantitative trading and research workstation, always-on AWS backend, explainable predictions and decisions, independent hard risk gates, no live capital without explicit authorization. No new runtime verification, model training, external provider connection or dependency security review was performed for this extension.

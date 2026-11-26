@@ -132,3 +132,20 @@ Use `unverified`, `verified-open`, `in progress`, `blocked`, `fixed-tested`, `de
 ## 10. Final scope and limitations
 
 This package consolidates previously discussed issues and proposed improvements; it is not an exhaustive formal verification or security penetration test. Exact causes of current AWS paper performance require exports. Historical returns predate the documented fill correction. No new strategy has been tested, no production data retrieved, no source code modified and no test suite newly run for this package. Proposed architecture, priorities, schemas and numerical research gates require owner review. The aim is to fix correctness first, then build scientifically valid research and compare strategies; loss remains possible even after all engineering work is complete.
+
+## 11. Model and statistical extension — work breakdown (2026-11-26)
+
+Read 06–10 in addition to 01–05. Existing W IDs remain authoritative; these subpackages are not duplicate tickets. The repository MODELING.md governs baseline comparisons, causal inputs and ship gate.
+
+| Subpackage | Parent | Dependencies | Acceptance evidence |
+|---|---|---|---|
+| W10.a Statistical robustness | W10/W06 | Corrected baseline and attribution | 07 bootstrap/scenarios, uncertainty, trial history and chronological folds |
+| W09.a Statistical context | W09 | Causal features and quality | 07/08 EWMA/regime baseline, then GARCH/HMM challengers |
+| W07.a Execution calibration | W07 | Verified execution observations | 07 conditional cost/latency; documented data limits, parity |
+| W12.a Statistical risk | W12 | Reliable portfolio and deterministic limits | 07 ES/covariance/downside, stress and independent enforcement |
+| W15.a Classical predictions | W15 | W09/W10, approved research data | 08 logistic/ridge, boosting, calibration, meta-label/barrier/net return |
+| W15.b Ranking and forecast | W15 | W15.a and resource profiling | 08 cross-sectional rank, optional Kronos/other challengers, ablation |
+| W15.c External intelligence | W15/W09 | Numerical baseline and provider approval | 09 official events, optional FinBERT/Grok, provenance/security and ablation |
+| W15.d Governance and learning | W15 / Phase 8 | All applicable model gates | 10 registry, shadow, independent paper, drift/retrain/rollback |
+
+Apply G0–G7 in document 10. Start W10.a alongside corrected Phase 3 reruns, W09.a with feature engine, and W12.a with Phase 5 design. Do not delay deterministic risk for ML. Research candidates can be rejected. Open-source/provider evaluation is read-only until dependency, licensing, cost and security approval. No real trading authorization or AWS modifications follow from the pack.
