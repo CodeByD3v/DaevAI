@@ -18,13 +18,67 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.backfill_history import (
+    RequestBudget,
+    ResumeCheckpoint,
     _backfill_symbol,
     _parse_date,
     _parse_klines,
     _parse_mark_price_klines,
+    estimate_request_weight,
     expected_bar_count,
+    paper_warmup_window,
     plan_missing_ranges,
+    profile_timeframe,
+    trailing_complete_bars,
 )
+
+
+def test_repair_estimate_is_an_upper_bound_of_full_kline_pages() -> None:
+    assert estimate_request_weight(0) == 0
+    assert estimate_request_weight(1) == 10
+    assert estimate_request_weight(1500) == 10
+    assert estimate_request_weight(1501) == 20
+
+
+def test_request_budget_never_reserves_past_its_limit() -> None:
+    budget = RequestBudget(20)
+    assert budget.reserve(10)
+    assert budget.reserve(10)
+    assert not budget.reserve(10)
+    assert budget.used == 20 and budget.exhausted
+
+
+def test_paper_warmup_profile_uses_the_configured_strategy_timeframe_and_120_closed_bars() -> None:
+    end = 1_001_234_567
+    expected_end = (end // 3_600_000) * 3_600_000
+    start, closed_end = paper_warmup_window(end, "1h")
+    assert closed_end == expected_end
+    assert start == closed_end - 120 * 3_600_000
+    start_4h, closed_end_4h = paper_warmup_window(end, "4h")
+    assert closed_end_4h == (end // (4 * 3_600_000)) * (4 * 3_600_000)
+    assert closed_end_4h - start_4h == 120 * 4 * 3_600_000
+    assert profile_timeframe("paper-warmup", None, "4h") == "4h"
+    with pytest.raises(ValueError, match="PAPER_TIMEFRAME"):
+        profile_timeframe("paper-warmup", "1m", "4h")
+
+
+def test_paper_warmup_requires_a_trailing_verified_run_not_a_total_count() -> None:
+    assert trailing_complete_bars((0, 60_000, 120_000), last_open_ms=120_000, bar_ms=60_000) == 3
+    assert trailing_complete_bars((0, 120_000, 180_000), last_open_ms=180_000, bar_ms=60_000) == 2
+
+
+def test_resume_checkpoint_is_atomic_and_bound_to_a_fixed_window(tmp_path: Path) -> None:
+    path = tmp_path / "repair.json"
+    signature = {"timeframe": "4h", "start_ms": 1, "end_ms": 2}
+    first = ResumeCheckpoint(path, signature)
+    assert first.cursor("BTCUSDT", 1) == 1
+    first.advance("BTCUSDT", 1, 2)
+
+    resumed = ResumeCheckpoint(path, signature)
+    assert resumed.cursor("BTCUSDT", 1) == 2
+    assert not path.with_suffix(".json.tmp").exists()
+    with pytest.raises(ValueError, match="checkpoint arguments differ"):
+        ResumeCheckpoint(path, {"timeframe": "1m", "start_ms": 1, "end_ms": 2})
 
 
 class TestParseDate:
@@ -38,7 +92,7 @@ class TestParseDate:
 
 
 class TestParseKlines:
-    def _raw_row(self, open_time=1000, close_time=1999):
+    def _raw_row(self, open_time=0, close_time=3_599_999):
         return [
             open_time, "50000.00", "50100.00", "49900.00", "50050.00",
             "12.5", close_time, "625000.00", 42, "6.0", "300000.00", "0",
@@ -50,7 +104,7 @@ class TestParseKlines:
         e = events[0]
         assert e.symbol == "BTCUSDT"
         assert e.timeframe == "1h"
-        assert e.open_time_ms == 1000
+        assert e.open_time_ms == 0
         assert e.open == Decimal("50000.00")
         assert e.close == Decimal("50050.00")
         assert e.quote_volume == Decimal("625000.00")
@@ -71,15 +125,19 @@ class TestOnlyClosedBarsAreStored:
 
     def test_the_bar_still_in_progress_is_dropped(self) -> None:
         now = int(time.time() * 1000)
-        closed = self._row(now - 120_000, now - 60_001)
-        forming = self._row(now - 30_000, now + 29_999)
-        assert [e.open_time_ms for e in _parse_klines("X", "1m", [closed, forming])] == [now - 120_000]
+        current_minute = now // 60_000 * 60_000
+        closed_open = current_minute - 120_000
+        closed = self._row(closed_open, closed_open + 59_999)
+        forming = self._row(current_minute, current_minute + 59_999)
+        assert [e.open_time_ms for e in _parse_klines("X", "1m", [closed, forming])] == [closed_open]
 
     def test_same_rule_for_mark_price_klines(self) -> None:
         now = int(time.time() * 1000)
-        closed = self._row(now - 120_000, now - 60_001)
-        forming = self._row(now - 30_000, now + 29_999)
-        assert [e.open_time_ms for e in _parse_mark_price_klines("X", "1m", [closed, forming])] == [now - 120_000]
+        current_minute = now // 60_000 * 60_000
+        closed_open = current_minute - 120_000
+        closed = self._row(closed_open, closed_open + 59_999)
+        forming = self._row(current_minute, current_minute + 59_999)
+        assert [e.open_time_ms for e in _parse_mark_price_klines("X", "1m", [closed, forming])] == [closed_open]
 
 
 BAR = 60_000

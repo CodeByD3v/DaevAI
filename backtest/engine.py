@@ -51,7 +51,7 @@ from backtest.funding import FundingSchedule
 from backtest.models import BacktestConfig, BacktestResult, TradeRecord
 from risk.engine import RiskLimits, size_position
 from shared.models import Direction
-from strategy.base import Bar, Strategy, TradeIntent
+from strategy.base import Bar, Strategy, TradeIntent, validate_contiguous_bars
 
 _MIN_NOTIONAL = 5.0  # Binance's minimum order value, USDT
 
@@ -124,6 +124,8 @@ class Backtester:
         self, bars_by_symbol: Mapping[str, Sequence[Bar]], trade_from_ms: int | None = None,
     ) -> BacktestResult:
         cfg = self.config
+        for symbol, bars in bars_by_symbol.items():
+            validate_contiguous_bars(bars, cfg.bar_ms, symbol=symbol)
         self._reset()
         equity_curve: list[tuple[int, float]] = []
         total_bars = 0

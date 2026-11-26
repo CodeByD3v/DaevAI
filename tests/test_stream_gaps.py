@@ -21,14 +21,14 @@ import pytest
 import storage.models  # noqa: F401  (registers tables on Base.metadata)
 from core.events import EventBus
 from market.events import LiquidationEvent, StreamGapEvent
-from market.websocket import _LiquidationStream
+from market.websocket import _LiquidationStream, _StreamGapTracker
 from storage import persistence_service as ps
 from storage import repository
-from storage.models import StreamGapRecord
+from storage.models import CandleRecord, StreamGapRecord
 
 _MIGRATION = (
     Path(__file__).resolve().parents[1]
-    / "storage" / "migrations" / "versions" / "b4e8d1f6a237_add_stream_gaps_table.py"
+    / "storage" / "migrations" / "versions" / "f4a1c9d2e730_candle_quality_and_stream_recovery.py"
 )
 
 
@@ -77,11 +77,39 @@ class TestGapTracking:
         assert isinstance(gap, StreamGapEvent)
         assert gap.stream == "liquidations"
         assert gap.reason == "no close frame received or sent"
+        assert gap.ended_ms is not None
         assert 0 < gap.ended_ms - gap.started_ms < 5_000
         assert gap.timestamp_ms == gap.ended_ms
         assert stream.gaps_recorded == 1
         await stream._close_gap()  # already closed: nothing more
         assert len(bus.events) == 1
+
+    @pytest.mark.asyncio
+    async def test_market_stream_gaps_keep_connection_duration_and_recovery_state(self) -> None:
+        bus = _Bus()
+        tracker = _StreamGapTracker(bus, "group-7", ("aggTrade", "kline_1m"))
+        tracker.open("socket reset")
+        await asyncio.sleep(0.001)
+        await tracker.close()
+
+        trade, kline = bus.events
+        assert trade.stream == "aggTrade" and not trade.recoverable
+        assert trade.recovery_status == "NOT_RECOVERABLE"
+        assert kline.stream == "kline_1m" and kline.recoverable
+        assert kline.recovery_status == "UNRESOLVED"
+        assert trade.connection_id == kline.connection_id == "group-7"
+        assert trade.ended_ms >= trade.started_ms
+
+    @pytest.mark.asyncio
+    async def test_mark_price_gap_is_not_recoverable(self) -> None:
+        bus = _Bus()
+        tracker = _StreamGapTracker(bus, "mark-price-array", ("mark_price",))
+        tracker.open("connection lost")
+        await tracker.close()
+        (gap,) = bus.events
+        assert gap.connection_id == "mark-price-array"
+        assert gap.stream == "mark_price" and not gap.recoverable
+        assert gap.recovery_status == "NOT_RECOVERABLE"
 
     async def test_repeated_failed_reconnects_extend_one_gap(self) -> None:
         bus = _Bus()
@@ -288,11 +316,17 @@ class TestLiquidationCounters:
 class TestSchema:
     def test_migration_matches_the_orm(self) -> None:
         sql = _MIGRATION.read_text()
-        for column in StreamGapRecord.__table__.columns:
-            assert re.search(rf"\b{column.name}\b", sql), column.name
+        for name in ("connection_id", "recoverable", "recovery_status"):
+            assert re.search(rf"\b{name}\b", sql), name
         pk = [c.name for c in StreamGapRecord.__table__.primary_key]
-        assert pk == ["stream", "started_ms"]
-        assert "PRIMARY KEY (stream, started_ms)" in sql
+        assert pk == ["stream", "connection_id", "started_ms"]
+        assert "PRIMARY KEY (stream, connection_id, started_ms)" in sql
+        assert "ADD COLUMN IF NOT EXISTS recovery_status" in sql
+        assert "ADD COLUMN IF NOT EXISTS quality" in sql
+        candle_metadata = {"quality", "expected_count", "received_count", "provenance", "recovered"}
+        assert candle_metadata.issubset(CandleRecord.__table__.columns.keys())
+        for name in candle_metadata:
+            assert name in sql
 
     def test_no_foreign_key(self) -> None:
         assert not StreamGapRecord.__table__.foreign_keys
@@ -300,8 +334,8 @@ class TestSchema:
 
     def test_revision_chain(self) -> None:
         sql = _MIGRATION.read_text()
-        assert 'revision: str = "b4e8d1f6a237"' in sql
-        assert '"a9d3f5b7c126"' in sql
+        assert 'revision: str = "f4a1c9d2e730"' in sql
+        assert '"d8b3f6a1c492"' in sql
 
 
 @pytest.mark.skipif(
@@ -320,16 +354,29 @@ class TestAgainstRealPostgres:
         try:
             async with db.session() as session:
                 try:
-                    gap = StreamGapEvent(
+                    pending = StreamGapEvent(
                         timestamp_ms=9, stream="zz_test", started_ms=1, ended_ms=10_001, reason="t",
+                        connection_id="runtime-1", recoverable=True, recovery_status="PENDING",
                     )
-                    first = await repository.upsert_stream_gaps(session, [gap])
-                    again = await repository.upsert_stream_gaps(session, [gap])
+                    unresolved = pending.model_copy(update={
+                        "timestamp_ms": 11, "ended_ms": 11_001, "recovery_status": "UNRESOLVED",
+                    })
+                    recovered = unresolved.model_copy(update={
+                        "timestamp_ms": 12, "ended_ms": 12_001, "recovery_status": "RECOVERED",
+                    })
+                    first = await repository.upsert_stream_gaps(session, [pending])
+                    again = await repository.upsert_stream_gaps(session, [pending])
+                    advanced = await repository.upsert_stream_gaps(session, [unresolved])
+                    finished = await repository.upsert_stream_gaps(session, [recovered])
+                    stale = await repository.upsert_stream_gaps(session, [unresolved])
                     liq = await repository.upsert_liquidations(session, [_liq(7, "ZZCOUNTUSDT")])
                     liq_again = await repository.upsert_liquidations(session, [_liq(7, "ZZCOUNTUSDT")])
-                    assert (first, again, liq, liq_again) == (1, 0, 1, 0)
-                    n = (await session.execute(text("SELECT count(*) FROM stream_gaps WHERE stream='zz_test'"))).scalar_one()
-                    assert n == 1
+                    assert (first, again, advanced, finished, stale, liq, liq_again) == (1, 0, 1, 1, 0, 1, 0)
+                    row = (await session.execute(text(
+                        "SELECT count(*), min(recovery_status), max(ended_ms) "
+                        "FROM stream_gaps WHERE stream='zz_test'"
+                    ))).one()
+                    assert row == (1, "RECOVERED", 12_001)
                 finally:
                     await session.rollback()
         finally:

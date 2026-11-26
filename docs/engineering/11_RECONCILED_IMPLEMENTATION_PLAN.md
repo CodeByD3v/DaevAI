@@ -1,6 +1,6 @@
 # DaevAI — Reconciled Implementation Plan (docs 01–10 vs. the real system)
 
-**Date:** 2026-11-26 | **Status:** proposal for owner approval. No production change is made or implied by this document.
+**Date:** 2026-11-26 | **Status:** Corrective P0-A work is being completed and verified locally on `codex/phase-4-1-p0-a`; it is not accepted for merge or deployment. The remaining P0/P1/P2 ordering and owner decisions below remain proposals. No production change is made or implied by this document.
 **Scope:** reconciles `docs/engineering/01–10` with the code and server as they stand after the Nov 22–24 work, `ROADMAP.md` (Nov 23 copy), `BACKTESTING.md` (Nov 24 rewrite) and the pasted server output.
 
 ---
@@ -78,7 +78,7 @@ Status key: **Fixed** = changed, tested, deployed by us. **Confirmed** = visible
 | Doc 04 adds ~11 tables (`paper_accounts`, `account_journal`, `strategy_versions`, `feature_snapshots`, `model_versions`…) | Add only what a work item needs. Now: `funding_settlements`, a completeness column on candles, a `data_quality_intervals`-style gap table (can reuse `stream_gaps`). Defer the rest |
 | Doc 03 offers a journal (Option B) or single-transaction (Option A) for financial state | Option A. One writer, one account, low throughput |
 | Docs 05/06 create "Phase 4.1–4.5"; ROADMAP has Phases 4–9 | Do not add phases. Add one "Phase 4.1 — Hardening" block to ROADMAP and keep the numbering |
-| Doc 05 gates research on W03/W11 (journal, multi-account) | Not needed for offline research. Only the P0 items gate it |
+| Doc 05 gates research on W03/W11 (journal, multi-account) | Offline experiments may use a verified, immutable local snapshot after the data-quality and continuity gates pass. They do not authorize model output in paper/live trading; account journaling and multi-account isolation remain gates for financial deployment |
 | Docs assume the research workload can share AWS | **No.** t4g.small has 1.8 GB RAM, ≈0.9 GB available, with the collector and Postgres on it. Run backtests and training locally or on a separate instance with a read-only snapshot (I already flagged the 1h whole-universe memory risk) |
 | Docs 07/08 list `arch`, `hmmlearn`, LightGBM, Kronos, etc. | Local research environment only; never in the service venv; pin versions; license review first (doc 09 §5) |
 | Docs say "all collected symbols" as the default universe | Superseded by the `usdt-perp-crypto` universe rule (PERPETUAL/USDT/COIN) |
@@ -91,12 +91,11 @@ Each item: files (re-grep; my patches moved line numbers), change, tests, accept
 
 ### P0 — small fixes that protect the evidence (do first, about one week)
 
-**P0-A  Complete-bar gate and gap telemetry (DAI-03, 08; M).**
-- Files: `market/candles.py`, `market/events.py` (add `complete: bool`, `expected_count`, `received_count` to `CandleClosedEvent`, default `True` for compatibility), `paper/service.py` (skip decisions on `complete=False`, log `paper_trading.skipped_partial`), `market/websocket.py` plus `storage/persistence_service.py` (emit gap events for trade and mark-price groups, not only liquidations), `storage/models.py` and `storage/repository.py` (stream-gap rows already keyed by stream).
-- Deduplicate constituent minutes by open time in the aggregator (DAI-14) here, since it is the same code.
-- Tests: restart mid-hour and mid-4h; missing minute; duplicate minute; shuffled minutes; stream disconnect produces a gap row with start/end.
-- Acceptance: no signal on a partial bar; the Nov 23 14:38 UTC disconnect pattern replayed in a test yields gap rows; `audit_gaps.py` output unchanged on clean data.
-- Deploy: additive. Restart at a 4h boundary; start of a new evidence epoch for paper (note the timestamp).
+**P0-A corrective implementation (DAI-03, 08, 14; R01–R11; M).** Candle quality defaults to `UNKNOWN`; `COMPLETE` is never downgraded, authoritative REST observations can upgrade lower quality/source rows, and equal-source conflicts remain first-writer-wins unless the documented operator overwrite is used. Recovery metadata and candle writes are deduplicated by primary key. Position accounting has its own persisted candle cursor; legacy positions adopt the latest warmup/latest closed candle without retroactive replay. Existing positions remain managed across bad-quality bars, and expiry waits for a fresh post-deadline mark. Backtests reject internal gaps; candle-only signal resolution leaves a decision unresolved when the entry/holding interval is missing. New entries have a configurable age limit. Startup performs a final, rate-budgeted REST handoff after live subscriptions, and partial recovery degrades readiness. Runtime kline outages remain `UNRESOLVED` until an operator verifies a repair; other stream outages remain `NOT_RECOVERABLE`. Historical repair has bounded windows, a weight cap, an estimate mode, resumable checkpoints, coverage output, and paper-warmup/4h-research profiles.
+
+The temporary review findings map to the existing register as follows: R01→DAI-03/14; R02→DAI-05/18; R03→DAI-05/09; R04→DAI-03/17; R05→DAI-08/12; R06→DAI-03; R07→DAI-08/09; R08→DAI-03/14; R09→DAI-03/08; R10→DAI-03/14; R11→DAI-03/17. They do not create new DAI identifiers. Regression coverage includes both `UNKNOWN` and `INCOMPLETE`, restored positions and repeated restarts, 1h/4h aggregate recovery, stale/recovered intents, gap lifecycle writes, backtest and resolver continuity, and startup time advancing through handoff.
+
+Acceptance is not inferred from code presence. Local automated checks, PostgreSQL migration tests, and a synthetic benchmark must pass and be recorded in §12. The host migration, backup restore rehearsal against production-sized data, first live recovery report, and paper evidence epoch remain deployment checks. Do not proceed to P0-B from this task.
 
 **P0-B  Shared intent validator and fail-closed persistence (DAI-05 minimal, 06; S–M).**
 - Files: new `strategy/validate.py` (finite positive prices, stop on the correct side, target on the correct side, `max_bars` positive int); call it from `backtest/engine.py::_open` and `paper/service.py::_act_on_intent`; reject with reasons `invalid_stop|invalid_target|invalid_expiry`. Decision to make: **require target and expiry**, as the roadmap says (the EMA strategy already supplies both), or formally amend the roadmap to allow stop-only.
@@ -155,7 +154,7 @@ Read-only FastAPI with a read-only DB role and visible freshness/mock labels (sp
 1. Develop and test locally (venv Python, `.\.venv\Scripts\python.exe`), deliver changed files individually, apply on the server with a patch script that keeps backups, run the full suite on the server (`pytest -q`), then restart only at a 4h boundary (00/04/08/12/16/20 UTC + 5 min).
 2. Every deploy that touches decision, fill, risk or bar-completeness logic is a new paper evidence epoch: write the UTC time into ROADMAP and count outcomes only from the next full bar.
 3. Migrations are additive; run `alembic upgrade` on a database copy first (the server has 774 GB disk; a copy of the 173 GB database is not needed — test on the small tables: `signals`, `signal_outcomes`, `paper_state`, new tables).
-4. No restart or backfill repair without checking `daevai-status` first; after a restart, repair partial 15m/1h/4h bars with `backfill_history.py --overwrite --start …` until P0-A removes the need.
+4. Check `daevai-status` before any restart or repair. Startup recovery and its post-socket handoff are bounded; if status remains partial, estimate first, then run the request-capped resumable repair in `docs/RUNBOOK.md` and re-run the gap/coverage audit.
 5. Research runs never execute on the AWS instance while the collector is running unless bounded (90-day window or smaller universe) and watched.
 6. Rollback = disable the new flag or revert the patch from the `.bak` copy; never delete data or reset the paper balance.
 
@@ -191,3 +190,165 @@ sudo -u postgres psql -P pager=off -d daevai -c "select key, length(value), upda
 ## 11. What this plan deliberately does not do
 
 It does not rewrite working services, add a broker or microservices, add a multi-tenant account model, start ML before a deterministic candidate survives validation, or trade real money. It does not treat the proposed PF > 1.2 / Sharpe > 1 floors as proof of edge; the gate is the positive cost-stressed confidence interval.
+
+## 12. P0-A implementation handoff (local, 2026-11-26)
+
+The independent review's R01–R11 fixes are implemented in this branch. Candle persistence uses deterministic quality and source precedence; a COMPLETE row cannot be downgraded, and the operator overwrite keeps quality/source precedence intact. Each position persists a separate held-bar cursor with a conservative legacy restore rule. Position management continues across unknown/incomplete candles, time expiry uses fresh post-deadline mark observations, and entry freshness is configurable. Backtest input fails closed on internal gaps, while signal resolution does not score a missing entry/holding interval. Startup recovery performs a final REST catch-up after sockets start, within one shared budget, and reports partial coverage through market health/readiness. Runtime kline records remain unresolved until manual repair verification; unreplayable trade, mark and liquidation gaps are distinct. Historical repair supports estimate, budget cap, fixed-window checkpoint resume, complete coverage, 120-bar `PAPER_TIMEFRAME` warmup, and the 365d 4h research scope.
+
+`f4a1c9d2e730` is additive and retains legacy candle rows as `UNKNOWN`. The production migration, backup/restore rehearsal at the historical 196 GB size, service restart, and live paper evidence epoch remain outstanding. Backup choices and rollback limits are in `docs/RUNBOOK.md`; paper defaults, entry freshness, expiry, and financial-account limitations are in `docs/PAPER_TRADING.md`. No AWS account, production database, or service was accessed.
+
+The paper timeframe remains 1h by default. The first research rehabilitation window is 4h over the active exchange universe; `--symbols all` does not recover delisted history, so survivorship limitations remain. Offline ML experiments may use verified local snapshots after data gates pass; this does not authorize models in paper or live trading. One persisted ledger is not proof of atomic, multi-account financial correctness, and funding missed during downtime remains deferred.
+
+### Review finding response
+
+- **R01 — Candle conflict handling:** Conflicting rows previously relied on insert/update paths that could replace trusted data or hit PostgreSQL's “same row affected twice” rule for duplicate keys in one batch. Candle batches are now deduplicated deterministically, then persisted by quality and source precedence. `COMPLETE` cannot be downgraded; REST observations can repair lower-ranked rows; `--overwrite` only permits equal-ranked repair. Real PostgreSQL conflict coverage passed, including batch conflicts and precedence checks.
+- **R02 — Position restart accounting:** Strategy replay and held-bar accounting had no independent persisted cursor, so a restart could count replayed bars twice. Positions now persist `last_accounted_bar_open_ms` separately from the strategy cursor. Legacy positions without that field start at the latest warmup/latest closed bar and do not replay old holding periods. Restore and repeated-restart cases passed.
+- **R03 — Position management during bad data:** The quality gate could return before updating an existing position's held-bar count, and bar-only expiry could wait indefinitely without a mark. Held bars advance before the quality/entry filters; existing risk controls continue on marks. Expiry closes only on a fresh mark at or after the deadline and degrades health while waiting. `UNKNOWN`, `INCOMPLETE`, stale mark, and allow-list cases passed.
+- **R04 — Research continuity:** A missing interval could be treated as a shorter research sample. Backtest data loading and direct engine inputs now reject non-contiguous bars; signal resolution leaves outcomes unresolved when the entry bar or any required holding bar is absent. Gap and missing-symbol tests passed.
+- **R05 — Startup handoff:** Initial recovery ran before sockets opened, leaving a window for bars to close during setup. Recovery now performs a bounded REST handoff after subscriptions start, shares one 1,000-unit request-weight budget with a 250-unit reserve, and marks partial coverage unhealthy/unready. Recovered bars may rebuild state but cannot authorize retroactive entries. Startup boundary and budget tests passed; the 817-symbol synthetic replay used no REST request weight.
+- **R06 — Stale entries:** A complete but delayed close could still create an obsolete entry. `PAPER_ENTRY_MAX_AGE_SECONDS` defaults to 120 seconds; recovered events and complete events outside that age are state-only and cannot submit entries. Fresh and stale event tests passed.
+- **R07 — Gap lifecycle:** Commit `9a80a393` emitted `PENDING` for a recoverable kline gap when a reconnect closed it. The corrective implementation changed runtime kline paths to `UNRESOLVED`. Persistence now advances recovery lifecycle monotonically and prevents stale updates from reversing it; kline gaps remain unresolved until independently verified repair, while trade, mark-price, and liquidation gaps remain `NOT_RECOVERABLE`. Lifecycle tests passed.
+- **R08 — Historical repair controls:** A broad repair could spend unbounded API weight and had no safe resume or verified coverage report. The repair tool now has `--estimate`, a hard request-weight cap, a fixed-window atomic checkpoint advanced after each committed page, COMPLETE-only coverage counts, and `paper-warmup`/`research-4h` profiles. Tool unit and local PostgreSQL repair tests passed. AWS repair remains explicitly unauthorized by this task.
+- **R09 — Startup entry readiness:** `MarketService` now publishes a narrow per-symbol readiness event. Every new entry remains blocked through recovery and the REST handoff; the gate opens only after a complete websocket 1m candle for that symbol. `PaperTradingService` consumes it only for new entries, so restored positions keep their mark-price stops, targets, liquidation checks and expiry management. A limited symbol does not block an unrelated ready symbol. A focused integration test uses the actual event bus, market service and paper service across slow recovery, delayed live data, partial handoff and eventual eligibility.
+- **R10 — Paper warmup rehabilitation:** The `paper-warmup` profile follows `PAPER_TIMEFRAME` and requests the same 120 closed strategy bars as startup warmup. It reports symbols with fewer than the 27 contiguous bars required by the EMA baseline, without relabelling legacy rows as `COMPLETE`. Restart-time 1m reconstruction remains a distinct bounded operation; checkpoint, estimate and request-budget controls remain unchanged.
+- **R11 — Research window boundaries:** Research loading now produces per-symbol requested/actual bounds, expected/observed verified-bar counts, missing intervals, known on-board/delivery bounds, and exclusion reasons. A known listing boundary does not demand pre-listing candles. A delivery-truncated requested range is excluded rather than being treated as a complete run with an artificial end-of-data close. The report is written beside normal backtest outputs.
+
+### Verification record
+
+- Full local suite after the final targeted R09 correction: **547 passed, 7 skipped** (third-review baseline: 543 passed, 7 skipped). The seven skips are opt-in PostgreSQL checks; the previously recorded disposable-local PostgreSQL 18.6 run passed **all 7/7**. No PostgreSQL integration rerun was performed for these corrections; schema and repository code are unchanged.
+- Final R09 changed Python files: Ruff **passed**; MyPy **passed, 3 files** (`paper/exchange.py`, `paper/service.py`, `tests/test_startup_entry_readiness.py`). `git diff --check` **passed**. The third-review runtime/benchmark/lifecycle MyPy result remains **6 files passed** at that revision.
+- PostgreSQL migration rehearsal: the full migration chain reached head; a seeded pre-migration candle retained its value and became `UNKNOWN`, a legacy stream gap gained safe default metadata, and a paper-state sentinel was unchanged. The new composite key accepted two connections with the same start time. Downgrade restored the old key, retained one of those colliding gap rows as documented, and preserved candle and paper state.
+- The prior synthetic results (214 MiB / 49,124 candles/s / 131 ms, then 503 MiB / 34,768.9 candles/s / 255 ms) are retained as historical observations, **not comparable regression evidence**. That harness used wall-clock-dependent windows and a different number of recovery observations according to time within the 4h bucket. See the matched third-review measurements below.
+- Third-review affected regression set: **154 passed** (startup lifecycle, replay boundaries, backtest engine, mark ingestion, WebSocket manager, paper and market services).
+- Branch: work is limited to `codex/phase-4-1-p0-a`; no merge or production action is part of the result. P0-A local verification is recorded, while host restore rehearsal, production migration, restart, and new paper evidence epoch remain deployment work.
+
+### Third independent review corrections
+
+- **R09 ingestion lifecycle:** `MarketService.start()` starts the real manager's independent mark-price stream before exchange-info loading or candle reconciliation. Starting all sockets later reuses this task. Startup cancellation/failure explicitly unwinds resources because Runtime cannot unwind a service whose start has not completed. The transport-level integration test restores a persisted position, holds recovery open, and passes stale, invalid and then current messages through the real stream read loop and parser; only the current price triggers its stop. It also checks entry blocking, task identity, cancellation, shutdown and mark-stream restart. Stream and per-position health report missing current marks.
+- **R09 truthful history:** Operational readiness reassessment no longer rewrites `_recovery_stats`. A symbol can resume entries after verified live coverage and strategy warmup while its original historical report remains `PARTIAL`, with original counts and handoff status. Historical gap repair remains separately verified.
+- **R11 replay bounds:** `load_research_bars()` returns only candles inside the assessor's approved full-bar interval. Parametrized loader-to-engine tests cover non-aligned starts/ends, known listing bounds, preserved warmup and an out-of-window extreme price that never reaches the strategy or evaluation. No execution-model changes are included.
+
+### Final targeted R09 correction (reviewed base `c00c485233a4623408dd7a8738d347c43513800c`)
+
+The reported dependency-ordering defect was independently reproduced. A strategy-created
+position with persisted `max_bars=1` was restored after its fill-based deadline, while
+the real symbol registry waited on a delayed exchangeInfo response. The real mark
+stream's transport received two fresh messages. The first queued expiry; the second
+raised `KeyError('AAAUSDT')` in `_fill_order`, logged and swallowed by EventBus before
+that exchange handler reached protection. All four new parametrized cases failed on
+this error before the fix.
+
+The explicit policy is to retain the expiry order, with zero fills, until actual symbol
+specifications arrive. `_fill_order` now returns on missing metadata and increments
+`fills_deferred_missing_spec`, allowing the same mark to continue through protection.
+Paper health reports `orders awaiting symbol specifications: <symbols>` while such
+orders are pending. This reason clears when metadata arrives or protection cancels
+the pending order. Missing metadata never receives invented tick or lot precision.
+Metadata publication itself executes no fill: an outstanding expiry resumes only on
+a subsequent live mark, using the supplied specifications and normal execution rules.
+
+Stops and liquidation keep their existing pricing rules. A reduce-only order stalled
+on metadata also no longer suppresses the existing target check. A protective exit
+cancels the deferred expiry. This preserves mark-based stop execution (without guessed
+tick rounding when specifications are absent), the existing liquidation model and
+the persisted target price. Startup ingestion, historical recovery, research replay
+and all new-entry readiness rules are unchanged.
+
+The four transport-level regressions cover expiry after metadata, a stop crossing,
+liquidation, and a target crossing before metadata. They run real registry initialization,
+WebSocket manager/stream/parser and paper handlers, with mocked REST/WebSocket network
+boundaries. They verify multiple fresh observations during the metadata delay, no
+swallowed handler errors, zero premature expiry fills, observable degradation and
+recovery, no fill on metadata arrival, current-mark execution afterward, cancellation
+of superseded expiry, exactly one closure/outcome/balance change, blocked new entries,
+and an empty ledger on a further restore after closure. The existing lifecycle tests
+continue to cover startup cancellation, shutdown and stream restart.
+
+Final verification commands (Windows Python 3.11.9, existing `.venv`):
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_startup_entry_readiness.py tests/test_paper_exchange.py tests/test_paper_service.py tests/test_mark_price.py tests/test_mark_price_sampling.py tests/test_websocket.py tests/test_market_service.py -q --tb=short
+# 160 passed in 2.03s
+.\.venv\Scripts\python.exe -m pytest tests -q --tb=short
+# 547 passed, 7 skipped in 27.63s
+.\.venv\Scripts\python.exe -m ruff check paper/exchange.py paper/service.py tests/test_startup_entry_readiness.py
+# All checks passed
+.\.venv\Scripts\python.exe -m mypy --explicit-package-bases paper/exchange.py paper/service.py tests/test_startup_entry_readiness.py
+# Success: no issues found in 3 source files
+git diff --check
+```
+
+Root-directory pytest discovery also finds ignored historical source archives under
+`reports/phase41-review3-work`, causing duplicate `tests.conftest` import errors. The
+full-suite command explicitly targets `tests/`, which contains every tracked test;
+no current repository tests are excluded. PostgreSQL deployment rehearsal remains
+separate. The matched benchmark evidence and AWS resource gates below are retained
+unchanged, not remeasured for this narrow correction. No merge, AWS deployment/restart,
+production migration, financial-state reset or P0-B work was performed.
+
+### Matched performance evidence (third review)
+
+`tools/benchmark_phase41.py` now fixes the end at `1800014340000` ms and the first
+open at `1799985600000` ms. Both stages receive the same 479 one-minute observations
+for each of 817 symbols (391,343 total), including identical OHLCV and constituent
+windows. This ends one minute before the 4h boundary and retains 239 minutes in
+each current 4h bucket. The old harness varied that retained window with the clock;
+its recovery input count also varied independently of its advertised 479 inputs.
+
+All 24 retained runs used the same Windows host, Python 3.11.9 executable/venv and
+psutil 7.2.2, with the same input SHA-256
+`edb4db86779e3979b453a139ca8bc4f1f1be147d07d235326b67fa3f6fb30bd2`.
+The harness imported archived sources at `47294c0` and `123bdc3`, and the corrected
+working tree. Each measurement ran in a fresh process, sequentially. One isolated
+aggregation run, one isolated recovery run and three combined runs were made per
+revision. Because grouped timing drifted, three further rounds alternated corrected,
+`47294c0`, `123bdc3`. No tests ran concurrently. Raw results, including outliers, are
+in [phase41_review3_benchmark.json](evidence/phase41_review3_benchmark.json).
+
+| Revision | Isolated aggregation RSS (MiB) | Isolated recovery RSS (MiB) | Combined OS peak RSS range (MiB), alternating |
+|---|---:|---:|---:|
+| `47294c0` | 841.9 | 508.6 | 841.9–842.5 |
+| `123bdc3` | 842.2 | 508.9 | 841.7–842.7 |
+| Third-review corrections | 842.0 | 509.0 | 842.1–842.4 |
+
+These stage values include the roughly 69 MiB interpreter/import baseline; the
+incremental residency is approximately 773 MiB for aggregation and 440 MiB for
+recovery. Stage RSS is sampled during work, and total process peak uses the OS
+working-set high-water mark. The stages are sequential and their peaks must not be
+added. The combined process disposes of the aggregation instance before recovery;
+fresh isolated runs avoid mistaking retained allocator memory for recovery demand.
+
+| Revision | Median aggregation candles/s | Median recovery seconds | Recovery seconds range | Maximum loop-lag range (ms) |
+|---|---:|---:|---:|---:|
+| `47294c0` | 50,987.8 | 9.809 | 9.807–9.982 | 256–318 |
+| `123bdc3` | 50,250.6 | 9.845 | 9.658–9.977 | 272–349 |
+| Third-review corrections | 49,681.9 | 9.756 | 9.730–18.120 | 303–334 |
+
+Timing table: three alternating rounds, not the earlier grouped samples. The
+corrected recovery outlier of 18.120 s is retained; grouped samples also slowed
+to 17–18 s in both reviewed and corrected code. Host scheduling and power state
+were not pinned, so small differences or isolated stalls cannot be attributed to
+the code. Aggregation source is byte-identical across all three revisions (Git
+blob `335080632d6be76c89927ec1d4d8fbbd9e1410fd`). No reproducible memory regression
+or algorithmic timing regression was established, so no speculative runtime
+optimization was applied. All combined runs used 817 mocked DB sessions, zero
+REST weight, 3,268 forming bars, and five 500-row writes in two transactions.
+
+Reproduce with the same harness and venv, setting `DAEVAI_BENCH_SOURCE_ROOT` to an
+archived revision (unset for the current tree), then run each command in a fresh
+process. Repeat combined runs while alternating revisions:
+
+```powershell
+.\.venv\Scripts\python.exe tools/benchmark_phase41.py --stage aggregation --out reports/aggregation.json
+.\.venv\Scripts\python.exe tools/benchmark_phase41.py --stage recovery --out reports/recovery.json
+.\.venv\Scripts\python.exe tools/benchmark_phase41.py --stage combined --out reports/combined.json
+```
+
+The existing t4g.small's historical 1.8 GiB usable / 0.9 GiB available figures do
+not establish safe capacity for this workload. The runbook now sets a planning
+floor of 1.1 GiB collector allowance plus measured PostgreSQL/other-service usage,
+with at least 512 MiB available at peak and no sustained swap pressure. A matching
+ARM/Linux rehearsal with real ingestion and storage is still required; the local
+fixture excludes those costs and cannot certify production latency or headroom.
+Production restore rehearsal, resource checks, actual migration and restart remain
+deployment gates. No AWS or financial-state action was performed.

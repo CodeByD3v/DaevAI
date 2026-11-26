@@ -12,6 +12,7 @@ _MAX_OI_SYMBOLS=50 -- ~550 symbols were silently starved).
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
@@ -19,7 +20,13 @@ import pytest
 
 from core.config import Settings
 from core.events import EventBus
-from market.market_service import _MAX_OI_SYMBOLS, MarketService
+from market.events import (
+    CandleClosedEvent,
+    CandleProvenance,
+    CandleQuality,
+    StreamGapEvent,
+)
+from market.market_service import _MAX_OI_SYMBOLS, MarketService, _kline_request_weight
 from market.symbols import Symbol
 
 
@@ -33,6 +40,11 @@ def _make_symbol(name: str) -> Symbol:
         max_leverage=20,
         is_active=True,
     )
+
+
+@pytest.mark.parametrize(("limit", "weight"), [(1, 1), (99, 1), (100, 2), (499, 2), (500, 5), (1000, 5), (1001, 10)])
+def test_startup_kline_weight_matches_limit_bands(limit: int, weight: int) -> None:
+    assert _kline_request_weight(limit) == weight
 
 
 @pytest.fixture()
@@ -179,6 +191,162 @@ class TestOpenInterestRotation:
         assert warnings[0]["log_level"] == "warning"
         assert warnings[0]["errors"] > 0 and warnings[0]["total"] == 10
         assert "TimeoutError" in warnings[0]["first_error"]
+
+
+class _RecoveryDb:
+    @asynccontextmanager
+    async def session(self):
+        yield object()
+
+
+class TestStartupCandleRecovery:
+    def test_rest_parser_marks_closed_aligned_observations_as_recovered(self) -> None:
+        now_ms = 1_800_000_000_000
+        row = [now_ms - 120_000, "1", "2", "1", "2", "3", now_ms - 60_001,
+               "6", 4, "1", "2", "0"]
+        unaligned = [now_ms - 119_000, *row[1:]]
+        open_row = [now_ms, *row[1:6], now_ms + 59_999, *row[7:]]
+        malformed_close = [now_ms - 120_000, *row[1:6], now_ms - 60_002, *row[7:]]
+
+        events = MarketService._parse_recovered_klines(
+            "BTCUSDT", [row, unaligned, open_row, malformed_close], now_ms,
+        )
+
+        assert len(events) == 1
+        assert events[0].quality is CandleQuality.COMPLETE
+        assert events[0].provenance is CandleProvenance.REST_BACKFILL
+        assert events[0].recovered is True
+
+    @pytest.mark.asyncio
+    async def test_recovery_is_bounded_fair_and_publishes_partial_gap(self, market_service, monkeypatch):
+        import market.market_service as market_module
+        from storage import repository
+
+        service = market_service
+        service._database = _RecoveryDb()  # type: ignore[assignment]
+        names = _seed_symbols(service, count=3)
+        now_ms = 1_800_000_000_000
+        monkeypatch.setattr(market_module.time, "time", lambda: now_ms / 1000)
+        monkeypatch.setattr(market_module, "_MAX_STARTUP_RECOVERY_WEIGHT", 2)
+        monkeypatch.setattr(market_module, "_STARTUP_HANDOFF_RESERVE_WEIGHT", 0)
+        monkeypatch.setattr(repository, "get_latest_candle_time", AsyncMock(return_value=None))
+        monkeypatch.setattr(repository, "get_candles", AsyncMock(return_value=[]))
+        gaps: list[StreamGapEvent] = []
+
+        async def collect_gap(event: StreamGapEvent) -> None:
+            gaps.append(event)
+
+        service._event_bus.subscribe(StreamGapEvent, collect_gap)
+        calls: list[tuple[str, int, int]] = []
+
+        async def fake_get(path: str, params: dict | None = None, weight: int = 1) -> list:
+            assert params is not None
+            calls.append((params["symbol"], int(params["limit"]), weight))
+            raise TimeoutError("recovery request failed")
+
+        service._rest_client.get = fake_get  # type: ignore[method-assign]
+        await service._recover_recent_candles([service._symbol_registry._symbols[n] for n in names])
+
+        assert len(calls) == 1
+        assert calls[0][1] < 500 and calls[0][2] == 2
+        assert service._recovery_stats["request_weight"] == 2
+        assert service._recovery_stats["skipped_symbols"] == 2
+        assert service._recovery_stats["failures"] == 1
+        assert len(gaps) == 1
+        assert gaps[0].connection_id == "startup-recovery-initial"
+        assert gaps[0].recovery_status == "PARTIAL"
+
+    @pytest.mark.asyncio
+    async def test_handoff_catches_bars_closed_during_initial_recovery_with_shared_budget(
+        self, market_service, monkeypatch,
+    ):
+        import market.market_service as market_module
+        from storage import repository
+
+        service = market_service
+        service._database = _RecoveryDb()  # type: ignore[assignment]
+        symbol = _make_symbol("BTCUSDT")
+        first_now_ms = 1_800_000_000_000
+        current_now_ms = first_now_ms + 3 * 60_000
+        clock = {"now_ms": first_now_ms}
+        monkeypatch.setattr(market_module.time, "time", lambda: clock["now_ms"] / 1000)
+        monkeypatch.setattr(market_module, "_MAX_STARTUP_RECOVERY_WEIGHT", 20)
+        monkeypatch.setattr(market_module, "_STARTUP_HANDOFF_RESERVE_WEIGHT", 5)
+        monkeypatch.setattr(repository, "get_latest_candle_time", AsyncMock(return_value=None))
+        monkeypatch.setattr(repository, "get_candles", AsyncMock(return_value=[]))
+
+        calls: list[tuple[int, int, int]] = []
+
+        async def complete_window(path: str, params: dict | None = None, weight: int = 1) -> list[list]:
+            assert params is not None
+            start, end = int(params["startTime"]), int(params["endTime"])
+            calls.append((start, end, weight))
+            return [
+                [open_ms, "1", "2", "1", "2", "3", open_ms + 59_999, "6", 4, "1", "2", "0"]
+                for open_ms in range(start, end + 1, 60_000)
+            ]
+
+        service._rest_client.get = complete_window  # type: ignore[method-assign]
+        await service._recover_recent_candles([symbol], phase="initial")
+        cutoff = service._recovery_cutoff_open_ms
+        assert cutoff is not None
+        clock["now_ms"] = current_now_ms
+        await service._recover_recent_candles([symbol], window_start_ms=cutoff, phase="handoff")
+
+        assert len(calls) == 2
+        assert calls[1][0] == cutoff
+        assert calls[1][1] > calls[0][1]
+        assert sum(call[2] for call in calls) <= 20
+        assert service._recovery_stats["handoff_status"] == "RECOVERED"
+        assert service._recovery_stats["status"] == "RECOVERED"
+
+    @pytest.mark.asyncio
+    async def test_recovery_replays_complete_rest_rows_without_new_entry_intents(self, market_service, monkeypatch):
+        import market.market_service as market_module
+        from core.events import EventBus
+        from market.candles import CandleAggregator
+        from storage import repository
+
+        four_hours_ms = 4 * 60 * 60_000
+        now_ms = (1_800_000_000_000 // four_hours_ms) * four_hours_ms + 11 * 60_000
+        service = market_service
+        service._database = _RecoveryDb()  # type: ignore[assignment]
+        symbol = _make_symbol("BTCUSDT")
+        monkeypatch.setattr(market_module.time, "time", lambda: now_ms / 1000)
+        monkeypatch.setattr(repository, "get_latest_candle_time", AsyncMock(return_value=None))
+        monkeypatch.setattr(repository, "get_candles", AsyncMock(return_value=[]))
+
+        bus = EventBus()
+        service._event_bus = bus
+        service._candle_aggregator = CandleAggregator(bus)
+        bus.subscribe(CandleClosedEvent, service._candle_aggregator.on_candle_closed)
+        observed: list[CandleClosedEvent] = []
+
+        async def collect(event: CandleClosedEvent) -> None:
+            observed.append(event)
+
+        bus.subscribe(CandleClosedEvent, collect)
+
+        async def complete_window(path: str, params: dict | None = None, weight: int = 1) -> list[list]:
+            assert params is not None
+            start, end = int(params["startTime"]), int(params["endTime"])
+            return [
+                [open_ms, "1", "2", "1", "2", "3", open_ms + 59_999, "6", 4, "1", "2", "0"]
+                for open_ms in range(start, end + 1, 60_000)
+            ]
+
+        service._rest_client.get = complete_window  # type: ignore[method-assign]
+        await service._recover_recent_candles([symbol])
+
+        assert service._recovery_stats["status"] == "RECOVERED"
+        restored = [event for event in observed if event.timeframe == "1m"]
+        assert restored
+        assert all(event.quality is CandleQuality.COMPLETE for event in restored)
+        assert all(event.provenance is CandleProvenance.REST_BACKFILL and event.recovered for event in restored)
+        higher_timeframes = [event for event in observed if event.timeframe in ("1h", "4h")]
+        assert {event.timeframe for event in higher_timeframes} == {"1h", "4h"}
+        assert all(event.quality is CandleQuality.COMPLETE and event.recovered for event in higher_timeframes)
+        assert not any(isinstance(event, StreamGapEvent) for event in observed)
 
     @pytest.mark.asyncio
     async def test_no_warning_when_every_call_succeeds(

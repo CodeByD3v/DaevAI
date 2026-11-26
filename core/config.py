@@ -106,6 +106,12 @@ class Settings(BaseSettings):
     paper_leverage: float = 3.0
     paper_max_positions: int = 10
     paper_latency_ms: int = 300
+    # An old complete candle can warm/rebuild strategy state but its original
+    # entry assumptions are stale. This age is measured from candle close.
+    paper_entry_max_age_seconds: int = 120
+    # Expiry exits wait for a current mark observation and never price from a
+    # historical candle. Mark feeds normally update every few seconds.
+    paper_expiry_mark_max_age_seconds: int = 15
 
     # -- Data retention --
     # Raw trade ticks are ~80% of stored volume. 0 (default) keeps every
@@ -155,6 +161,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "trades_retention_days must be 0 (keep forever) or between 1 and 3650"
             )
+        return v
+
+    @field_validator("paper_entry_max_age_seconds", "paper_expiry_mark_max_age_seconds")
+    @classmethod
+    def _positive_paper_data_ages(cls, v: int) -> int:
+        if v < 1 or v > 86_400:
+            raise ValueError("paper data ages must be between 1 and 86400 seconds")
         return v
 
     @field_validator("mark_price_sample_seconds")

@@ -6,6 +6,7 @@ Every event published by the Market Service extends the base
 from __future__ import annotations
 
 from decimal import Decimal
+from enum import StrEnum
 
 from core.events import Event
 from shared.models import Symbol
@@ -24,8 +25,46 @@ class MarketTickEvent(Event):
 
 # ── Candle ───────────────────────────────────────────────────────────────────
 
+class CandleQuality(StrEnum):
+    """How much evidence supports the candle's OHLCV window."""
+
+    COMPLETE = "COMPLETE"
+    INCOMPLETE = "INCOMPLETE"
+    UNKNOWN = "UNKNOWN"
+
+
+class CandleProvenance(StrEnum):
+    """Where a candle came from; recovered observations stay identifiable."""
+
+    UNKNOWN = "UNKNOWN"
+    WEBSOCKET = "WEBSOCKET"
+    AGGREGATED = "AGGREGATED"
+    REST_BACKFILL = "REST_BACKFILL"
+    RECOVERED = "RECOVERED"
+
+
+# A stored COMPLETE candle can be replaced only by an equally or more
+# authoritative observation. Same-quality/same-source conflicts use
+# first-writer-wins unless an operator explicitly requests repair.
+CANDLE_QUALITY_PRECEDENCE = {
+    CandleQuality.UNKNOWN.value: 0,
+    CandleQuality.INCOMPLETE.value: 1,
+    CandleQuality.COMPLETE.value: 2,
+}
+CANDLE_PROVENANCE_PRECEDENCE = {
+    CandleProvenance.UNKNOWN.value: 0,
+    CandleProvenance.AGGREGATED.value: 1,
+    CandleProvenance.WEBSOCKET.value: 2,
+    CandleProvenance.REST_BACKFILL.value: 3,
+    CandleProvenance.RECOVERED.value: 3,
+}
+
 class CandleClosedEvent(Event):
-    """Emitted when a kline bar closes (``closed == True``)."""
+    """Emitted for a closed venue kline or an aggregated timeframe bar.
+
+    Missing quality metadata is UNKNOWN. Only COMPLETE bars are eligible
+    for new paper decisions or verified historical warmup.
+    """
 
     symbol: str
     timeframe: str
@@ -43,6 +82,16 @@ class CandleClosedEvent(Event):
     # Sell-side volume = volume - taker_buy_volume.
     taker_buy_volume: Decimal | None = None
     taker_buy_quote_volume: Decimal | None = None
+    quality: CandleQuality = CandleQuality.UNKNOWN
+    expected_count: int | None = None
+    received_count: int | None = None
+    provenance: CandleProvenance = CandleProvenance.UNKNOWN
+    recovered: bool = False
+
+    @property
+    def complete(self) -> bool:
+        """Compatibility convenience; absent metadata never implies true."""
+        return self.quality is CandleQuality.COMPLETE
 
 
 class CandleUpdateEvent(Event):
@@ -142,17 +191,19 @@ class LiquidationEvent(Event):
 
 class StreamGapEvent(Event):
     """A period during which a live stream was disconnected, published
-    when the stream is connected again. Data that arrived only through
-    that stream in the window is missing, and Binance does not replay
-    it. ``started_ms`` is when we noticed the disconnect (a silently
-    dead socket may have stopped a few seconds earlier); ``ended_ms`` is
-    when the stream reconnected. ``timestamp_ms`` equals ``ended_ms``.
+    when the stream is connected again, or at shutdown if it remains
+    unresolved. ``started_ms`` is when we noticed the disconnect (a
+    silently dead socket may have stopped a few seconds earlier);
+    ``ended_ms`` is when the stream reconnected or was shut down.
     """
 
-    stream: str  # e.g. "liquidations"
+    stream: str  # e.g. "aggTrade", "kline_1m", "mark_price", "liquidations"
     started_ms: int
-    ended_ms: int
+    ended_ms: int | None
     reason: str
+    connection_id: str = ""
+    recoverable: bool = False
+    recovery_status: str = "NOT_RECOVERABLE"
 
 
 class MarkPriceKlineEvent(Event):
@@ -193,3 +244,18 @@ class SymbolsRefreshedEvent(Event):
     ``last_seen_ms`` in the table)."""
 
     symbols: tuple[Symbol, ...]
+
+
+class SymbolEntryReadinessEvent(Event):
+    """Whether paper trading may create a *new* entry for one symbol.
+
+    This is deliberately narrower than overall collector health. A symbol
+    stays blocked during startup reconciliation until a post-socket, verified
+    live 1m candle has been observed; other symbols can become eligible
+    independently. Existing positions are never affected by this event.
+    """
+
+    symbol: str
+    ready: bool
+    reason: str
+    recovery_status: str = ""

@@ -341,6 +341,25 @@ through backtest and produces a metrics report. **Status: built Nov 13 2026** (`
 paper exchange instead of Binance. **Status: built Nov 15 2026** (default off, `PAPER_TRADING_ENABLED`);
 the remaining item is a multi-day run on the server.
 
+### Phase 4.1 — Paper-data correctness (P0-A)
+
+- [x] Persist explicit candle quality, constituent counts and provenance; migrated legacy candles remain `UNKNOWN` until checked against Binance.
+- [x] Deduplicate 1m constituents by open time, order OHLC by timestamp, and emit missing-minute bars as `INCOMPLETE` only after the late-arrival grace period.
+- [x] Gate paper decisions and backtests to `COMPLETE` candles; replay recovered bars for indicator warmup and held-bar accounting without creating retroactive entries.
+- [x] Recover a bounded recent 1m window, then perform a post-socket handoff inside the same 1,000 request-weight cap; reserve 250 units for handoff and degrade readiness when coverage is partial.
+- [x] Keep runtime kline outages `UNRESOLVED` until verified repair advances their status; mark trade, mark-price and liquidation outages `NOT_RECOVERABLE`.
+- [x] Keep existing positions monitored by mark price and count their candle expiry even when their symbol is outside the current allowed-entry universe.
+- [x] Persist a separate per-position held-bar cursor; suppress stale entry intents and require a fresh post-deadline mark for time expiry.
+- [x] Fail closed on internal gaps in research inputs and leave signal resolution unresolved across missing entry/holding bars.
+- [x] Provide resumable, request-budgeted historical verification with dry-run estimates, explicit coverage, and paper-warmup/4h-research profiles.
+- [x] Gate new paper entries per symbol until startup handoff and verified live coverage are complete; existing-position protection remains active while a limited symbol is reconciled.
+- [x] Make paper-warmup use 120 closed `PAPER_TIMEFRAME` bars and report insufficient trailing strategy warmup rather than treating 1m restart reconstruction as strategy history.
+- [x] Report requested/actual research coverage, known listing and delivery boundaries, missing intervals, and explicit symbol exclusions; do not label a delivery-truncated run as a verified complete run.
+- [x] Add bounded candle-quality, per-symbol freshness, recovery and stream-gap diagnostics to `deploy/deavai-status.sh`.
+- [ ] Apply migration `f4a1c9d2e730`, restart at a planned 4h boundary, and verify the first live recovery report and status output on the deployed host.
+
+**Status (2026-11-26):** Corrective implementation and local verification, including the second independent-review corrections, are in progress on `codex/phase-4-1-p0-a`; this is not an accepted review or deployment. The handoff records source checks, PostgreSQL migration validation, synthetic measurements, and remaining production-only verification. No AWS/database migration or service restart has been performed. After any eventual deployment, new paper outcomes begin a new evidence epoch; record its UTC start time before comparing results.
+
 ## Phase 5 — Risk & Portfolio Engine
 **Goal:** The gatekeeper that makes autonomous trading survivable.
 

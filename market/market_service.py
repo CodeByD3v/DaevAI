@@ -11,7 +11,7 @@ Responsibilities:
     open-interest poll, stale candle-bar eviction)
 
 Boot order (see start()):
-  REST client → symbol registry → candle aggregator (subscribe) →
+  independent mark-price stream → REST client → symbol registry → candle aggregator (subscribe) →
   WebSocket subscribe+start → scheduler (periodic jobs) → ready
 
 Shutdown (see stop()): strict reverse of boot.
@@ -23,23 +23,30 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from core.config import Settings
+from core.database import Database
 from core.events import EventBus, Publisher
 from core.health import HealthStatus
 from core.logging import get_logger
 from market.candles import CandleAggregator
 from market.events import (
     CandleClosedEvent,
+    CandleProvenance,
+    CandleQuality,
     FundingRateEvent,
     MarkPriceUpdateEvent,
     OpenInterestEvent,
+    StreamGapEvent,
+    SymbolEntryReadinessEvent,
     SymbolsRefreshedEvent,
 )
 from market.rest_client import BinanceRestClient
 from market.symbols import SymbolRegistry
+from shared.models import Symbol
 
 if TYPE_CHECKING:
     from core.scheduler import Scheduler
@@ -74,6 +81,27 @@ _WS_STREAM_SUFFIXES = ["aggTrade", "kline_1m"]
 # we poll per cycle.  50 symbols × 1 weight = 50 out of ~1200 budget.
 _MAX_OI_SYMBOLS = 50
 
+# Startup recovery is intentionally bounded to 1,000 Binance request-weight
+# units, leaving at least 200 units for normal collector activity.
+_MAX_STARTUP_RECOVERY_WEIGHT = 1_000
+_STARTUP_HANDOFF_RESERVE_WEIGHT = 250
+_CANDLE_INTERVAL_MS = 60_000
+_FOUR_HOURS_MS = 4 * 60 * 60_000
+_KLINES_PATH = "/fapi/v1/klines"
+
+
+def _kline_request_weight(limit: int) -> int:
+    """USDⓈ-M `/klines` IP weight for the requested limit bands."""
+    if limit < 1:
+        raise ValueError("kline limit must be positive")
+    if limit < 100:
+        return 1
+    if limit < 500:
+        return 2
+    if limit <= 1_000:
+        return 5
+    return 10
+
 
 class MarketService:
     """Top-level market-data orchestrator implementing the Service protocol.
@@ -94,9 +122,23 @@ class MarketService:
 
     # ── construction ─────────────────────────────────────────────────────
 
-    def __init__(self, event_bus: EventBus, config: Settings) -> None:
+    def __init__(self, event_bus: EventBus, config: Settings, database: Database | None = None) -> None:
         self._event_bus = event_bus
         self._config = config
+        self._database = database
+        self._recovery_stats: dict[str, int | str] = {}
+        self._recovery_cutoff_open_ms: int | None = None
+        self._recovery_weight_used = 0
+        # New paper entries have a per-symbol startup gate. It is distinct
+        # from market health: a partial recovery for one symbol cannot stop
+        # another symbol once that other symbol has verified live coverage and
+        # the paper service has rebuilt its strategy state.
+        self._entry_gate_symbols: set[str] = set()
+        self._entry_gate_live_symbols: set[str] = set()
+        self._entry_gate_limited_symbols: set[str] = set()
+        self._entry_gate_announced: dict[str, tuple[bool, str]] = {}
+        self._entry_handoff_started = False
+        self._entry_handoff_complete = False
 
         # Sub-components -- created eagerly so health() works even before
         # start(), but none of them hold network resources until started.
@@ -145,6 +187,18 @@ class MarketService:
     # ── Service lifecycle protocol ───────────────────────────────────────
 
     async def start(self) -> None:
+        # Paper has already restored and attached its protection handlers.
+        # The array stream needs neither symbols nor candle reconciliation.
+        self._ws_manager.start_mark_price_stream()
+        try:
+            await self._start()
+        except BaseException:
+            # Runtime only unwinds services whose start() returned. Own the
+            # early stream even if startup fails or is cancelled mid-recovery.
+            await self.stop()
+            raise
+
+    async def _start(self) -> None:
         """Boot every sub-component in dependency order.
 
         1. REST client   — open aiohttp session
@@ -170,10 +224,18 @@ class MarketService:
         # 3. Candle aggregator -- subscribe to 1m candle events so it can
         #    build higher-timeframe bars (5m, 15m, 1h, 4h).  Purely
         #    event-driven, no start/stop needed.
-        self._event_bus.subscribe(
-            CandleClosedEvent, self._candle_aggregator.on_candle_closed,
-        )
+        # Subscribe the entry-readiness observer first. EventBus dispatches
+        # handlers concurrently, so this gives the gate a chance to record a
+        # live 1m observation before the aggregator emits a derived bar.
+        self._event_bus.subscribe(CandleClosedEvent, self._on_candle_for_entry_readiness)
+        self._event_bus.subscribe(CandleClosedEvent, self._candle_aggregator.on_candle_closed)
         log.info("market_service.candle_aggregator_subscribed")
+
+        await self._register_entry_gate_symbols(active_symbols)
+
+        # Reconcile before opening candle sockets; the independent mark-price
+        # stream is already protecting restored positions.
+        await self._recover_recent_candles(active_symbols)
 
         # 4. WebSocket -- subscribe to aggTrade + kline_1m for every
         #    active symbol, then connect.
@@ -185,6 +247,18 @@ class MarketService:
             )
         await self._ws_manager.start()
         log.info("market_service.ws_manager_started")
+
+        # The first REST cutoff was captured before any socket was open. Do a
+        # final bounded catch-up after subscriptions are established so bars
+        # that closed during that pass are either published as recovered or
+        # leave an explicit PARTIAL/degraded state. Recovered events update
+        # aggregation/indicator state but never authorize retroactive entries.
+        if self._recovery_cutoff_open_ms is not None:
+            self._entry_handoff_started = True
+            await self._recover_recent_candles(
+                active_symbols, window_start_ms=self._recovery_cutoff_open_ms, phase="handoff",
+            )
+            await self._complete_entry_handoff()
 
         # 4. Scheduler -- periodic maintenance jobs.
         self._scheduler.add_job(
@@ -287,6 +361,10 @@ class MarketService:
                 if result.detail:
                     details.append(f"{result.name}: {result.detail}")
 
+        if self._recovery_stats.get("status") == "PARTIAL":
+            unhealthy.append("startup_candle_recovery")
+            details.append(f"startup_candle_recovery: {self._recovery_stats}")
+
         if unhealthy:
             detail = "; ".join(details) if details else ", ".join(unhealthy)
             return HealthStatus(
@@ -303,6 +381,105 @@ class MarketService:
             return False
         health = await self.health()
         return health.healthy
+
+    # ── paper-entry startup readiness ───────────────────────────────────────
+
+    async def _register_entry_gate_symbols(self, symbols: Sequence[Symbol]) -> None:
+        """Start a new-entry gate for symbols that need live startup proof.
+
+        The gate is announced per symbol. This preserves collection and
+        position protection while a slow REST pass or socket group is still
+        catching up, and avoids making healthy symbols wait for an unrelated
+        symbol with an older history problem.
+        """
+        for market_symbol in symbols:
+            name = market_symbol.name.strip().upper()
+            if not name or name in self._entry_gate_symbols:
+                continue
+            self._entry_gate_symbols.add(name)
+            await self._publish_entry_readiness(name)
+
+    def _entry_readiness(self, symbol: str) -> tuple[bool, str]:
+        if not self._entry_handoff_complete:
+            return False, "startup_reconciliation_in_progress"
+        if symbol in self._entry_gate_limited_symbols:
+            return False, "startup_recovery_limited"
+        if symbol not in self._entry_gate_live_symbols:
+            return False, "awaiting_verified_live_kline"
+        return True, "verified_live_coverage"
+
+    async def _publish_entry_readiness(self, symbol: str) -> None:
+        ready, reason = self._entry_readiness(symbol)
+        state = (ready, reason)
+        if self._entry_gate_announced.get(symbol) == state:
+            return
+        self._entry_gate_announced[symbol] = state
+        await self._event_bus.publish(SymbolEntryReadinessEvent(
+            symbol=symbol,
+            ready=ready,
+            reason=reason,
+            recovery_status=str(self._recovery_stats.get("status", "STARTING")),
+            timestamp_ms=int(time.time() * 1000),
+        ))
+        log.info(
+            "market_service.paper_entry_readiness",
+            symbol=symbol,
+            ready=ready,
+            reason=reason,
+            recovery_status=self._recovery_stats.get("status", "STARTING"),
+        )
+
+    async def _on_candle_for_entry_readiness(self, event: CandleClosedEvent) -> None:
+        """Accept only a complete WebSocket 1m close as live startup proof."""
+        if (
+            event.timeframe != "1m"
+            or event.quality is not CandleQuality.COMPLETE
+            or event.provenance is not CandleProvenance.WEBSOCKET
+            or event.recovered
+        ):
+            return
+        symbol = event.symbol.strip().upper()
+        if symbol not in self._entry_gate_symbols or not self._entry_handoff_started:
+            return
+        self._entry_gate_live_symbols.add(symbol)
+        if self._entry_handoff_complete:
+            await self.reassess_entry_readiness([symbol], reason="verified_live_coverage")
+
+    async def _complete_entry_handoff(self) -> None:
+        """Finish the REST/socket handoff and publish the symbol-specific state."""
+        self._entry_handoff_complete = True
+        # A complete live 1m close observed while the handoff was running is
+        # evidence of a connected data path. It does not alter stored
+        # stream-gap rows or claim that old history was repaired.
+        if self._entry_gate_live_symbols:
+            await self.reassess_entry_readiness(
+                sorted(self._entry_gate_live_symbols), reason="verified_live_coverage",
+            )
+        for symbol in sorted(self._entry_gate_symbols):
+            await self._publish_entry_readiness(symbol)
+
+    async def reassess_entry_readiness(self, symbols: Sequence[str], *, reason: str) -> None:
+        """Reassess entry limitations after verified repair or live coverage.
+
+        Callers must only pass symbols with independently verified coverage.
+        This affects the current startup-readiness assessment only; it never
+        upgrades historical candles or changes a persisted stream-gap status.
+        """
+        reviewed = {symbol.strip().upper() for symbol in symbols if symbol.strip()}
+        if not reviewed:
+            return
+        cleared = self._entry_gate_limited_symbols & reviewed
+        self._entry_gate_limited_symbols.difference_update(reviewed)
+        if cleared:
+            log.info(
+                "market_service.entry_readiness_reassessed",
+                symbols=sorted(cleared), reason=reason,
+            )
+        # Operational readiness is not evidence that missing history was
+        # repaired. Preserve the original status, counts and handoff report.
+        if self._entry_handoff_complete:
+            for symbol in reviewed & self._entry_gate_symbols:
+                await self._publish_entry_readiness(symbol)
 
     # ── periodic job callbacks ───────────────────────────────────────────
 
@@ -349,6 +526,11 @@ class MarketService:
         await self._publish_symbol_universe()  # persist every refresh, even when nothing changed
 
         active_after = {s.name for s in self._symbol_registry.active()}
+        newly_active_names = active_after - active_before
+        if newly_active_names:
+            await self._register_entry_gate_symbols(
+                [symbol for symbol in self._symbol_registry.active() if symbol.name in newly_active_names]
+            )
         log.info(
             "market_service.symbols_refreshed",
             active_count=len(active_after),
@@ -401,10 +583,9 @@ class MarketService:
                 # again. Logged loudly since this is the one case that
                 # can silently leak a connection slot indefinitely if
                 # not noticed.
-                log.error(
+                log.exception(
                     "market_service.symbol_unsubscribe_failed",
                     symbols=sorted(newly_inactive),
-                    exc_info=True,
                 )
 
     async def _poll_premium_index(self) -> None:
@@ -636,6 +817,251 @@ class MarketService:
                 count=evicted,
                 remaining=self._candle_aggregator.forming_bar_count,
             )
+
+    async def _recover_recent_candles(
+        self,
+        active_symbols: Sequence[Symbol],
+        *,
+        window_start_ms: int | None = None,
+        phase: str = "initial",
+    ) -> None:
+        """Fetch authoritative closed 1m klines after a restart.
+
+        Recovery publishes events tagged REST_BACKFILL and recovered=True. Paper trading may use
+        them to warm indicators and advance held-bar accounting, but the
+        paper service discards any resulting entry intent. All requests go
+        through the shared rate limiter and only returned venue observations
+        are published.
+        """
+        if self._database is None:
+            self._recovery_stats = {"status": "skipped_no_database"}
+            log.info("market_service.candle_recovery_skipped", reason="database_not_injected")
+            return
+
+        from storage import repository
+
+        symbols_by_name = {symbol.name.strip().upper(): symbol for symbol in active_symbols if symbol.name.strip()}
+        names = sorted(symbols_by_name)
+        if not names:
+            self._recovery_stats = {"status": "no_active_symbols"}
+            return
+        now_ms = int(time.time() * 1000)
+        latest_closed_open = now_ms // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS - _CANDLE_INTERVAL_MS
+        # Two consecutive 4h windows reconstruct any current 4h/1h/15m/5m
+        # bucket and the just-completed prior 4h interval.
+        start_ms = (
+            (now_ms // _FOUR_HOURS_MS) * _FOUR_HOURS_MS - _FOUR_HOURS_MS
+            if window_start_ms is None else window_start_ms
+        )
+        end_ms = latest_closed_open + _CANDLE_INTERVAL_MS
+        if window_start_ms is None:
+            self._recovery_cutoff_open_ms = end_ms
+            self._recovery_weight_used = 0
+        recovered_rows = 0
+        missing_rows = 0
+        failures = 0
+        skipped_symbols = 0
+        stale_symbols = 0
+        older_gap_symbols = 0
+        recovery_weight = 0
+        earliest_gap_ms: int | None = None
+        limited_symbols: set[str] = set()
+        offset = (now_ms // 60_000) % len(names)
+        rotated = names[offset:] + names[:offset]
+
+        for name in rotated:
+            market_symbol = symbols_by_name[name]
+            first_expected = start_ms
+            if market_symbol.onboard_date_ms is not None and market_symbol.onboard_date_ms > first_expected:
+                first_expected = (
+                    (market_symbol.onboard_date_ms + _CANDLE_INTERVAL_MS - 1) // _CANDLE_INTERVAL_MS
+                ) * _CANDLE_INTERVAL_MS
+            if first_expected > latest_closed_open:
+                continue
+            try:
+                async with self._database.session() as session:
+                    latest = await repository.get_latest_candle_time(session, symbol=name, timeframe="1m")
+                    records = await repository.get_candles(
+                        session, symbol=name, timeframe="1m", start_ms=start_ms, end_ms=end_ms,
+                    )
+            except Exception as exc:  # noqa: BLE001  # recovery must not stop market collection
+                failures += 1
+                limited_symbols.add(name)
+                earliest_gap_ms = start_ms if earliest_gap_ms is None else min(earliest_gap_ms, start_ms)
+                log.warning("market_service.candle_recovery_read_failed", symbol=name, error=str(exc)[:200])
+                await asyncio.sleep(0)
+                continue
+
+            observed: dict[int, CandleClosedEvent] = {}
+            for record in records:
+                if record.quality != CandleQuality.COMPLETE.value:
+                    continue
+                try:
+                    provenance = CandleProvenance(record.provenance)
+                except ValueError:
+                    provenance = CandleProvenance.UNKNOWN
+                event = CandleClosedEvent(
+                    symbol=name, timeframe="1m", open_time_ms=record.open_time_ms,
+                    open=record.open, high=record.high, low=record.low, close=record.close,
+                    volume=record.volume, quote_volume=record.quote_volume, trade_count=record.trade_count,
+                    taker_buy_volume=record.taker_buy_volume,
+                    taker_buy_quote_volume=record.taker_buy_quote_volume,
+                    quality=CandleQuality.COMPLETE, expected_count=record.expected_count,
+                    received_count=record.received_count, provenance=provenance, timestamp_ms=now_ms,
+                )
+                observed[event.open_time_ms] = event
+                self._candle_aggregator.seed(event)
+
+            expected_opens = list(range(first_expected, latest_closed_open + 1, _CANDLE_INTERVAL_MS))
+            missing = [open_ms for open_ms in expected_opens if open_ms not in observed]
+            has_older_expected_gap = phase == "initial" and ((
+                latest is not None and latest < start_ms - _CANDLE_INTERVAL_MS
+            ) or (
+                latest is None and market_symbol.onboard_date_ms is not None
+                and market_symbol.onboard_date_ms < start_ms
+            ))
+            if has_older_expected_gap:
+                older_gap_symbols += 1
+                limited_symbols.add(name)
+                earliest_gap_ms = start_ms if earliest_gap_ms is None else min(earliest_gap_ms, start_ms)
+            if not missing:
+                await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+                await asyncio.sleep(0)
+                continue
+
+            stale_symbols += 1
+            request_start = missing[0]
+            earliest_gap_ms = request_start if earliest_gap_ms is None else min(earliest_gap_ms, request_start)
+            request_limit = (latest_closed_open - request_start) // _CANDLE_INTERVAL_MS + 1
+            request_weight = _kline_request_weight(request_limit)
+            phase_limit = (
+                _MAX_STARTUP_RECOVERY_WEIGHT - _STARTUP_HANDOFF_RESERVE_WEIGHT
+                if phase == "initial" else _MAX_STARTUP_RECOVERY_WEIGHT
+            )
+            if self._recovery_weight_used + request_weight > phase_limit:
+                skipped_symbols += 1
+                missing_rows += len(missing)
+                limited_symbols.add(name)
+                await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+                await asyncio.sleep(0)
+                continue
+
+            recovery_weight += request_weight  # count attempts, including failures
+            self._recovery_weight_used += request_weight
+            try:
+                raw = await self._rest_client.get(
+                    _KLINES_PATH,
+                    params={
+                        "symbol": name,
+                        "interval": "1m",
+                        "startTime": request_start,
+                        "endTime": latest_closed_open,
+                        "limit": max(1, min(500, request_limit)),
+                    },
+                    weight=request_weight,
+                )
+                events = self._parse_recovered_klines(name, raw, now_ms)
+                returned = {event.open_time_ms for event in events}
+                unrecovered = set(missing) - returned
+                missing_rows += len(unrecovered)
+                if unrecovered:
+                    limited_symbols.add(name)
+                for event in events:
+                    await self._event_bus.publish(event)
+                recovered_rows += len(events)
+            except Exception as exc:  # noqa: BLE001  # REST failure leaves the gap explicit
+                failures += 1
+                missing_rows += len(missing)
+                limited_symbols.add(name)
+                log.warning("market_service.candle_recovery_failed", symbol=name, error=str(exc)[:200])
+            await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+            # A symbol's bounded seed window can still contain hundreds of
+            # events. Yield between symbols so heartbeats and stream tasks do
+            # not wait for the full-universe pass to finish.
+            await asyncio.sleep(0)
+
+        has_gap = bool(stale_symbols or older_gap_symbols or skipped_symbols or failures)
+        status = "RECOVERED" if not (skipped_symbols or failures or missing_rows or older_gap_symbols) else "PARTIAL"
+        if has_gap and earliest_gap_ms is not None:
+            await self._event_bus.publish(StreamGapEvent(
+                stream="kline_1m", connection_id=f"startup-recovery-{phase}", started_ms=earliest_gap_ms,
+                ended_ms=now_ms, reason=f"startup candle reconciliation ({phase})", recoverable=True,
+                recovery_status=status, timestamp_ms=now_ms,
+            ))
+        phase_stats: dict[str, int | str] = {
+            "status": status,
+            "phase": phase,
+            "symbols": len(names),
+            "stale_symbols": stale_symbols,
+            "skipped_symbols": skipped_symbols,
+            "phase_request_weight": recovery_weight,
+            "request_weight": self._recovery_weight_used,
+            "recovered_rows": recovered_rows,
+            "missing_rows": missing_rows,
+            "failures": failures,
+            "older_gap_symbols": older_gap_symbols,
+            "limited_symbols": len(limited_symbols),
+        }
+        # Keep this per-symbol limitation separate from aggregate recovery
+        # health. It is cleared only by reassess_entry_readiness() after a
+        # verified repair or a verified live post-handoff observation.
+        self._entry_gate_limited_symbols.update(limited_symbols)
+        if phase == "initial" or not self._recovery_stats:
+            self._recovery_stats = phase_stats
+        else:
+            previous_status = self._recovery_stats.get("status")
+            self._recovery_stats = {
+                **self._recovery_stats,
+                **{f"handoff_{key}": value for key, value in phase_stats.items() if key != "status"},
+                "handoff_status": status,
+                "status": "RECOVERED" if previous_status == "RECOVERED" and status == "RECOVERED" else "PARTIAL",
+                "request_weight": self._recovery_weight_used,
+            }
+        if status == "RECOVERED":
+            log.info("market_service.candle_recovery_complete", **phase_stats)
+        else:
+            log.warning("market_service.candle_recovery_partial", **phase_stats)
+
+    @staticmethod
+    def _parse_recovered_klines(symbol: str, raw: object, now_ms: int) -> list[CandleClosedEvent]:
+        if not isinstance(raw, list):
+            return []
+        by_open: dict[int, CandleClosedEvent] = {}
+        for row in raw:
+            try:
+                if not isinstance(row, list) or len(row) < 11:
+                    continue
+                open_ms = int(row[0])
+                close_ms = int(row[6])
+                if (open_ms < 0 or open_ms % _CANDLE_INTERVAL_MS
+                        or close_ms != open_ms + _CANDLE_INTERVAL_MS - 1 or close_ms >= now_ms):
+                    continue
+                candle = CandleClosedEvent(
+                    symbol=symbol,
+                    timeframe="1m",
+                    open_time_ms=open_ms,
+                    open=Decimal(str(row[1])),
+                    high=Decimal(str(row[2])),
+                    low=Decimal(str(row[3])),
+                    close=Decimal(str(row[4])),
+                    volume=Decimal(str(row[5])),
+                    quote_volume=Decimal(str(row[7])),
+                    trade_count=int(row[8]),
+                    taker_buy_volume=Decimal(str(row[9])),
+                    taker_buy_quote_volume=Decimal(str(row[10])),
+                    quality=CandleQuality.COMPLETE,
+                    expected_count=1,
+                    received_count=1,
+                    provenance=CandleProvenance.REST_BACKFILL,
+                    recovered=True,
+                    timestamp_ms=now_ms,
+                )
+                if candle.low > min(candle.open, candle.close) or candle.high < max(candle.open, candle.close):
+                    continue
+                by_open[open_ms] = candle
+            except (IndexError, InvalidOperation, ValueError, TypeError):
+                continue
+        return [by_open[timestamp] for timestamp in sorted(by_open)]
 
     async def _reconnect_stale_websocket_groups(self) -> None:
         """Periodic watchdog: force-reconnect any WebSocket connection

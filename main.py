@@ -95,11 +95,16 @@ def _build_paper_service(config, database, event_bus):  # type: ignore[no-untype
         if symbols:
             members = [m for m in members if m in set(symbols)]
         service.restrict_to(frozenset(members))
-        return await load_bars(database, config.paper_timeframe, end - 120 * bar_ms, end, members)
+        return await load_bars(
+            database, config.paper_timeframe, end - 120 * bar_ms, end, members, require_contiguous=False,
+        )
 
     service = PaperTradingService(
         event_bus, exchange, EmaCrossStrategy(), RiskEngine(limits), PostgresSignalStore(database),
         timeframe=config.paper_timeframe, symbols=symbols, warmup_loader=warmup_loader,
+        max_entry_age_ms=config.paper_entry_max_age_seconds * 1000,
+        expiry_mark_max_age_ms=config.paper_expiry_mark_max_age_seconds * 1000,
+        require_market_entry_readiness=True,
     )
     return service
 
@@ -122,7 +127,7 @@ async def run() -> None:
         trades_retention_days=config.trades_retention_days,
         mark_price_sample_seconds=config.mark_price_sample_seconds,
     )
-    market_service = MarketService(event_bus, config)
+    market_service = MarketService(event_bus, config, database)
 
     paper_service = None
     if config.paper_trading_enabled:

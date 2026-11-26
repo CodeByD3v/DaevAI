@@ -16,6 +16,7 @@ end of the data.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -46,6 +47,26 @@ class TradeIntent:
     max_bars: int | None = None       # close at the close of the Nth bar held (expiry)
     confidence: float = 1.0           # used only to rank intents when slots or margin run out
     rationale: str = ""
+
+
+class BarContinuityError(ValueError):
+    """Raised when verified strategy input contains a duplicate or time gap."""
+
+
+def validate_contiguous_bars(bars: Sequence[Bar], bar_ms: int, *, symbol: str = "") -> None:
+    """Require strictly adjacent, ordered opens before research consumes a series."""
+    if bar_ms <= 0:
+        raise ValueError("bar_ms must be positive")
+    previous: int | None = None
+    for bar in bars:
+        if previous is not None and bar.open_time_ms - previous != bar_ms:
+            delta = bar.open_time_ms - previous
+            who = f" for {symbol}" if symbol else ""
+            raise BarContinuityError(
+                f"non-contiguous bars{who}: previous open {previous}, next open {bar.open_time_ms}, "
+                f"expected {bar_ms}ms step, observed {delta}ms"
+            )
+        previous = bar.open_time_ms
 
 
 class Strategy(Protocol):

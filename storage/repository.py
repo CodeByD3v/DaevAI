@@ -23,13 +23,16 @@ itself, which is exercised in tests marked to skip without Postgres.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.logging import get_logger
 from market.events import (
+    CANDLE_PROVENANCE_PRECEDENCE,
+    CANDLE_QUALITY_PRECEDENCE,
     CandleClosedEvent,
     FundingRateEvent,
     LiquidationEvent,
@@ -54,6 +57,39 @@ from storage.models import (
 
 log = get_logger(__name__)
 
+_CANDLE_VALUE_COLUMNS = (
+    "open", "high", "low", "close", "volume", "quote_volume", "trade_count",
+    "taker_buy_volume", "taker_buy_quote_volume", "quality", "expected_count",
+    "received_count", "provenance", "recovered",
+)
+_GAP_STATUS_PRECEDENCE = {
+    "PENDING": 0,
+    "UNRESOLVED": 1,
+    "PARTIAL": 2,
+    "RECOVERED": 3,
+    "MANUALLY_VERIFIED": 4,
+    "NOT_RECOVERABLE": 99,
+}
+
+
+def _candle_row_precedence(row: dict[str, Any]) -> tuple[int, int, tuple[str, ...]]:
+    """Stable within-batch conflict choice: quality, source, then payload."""
+    quality = CANDLE_QUALITY_PRECEDENCE.get(str(row["quality"]), 0)
+    provenance = CANDLE_PROVENANCE_PRECEDENCE.get(str(row["provenance"]), 0)
+    payload = tuple("" if row[name] is None else str(row[name]) for name in _CANDLE_VALUE_COLUMNS)
+    return quality, provenance, payload
+
+
+def _deduplicate_candle_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove duplicate candle PKs before emitting a PostgreSQL multi-row upsert."""
+    selected: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for row in rows:
+        key = (str(row["symbol"]), str(row["timeframe"]), int(row["open_time_ms"]))
+        previous = selected.get(key)
+        if previous is None or _candle_row_precedence(row) > _candle_row_precedence(previous):
+            selected[key] = row
+    return [selected[key] for key in sorted(selected)]
+
 
 async def upsert_candles(
     session: AsyncSession, events: Sequence[CandleClosedEvent], *, overwrite: bool = False
@@ -62,12 +98,13 @@ async def upsert_candles(
     number of rows *attempted* (Postgres doesn't cheaply report how
     many of an ``ON CONFLICT DO NOTHING`` batch were actually new).
 
-    ``overwrite=True`` replaces the stored values of rows that already
-    exist (``ON CONFLICT DO UPDATE``). It is for repair only
-    (tools/backfill_history.py --overwrite): Binance's closed bars are
-    authoritative, so it fixes partial bars and fills taker-buy volume
-    on rows stored before those columns existed. The live path always
-    uses the default."""
+    Quality precedence is COMPLETE > INCOMPLETE > UNKNOWN. At equal
+    quality, REST_BACKFILL/RECOVERED > WEBSOCKET > AGGREGATED > UNKNOWN;
+    equal-quality/equal-source conflicts preserve the stored row. The
+    batch is deduplicated by primary key using the same ordering plus a
+    stable payload tie-break. ``overwrite=True`` is the explicit operator
+    repair path and may replace equal-quality/equal-source rows, but never
+    downgrades quality or source precedence."""
     if not events:
         return 0
     rows = [
@@ -84,23 +121,35 @@ async def upsert_candles(
             "trade_count": e.trade_count,
             "taker_buy_volume": e.taker_buy_volume,
             "taker_buy_quote_volume": e.taker_buy_quote_volume,
+            "quality": e.quality.value,
+            "expected_count": e.expected_count,
+            "received_count": e.received_count,
+            "provenance": e.provenance.value,
+            "recovered": e.recovered,
         }
         for e in events
     ]
+    rows = _deduplicate_candle_rows(rows)
+
+    if not rows:
+        return 0
     stmt = pg_insert(CandleRecord).values(rows)
+    incoming_quality = case(CANDLE_QUALITY_PRECEDENCE, value=stmt.excluded.quality, else_=0)
+    stored_quality = case(CANDLE_QUALITY_PRECEDENCE, value=CandleRecord.quality, else_=0)
+    incoming_source = case(CANDLE_PROVENANCE_PRECEDENCE, value=stmt.excluded.provenance, else_=0)
+    stored_source = case(CANDLE_PROVENANCE_PRECEDENCE, value=CandleRecord.provenance, else_=0)
+    source_can_replace = incoming_source > stored_source
     if overwrite:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["symbol", "timeframe", "open_time_ms"],
-            set_={
-                name: getattr(stmt.excluded, name)
-                for name in (
-                    "open", "high", "low", "close", "volume", "quote_volume",
-                    "trade_count", "taker_buy_volume", "taker_buy_quote_volume",
-                )
-            },
-        )
-    else:
-        stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "timeframe", "open_time_ms"])
+        source_can_replace = or_(source_can_replace, incoming_source == stored_source)
+    may_replace = or_(
+        incoming_quality > stored_quality,
+        and_(incoming_quality == stored_quality, source_can_replace),
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["symbol", "timeframe", "open_time_ms"],
+        set_={name: getattr(stmt.excluded, name) for name in _CANDLE_VALUE_COLUMNS},
+        where=may_replace,
+    )
     await session.execute(stmt)
     return len(rows)
 
@@ -383,21 +432,62 @@ async def upsert_liquidations(session: AsyncSession, events: Sequence[Liquidatio
 
 
 async def upsert_stream_gaps(session: AsyncSession, events: Sequence[StreamGapEvent]) -> int:
-    """Idempotently persist stream-disconnect periods, keyed on
-    (stream, started_ms). Returns the number of rows inserted."""
+    """Persist stream-gap lifecycle updates by stable connection identity.
+
+    A later reconciliation state advances the existing row; a duplicate or
+    older event cannot roll it back to PENDING/UNRESOLVED.
+    """
     if not events:
         return 0
-    rows = [
+    source_rows = [
         {
             "stream": e.stream,
+            "connection_id": e.connection_id,
             "started_ms": e.started_ms,
-            "ended_ms": e.ended_ms,
+            "ended_ms": e.ended_ms if e.ended_ms is not None else e.timestamp_ms,
             "reason": e.reason[:200],
+            "recoverable": e.recoverable,
+            "recovery_status": e.recovery_status[:24],
         }
         for e in events
     ]
+    by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for row in source_rows:
+        key = (str(row["stream"]), str(row["connection_id"]), cast(int, row["started_ms"]))
+        previous = by_key.get(key)
+        rank = _GAP_STATUS_PRECEDENCE.get(str(row["recovery_status"]), 0)
+        old_rank = -1 if previous is None else _GAP_STATUS_PRECEDENCE.get(str(previous["recovery_status"]), 0)
+        if previous is None or (rank, cast(int, row["ended_ms"]), str(row["reason"])) > (
+            old_rank, cast(int, previous["ended_ms"]), str(previous["reason"]),
+        ):
+            by_key[key] = row
+    rows = [by_key[key] for key in sorted(by_key)]
     stmt = pg_insert(StreamGapRecord).values(rows)
-    stmt = stmt.on_conflict_do_nothing(index_elements=["stream", "started_ms"])
+    incoming_status = case(
+        _GAP_STATUS_PRECEDENCE, value=stmt.excluded.recovery_status, else_=0,
+    )
+    stored_status = case(
+        _GAP_STATUS_PRECEDENCE, value=StreamGapRecord.recovery_status, else_=0,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["stream", "connection_id", "started_ms"],
+        set_={
+            "ended_ms": func.greatest(StreamGapRecord.ended_ms, stmt.excluded.ended_ms),
+            "reason": case(
+                (stmt.excluded.ended_ms >= StreamGapRecord.ended_ms, stmt.excluded.reason),
+                else_=StreamGapRecord.reason,
+            ),
+            "recoverable": StreamGapRecord.recoverable | stmt.excluded.recoverable,
+            "recovery_status": case(
+                (incoming_status > stored_status, stmt.excluded.recovery_status),
+                else_=StreamGapRecord.recovery_status,
+            ),
+        },
+        where=or_(
+            incoming_status > stored_status,
+            stmt.excluded.ended_ms > StreamGapRecord.ended_ms,
+        ),
+    )
     result = await session.execute(stmt)
     inserted = getattr(result, "rowcount", None)
     return inserted if isinstance(inserted, int) and inserted >= 0 else len(rows)
@@ -443,6 +533,18 @@ async def count_candles_between(
     return await _count_between(
         session, CandleRecord, symbol=symbol, timeframe=timeframe, start_ms=start_ms, end_ms=end_ms,
     )
+
+
+async def count_complete_candles_between(
+    session: AsyncSession, *, symbol: str, timeframe: str, start_ms: int, end_ms: int,
+) -> int:
+    """Verified candle coverage; legacy UNKNOWN rows do not count as repaired."""
+    stmt = select(func.count()).where(
+        CandleRecord.symbol == symbol, CandleRecord.timeframe == timeframe,
+        CandleRecord.open_time_ms >= start_ms, CandleRecord.open_time_ms <= end_ms,
+        CandleRecord.quality == "COMPLETE",
+    )
+    return int((await session.execute(stmt)).scalar_one())
 
 
 async def count_mark_price_klines_between(

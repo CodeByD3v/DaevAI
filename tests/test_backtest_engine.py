@@ -8,7 +8,7 @@ from backtest.engine import Backtester
 from backtest.funding import FundingSchedule
 from backtest.models import HOUR_MS, BacktestConfig
 from shared.models import Direction
-from strategy.base import Bar, TradeIntent
+from strategy.base import Bar, BarContinuityError, TradeIntent
 
 H = HOUR_MS
 T0 = 1  # 1 ms after the funding grid so no settlement lands inside a bar by accident
@@ -221,9 +221,10 @@ def test_short_receives_positive_funding():
     assert r.trades[0].funding < 0 and r.trades[0].net_pnl > 0
 
 
-def test_data_gap_is_counted():
+def test_data_gap_fails_closed_before_reporting_research_results():
     bars = [flat(0), flat(1), flat(4), flat(5)]
-    assert run(bars, {}).data_gaps == 1
+    with pytest.raises(BarContinuityError, match="non-contiguous bars"):
+        run(bars, {})
 
 
 def test_deterministic():
@@ -283,12 +284,13 @@ def test_end_to_end_ema_strategy_through_backtester_and_metrics():
     assert m["strategy"] == "ema_cross"
 
 
-def test_intent_is_dropped_when_the_next_bar_is_not_adjacent():
-    # bars 0,1 then a hole (2 and 3 missing) then 4,5: the intent from bar 1 must not fill at bar 4
+def test_engine_refuses_a_discontinuous_verified_series():
+    from strategy.base import BarContinuityError
+
+    # bars 0,1 then a hole (2 and 3 missing) then 4,5 are not a verified series.
     bars = [flat(0), flat(1), flat(4), flat(5)]
-    r = run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=None)})
-    assert not r.trades
-    assert r.skipped == {"stale_intent": 1} and r.data_gaps == 1
+    with pytest.raises(BarContinuityError, match="non-contiguous"):
+        run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=None)})
 
 
 def test_intent_still_fills_when_the_data_is_contiguous():
