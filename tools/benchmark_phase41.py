@@ -10,7 +10,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import gc
+import hashlib
+import json
 import os
+import platform
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -19,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("DAEVAI_BENCH_SOURCE_ROOT", Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(ROOT))
 
 import psutil  # type: ignore[import-untyped]
@@ -37,6 +40,7 @@ from storage import repository
 from storage.persistence_service import StorageService
 
 MINUTE_MS = 60_000
+FIXED_END_MS = (1_800_000_000_000 // 14_400_000) * 14_400_000 + 239 * MINUTE_MS
 
 
 class _NullBus:
@@ -81,6 +85,7 @@ def _symbol(name: str) -> Symbol:
 
 def _candle(symbol: str, open_ms: int) -> CandleClosedEvent:
     return CandleClosedEvent(
+        event_id=f"{symbol}:{open_ms}", correlation_id="benchmark",
         symbol=symbol, timeframe="1m", open_time_ms=open_ms,
         open=Decimal(100), high=Decimal(101), low=Decimal(99), close=Decimal(100),
         volume=Decimal(10), quote_volume=Decimal(1000), trade_count=10,
@@ -90,12 +95,21 @@ def _candle(symbol: str, open_ms: int) -> CandleClosedEvent:
     )
 
 
-async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
+async def _run(symbol_count: int, minutes: int, stage: str = "combined") -> dict[str, object]:
     process = psutil.Process()
     loop = asyncio.get_running_loop()
     monitoring = True
     max_lag_s = 0.0
     peak_rss = process.memory_info().rss
+    baseline_rss = peak_rss
+    phase = "aggregation"
+    phase_peaks: dict[str, int] = {}
+
+    def sample_memory() -> None:
+        nonlocal peak_rss
+        rss = process.memory_info().rss
+        peak_rss = max(peak_rss, rss)
+        phase_peaks[phase] = max(phase_peaks.get(phase, 0), rss)
 
     async def sample_loop() -> None:
         nonlocal max_lag_s, peak_rss
@@ -104,12 +118,12 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
             await asyncio.sleep(max(0.0, due - loop.time()))
             now = loop.time()
             max_lag_s = max(max_lag_s, now - due)
-            peak_rss = max(peak_rss, process.memory_info().rss)
+            sample_memory()
             due = now + 0.01
 
     sampler = asyncio.create_task(sample_loop())
     names = [f"S{index:04d}USDT" for index in range(symbol_count)]
-    now_ms = int(time.time() * 1000)
+    now_ms = FIXED_END_MS
     latest_open = now_ms // MINUTE_MS * MINUTE_MS - MINUTE_MS
     first_open = latest_open - (minutes - 1) * MINUTE_MS
 
@@ -121,15 +135,17 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
     aggregator = CandleAggregator(bus)  # type: ignore[arg-type]
     aggregate_started = time.perf_counter()
     input_count = 0
-    for symbol in names:
+    for symbol in names if stage in ("combined", "aggregation") else []:
         for minute in range(minutes):
             await aggregator.on_candle_closed(_candle(symbol, first_open + minute * MINUTE_MS))
             input_count += 1
             if input_count % 1000 == 0:
+                sample_memory()
                 await asyncio.sleep(0)
     aggregation_seconds = time.perf_counter() - aggregate_started
     forming_bars = aggregator.forming_bar_count
     throughput = input_count / max(aggregation_seconds, 1e-9)
+    sample_memory()
     del aggregator
     gc.collect()
 
@@ -138,7 +154,9 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
     # database or venue latency. Pin the service clock too: aggregation may
     # run across a minute boundary, which would otherwise create an artificial
     # missing row in this in-memory fixture.
-    recovery_now_ms = (int(time.time() * 1000) // MINUTE_MS) * MINUTE_MS + 135_000
+    phase = "recovery"
+    recovery_baseline_rss = process.memory_info().rss
+    recovery_now_ms = FIXED_END_MS
     recovery_latest_open = recovery_now_ms // MINUTE_MS * MINUTE_MS - MINUTE_MS
     recovery_start = (
         (recovery_now_ms // (4 * 60 * MINUTE_MS)) * (4 * 60 * MINUTE_MS) - 4 * 60 * MINUTE_MS
@@ -155,6 +173,7 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
         )
         for minute in range((recovery_latest_open - recovery_start) // MINUTE_MS + 1)
     ]
+    assert len(recovery_rows) == minutes == 479
     memory_db = _MemoryDb(recovery_rows)
     for variable, value in {
         "BINANCE_API_KEY": "benchmark", "BINANCE_API_SECRET": "benchmark",
@@ -171,6 +190,7 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
         return recovery_latest_open
 
     async def candles(session, *, symbol: str, timeframe: str, start_ms: int, end_ms: int) -> list[SimpleNamespace]:
+        sample_memory()
         return [row for row in recovery_rows if start_ms <= row.open_time_ms < end_ms]
 
     cast(Any, repository).get_latest_candle_time = latest
@@ -178,7 +198,8 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
     cast(Any, time).time = lambda: recovery_now_ms / 1000
     try:
         recovery_started = time.perf_counter()
-        await market._recover_recent_candles(market_symbols)
+        if stage in ("combined", "recovery"):
+            await market._recover_recent_candles(market_symbols)
         recovery_seconds = time.perf_counter() - recovery_started
     finally:
         cast(Any, repository).get_latest_candle_time = original_latest
@@ -186,9 +207,11 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
         cast(Any, time).time = original_time
     recovery_weight = market._recovery_stats.get("request_weight", 0)
     recovery_forming = market._candle_aggregator.forming_bar_count
+    sample_memory()
 
     # Exercise the real buffer/flush thresholds with a fake DB writer.
     # The fake counts repository chunks and transaction-sized flushes.
+    phase = "storage"
     persistence_db = _MemoryDb()
     storage = StorageService(EventBus(), persistence_db, retry_delays_s=())  # type: ignore[arg-type]
     chunk_sizes: list[int] = []
@@ -200,7 +223,7 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
 
     cast(Any, repository).upsert_candles = record_batch
     try:
-        for i in range(2500):
+        for i in range(2500 if stage == "combined" else 0):
             await storage._on_candle_closed(_candle(names[i % len(names)], first_open + i * MINUTE_MS))
         await storage.flush()
     finally:
@@ -208,8 +231,30 @@ async def _run(symbol_count: int, minutes: int) -> dict[str, object]:
 
     monitoring = False
     await sampler
-    peak_rss = max(peak_rss, process.memory_info().rss)
+    sample_memory()
+    memory = process.memory_info()
+    os_peak = getattr(memory, "peak_wset", None)
+    if os_peak is None:
+        import resource
+        os_peak = cast(Any, resource).getrusage(cast(Any, resource).RUSAGE_SELF).ru_maxrss * (
+            1 if sys.platform == "darwin" else 1024
+        )
     return {
+        "stage": stage,
+        "environment": {"python": sys.version, "executable": sys.executable, "platform": platform.platform(),
+                        "psutil": psutil.__version__},
+        "fixed_end_ms": FIXED_END_MS,
+        "first_open_ms": first_open,
+        "recovery_first_open_ms": recovery_start,
+        "recovery_inputs_per_symbol": len(recovery_rows),
+        "input_sha256": hashlib.sha256(json.dumps({
+            "symbols": names, "observations": [vars(row) for row in recovery_rows],
+            "aggregation_template": _candle(names[0], first_open).model_dump(mode="json"),
+        }, sort_keys=True, default=str).encode()).hexdigest(),
+        "baseline_rss_mib": round(baseline_rss / 2**20, 1),
+        "recovery_baseline_rss_mib": round(recovery_baseline_rss / 2**20, 1),
+        "phase_sampled_rss_mib": {key: round(value / 2**20, 1) for key, value in phase_peaks.items()},
+        "process_os_peak_rss_mib": round(os_peak / 2**20, 1),
         "symbols": symbol_count,
         "closed_1m_inputs_per_symbol": minutes,
         "input_candles": input_count,
@@ -232,12 +277,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--symbols", type=int, default=817)
     parser.add_argument("--minutes", type=int, default=479)
+    parser.add_argument("--stage", choices=("combined", "aggregation", "recovery"), default="combined")
+    parser.add_argument("--out", type=Path, help="Save measured JSON evidence.")
     args = parser.parse_args()
-    if args.symbols < 1 or args.minutes < 1 or args.minutes > 479:
-        parser.error("--symbols must be positive and --minutes must be between 1 and 479")
-    import json
-
-    print(json.dumps(asyncio.run(_run(args.symbols, args.minutes)), indent=2))
+    if args.symbols < 1 or args.minutes != 479:
+        parser.error("--symbols must be positive; the matched fixture requires --minutes 479")
+    result = asyncio.run(_run(args.symbols, args.minutes, args.stage))
+    rendered = json.dumps(result, indent=2)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
 
 
 if __name__ == "__main__":

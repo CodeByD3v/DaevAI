@@ -11,7 +11,7 @@ Responsibilities:
     open-interest poll, stale candle-bar eviction)
 
 Boot order (see start()):
-  REST client → symbol registry → candle aggregator (subscribe) →
+  independent mark-price stream → REST client → symbol registry → candle aggregator (subscribe) →
   WebSocket subscribe+start → scheduler (periodic jobs) → ready
 
 Shutdown (see stop()): strict reverse of boot.
@@ -187,6 +187,18 @@ class MarketService:
     # ── Service lifecycle protocol ───────────────────────────────────────
 
     async def start(self) -> None:
+        # Paper has already restored and attached its protection handlers.
+        # The array stream needs neither symbols nor candle reconciliation.
+        self._ws_manager.start_mark_price_stream()
+        try:
+            await self._start()
+        except BaseException:
+            # Runtime only unwinds services whose start() returned. Own the
+            # early stream even if startup fails or is cancelled mid-recovery.
+            await self.stop()
+            raise
+
+    async def _start(self) -> None:
         """Boot every sub-component in dependency order.
 
         1. REST client   — open aiohttp session
@@ -221,8 +233,8 @@ class MarketService:
 
         await self._register_entry_gate_symbols(active_symbols)
 
-        # Reconcile a bounded recent window before opening live sockets so
-        # recovered data can seed aggregation without racing fresh arrivals.
+        # Reconcile before opening candle sockets; the independent mark-price
+        # stream is already protecting restored positions.
         await self._recover_recent_candles(active_symbols)
 
         # 4. WebSocket -- subscribe to aggTrade + kline_1m for every
@@ -431,7 +443,7 @@ class MarketService:
             return
         self._entry_gate_live_symbols.add(symbol)
         if self._entry_handoff_complete:
-            await self.reassess_startup_recovery([symbol], reason="verified_live_coverage")
+            await self.reassess_entry_readiness([symbol], reason="verified_live_coverage")
 
     async def _complete_entry_handoff(self) -> None:
         """Finish the REST/socket handoff and publish the symbol-specific state."""
@@ -440,13 +452,13 @@ class MarketService:
         # evidence of a connected data path. It does not alter stored
         # stream-gap rows or claim that old history was repaired.
         if self._entry_gate_live_symbols:
-            await self.reassess_startup_recovery(
+            await self.reassess_entry_readiness(
                 sorted(self._entry_gate_live_symbols), reason="verified_live_coverage",
             )
         for symbol in sorted(self._entry_gate_symbols):
             await self._publish_entry_readiness(symbol)
 
-    async def reassess_startup_recovery(self, symbols: Sequence[str], *, reason: str) -> None:
+    async def reassess_entry_readiness(self, symbols: Sequence[str], *, reason: str) -> None:
         """Reassess entry limitations after verified repair or live coverage.
 
         Callers must only pass symbols with independently verified coverage.
@@ -460,15 +472,11 @@ class MarketService:
         self._entry_gate_limited_symbols.difference_update(reviewed)
         if cleared:
             log.info(
-                "market_service.startup_recovery_reassessed",
+                "market_service.entry_readiness_reassessed",
                 symbols=sorted(cleared), reason=reason,
             )
-        if not self._entry_gate_limited_symbols and self._recovery_stats.get("status") == "PARTIAL":
-            self._recovery_stats = {
-                **self._recovery_stats,
-                "status": "RECOVERED",
-                "reassessed": reason,
-            }
+        # Operational readiness is not evidence that missing history was
+        # repaired. Preserve the original status, counts and handoff report.
         if self._entry_handoff_complete:
             for symbol in reviewed & self._entry_gate_symbols:
                 await self._publish_entry_readiness(symbol)
@@ -995,7 +1003,7 @@ class MarketService:
             "limited_symbols": len(limited_symbols),
         }
         # Keep this per-symbol limitation separate from aggregate recovery
-        # health. It is cleared only by reassess_startup_recovery() after a
+        # health. It is cleared only by reassess_entry_readiness() after a
         # verified repair or a verified live post-handoff observation.
         self._entry_gate_limited_symbols.update(limited_symbols)
         if phase == "initial" or not self._recovery_stats:

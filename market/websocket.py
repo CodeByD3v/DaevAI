@@ -631,6 +631,7 @@ class _MarkPriceStream:
         "_event_bus",
         "_gap_tracker",
         "_last_message_ts",
+        "_last_valid_mark_ts",
         "_stop_event",
         "_task",
     )
@@ -645,11 +646,15 @@ class _MarkPriceStream:
         self._consecutive_failures = 0
         self._stop_event = asyncio.Event()
         self._last_message_ts: float = 0.0
+        self._last_valid_mark_ts: float = 0.0
 
     # -- lifecycle -----------------------------------------------------------
 
     def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
         self._stop_event.clear()
+        self._last_valid_mark_ts = 0.0
         self._task = asyncio.create_task(self._run_loop(), name="ws-mark-price-arr")
         logger.info("mark_price_stream.started")
 
@@ -707,6 +712,8 @@ class _MarkPriceStream:
             return HealthStatus(name="mark_price_stream", healthy=False, detail="not connected")
         if _stream_is_stale(self, time.monotonic()):
             return HealthStatus(name="mark_price_stream", healthy=False, detail="connected but stale (no data)")
+        if not self._last_valid_mark_ts or time.monotonic() - self._last_valid_mark_ts > 15:
+            return HealthStatus(name="mark_price_stream", healthy=False, detail="no current valid mark observations")
         return HealthStatus(name="mark_price_stream", healthy=True)
 
     # -- internal ------------------------------------------------------------
@@ -734,6 +741,7 @@ class _MarkPriceStream:
                 ) as ws:
                     self._connected = True
                     self._connected_at = time.monotonic()
+                    self._last_valid_mark_ts = 0.0
                     self._consecutive_failures = 0
                     attempt = 0
                     logger.info("mark_price_stream.connected")
@@ -854,6 +862,10 @@ class _MarkPriceStream:
                 entry_keys=list(entry.keys()) if isinstance(entry, dict) else "<non-dict-entry>",
             )
             return False
+        if (not event.symbol or not event.mark_price.is_finite() or event.mark_price <= 0
+                or not 0 <= int(time.time() * 1000) - event.timestamp_ms <= 15_000):
+            return False
+        self._last_valid_mark_ts = time.monotonic()
         await self._event_bus.publish(event)
         return True
 
@@ -1232,6 +1244,14 @@ class WebSocketManager:
 
     # -- service lifecycle ---------------------------------------------------
 
+    def start_mark_price_stream(self) -> None:
+        """Start independent current-price ingestion before candle recovery.
+
+        Idempotent; the normal start/stop lifecycle owns this same task.
+        No per-symbol subscriptions or candle streams are started here.
+        """
+        self._mark_price_stream.start()
+
     async def start(self) -> None:
         """Start all WebSocket connection groups."""
         if self._running:
@@ -1249,7 +1269,7 @@ class WebSocketManager:
         # its own reconnect loop (same as a _ConnectionGroup failing to
         # connect) and never raises here, so it can't block the rest of
         # start().
-        self._mark_price_stream.start()
+        self.start_mark_price_stream()
         if self._liquidation_stream is not None:
             self._liquidation_stream.start()
 

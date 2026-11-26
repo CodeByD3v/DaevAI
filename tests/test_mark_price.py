@@ -200,6 +200,10 @@ def _arr_entry(symbol: str = "BTCUSDT", **overrides) -> dict:
 
 
 class TestMarkPriceStreamParsing:
+    @pytest.fixture(autouse=True)
+    def fixed_clock(self, monkeypatch):
+        monkeypatch.setattr("market.websocket.time.time", lambda: 1721012345.0)
+
     async def test_array_payload_publishes_one_event_per_symbol(self) -> None:
         bus = _Bus()
         stream = _MarkPriceStream("wss://test", bus)  # type: ignore[arg-type]
@@ -249,6 +253,7 @@ class TestMarkPriceStreamHealth:
         stream._connected = True
         stream._connected_at = time.monotonic()
         stream._last_message_ts = time.monotonic()
+        stream._last_valid_mark_ts = time.monotonic()
         assert stream.health().healthy is True
 
     def test_unhealthy_when_connected_but_stale(self) -> None:

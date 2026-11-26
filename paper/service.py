@@ -180,6 +180,11 @@ class PaperTradingService:
 
     async def health(self) -> HealthStatus:
         now_ms = self._clock()
+        unprotected = [
+            symbol for symbol in self._exchange.ledger.positions
+            if (mark_ms := self._exchange.mark_timestamp_ms(symbol)) is None
+            or not 0 <= now_ms - mark_ms <= self._expiry_mark_max_age_ms
+        ]
         for symbol, tracked in self._tracked.items():
             pos = self._exchange.ledger.positions.get(symbol)
             if pos is None or tracked.max_bars is None or tracked.closing:
@@ -196,9 +201,12 @@ class PaperTradingService:
             and self._exchange.persist_ok
             and not self._strategy_degraded
             and not self._expiry_degraded
+            and not unprotected
             and not (self._require_market_entry_readiness and self._entry_readiness_blocked)
         )
         details = [f"{len(self._tracked)} tracked"]
+        if unprotected:
+            details.append("position protection awaiting current marks: " + ",".join(sorted(unprotected)[:5]))
         if not self._exchange.persist_ok:
             details.append("state save failing")
         if self._strategy_degraded:

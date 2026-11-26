@@ -215,9 +215,82 @@ The paper timeframe remains 1h by default. The first research rehabilitation win
 
 ### Verification record
 
-- Full local suite after R09–R11: **538 passed, 7 skipped**. The seven skips are opt-in PostgreSQL checks; the previously recorded disposable-local PostgreSQL 18.6 run passed **all 7/7**. R09–R11 do not change the schema or repository code, so those retained integration results remain applicable.
-- Changed Python files: Ruff **passed**. Changed runtime modules: MyPy **passed, 7 files**. `git diff --check` **passed**.
+- Full local suite after the third review corrections: **543 passed, 7 skipped**. The seven skips are opt-in PostgreSQL checks; the previously recorded disposable-local PostgreSQL 18.6 run passed **all 7/7**. No PostgreSQL integration rerun was performed for these corrections; schema and repository code are unchanged.
+- Changed Python files: Ruff **passed**. Scoped runtime, benchmark and lifecycle test modules: MyPy **passed, 6 files**. `git diff --check` **passed**.
 - PostgreSQL migration rehearsal: the full migration chain reached head; a seeded pre-migration candle retained its value and became `UNKNOWN`, a legacy stream gap gained safe default metadata, and a paper-state sentinel was unchanged. The new composite key accepted two connections with the same start time. Downgrade restored the old key, retained one of those colliding gap rows as documented, and preserved candle and paper state.
-- Synthetic workload, re-run after R09–R11 (no AWS, Binance, or production database): 817 symbols × 479 closed 1m candles = 391,343 inputs; aggregation **11.256 s / 34,768.9 candles/s**; startup replay **11.281 s** with 817 mocked DB sessions and **0** REST weight; forming bars **3,268**; maximum sampled event-loop lag **255 ms**; peak process RSS **503 MiB**. A 2,500-row persistence batch flushed in 2 transactions using five 500-row repository chunks.
-- Focused R09 integration, R10 profile, and R11 boundary suites passed before the full regression rerun.
+- The prior synthetic results (214 MiB / 49,124 candles/s / 131 ms, then 503 MiB / 34,768.9 candles/s / 255 ms) are retained as historical observations, **not comparable regression evidence**. That harness used wall-clock-dependent windows and a different number of recovery observations according to time within the 4h bucket. See the matched third-review measurements below.
+- Third-review affected regression set: **154 passed** (startup lifecycle, replay boundaries, backtest engine, mark ingestion, WebSocket manager, paper and market services).
 - Branch: work is limited to `codex/phase-4-1-p0-a`; no merge or production action is part of the result. P0-A local verification is recorded, while host restore rehearsal, production migration, restart, and new paper evidence epoch remain deployment work.
+
+### Third independent review corrections
+
+- **R09 ingestion lifecycle:** `MarketService.start()` starts the real manager's independent mark-price stream before exchange-info loading or candle reconciliation. Starting all sockets later reuses this task. Startup cancellation/failure explicitly unwinds resources because Runtime cannot unwind a service whose start has not completed. The transport-level integration test restores a persisted position, holds recovery open, and passes stale, invalid and then current messages through the real stream read loop and parser; only the current price triggers its stop. It also checks entry blocking, task identity, cancellation, shutdown and mark-stream restart. Stream and per-position health report missing current marks.
+- **R09 truthful history:** Operational readiness reassessment no longer rewrites `_recovery_stats`. A symbol can resume entries after verified live coverage and strategy warmup while its original historical report remains `PARTIAL`, with original counts and handoff status. Historical gap repair remains separately verified.
+- **R11 replay bounds:** `load_research_bars()` returns only candles inside the assessor's approved full-bar interval. Parametrized loader-to-engine tests cover non-aligned starts/ends, known listing bounds, preserved warmup and an out-of-window extreme price that never reaches the strategy or evaluation. No execution-model changes are included.
+
+### Matched performance evidence (third review)
+
+`tools/benchmark_phase41.py` now fixes the end at `1800014340000` ms and the first
+open at `1799985600000` ms. Both stages receive the same 479 one-minute observations
+for each of 817 symbols (391,343 total), including identical OHLCV and constituent
+windows. This ends one minute before the 4h boundary and retains 239 minutes in
+each current 4h bucket. The old harness varied that retained window with the clock;
+its recovery input count also varied independently of its advertised 479 inputs.
+
+All 24 retained runs used the same Windows host, Python 3.11.9 executable/venv and
+psutil 7.2.2, with the same input SHA-256
+`edb4db86779e3979b453a139ca8bc4f1f1be147d07d235326b67fa3f6fb30bd2`.
+The harness imported archived sources at `47294c0` and `123bdc3`, and the corrected
+working tree. Each measurement ran in a fresh process, sequentially. One isolated
+aggregation run, one isolated recovery run and three combined runs were made per
+revision. Because grouped timing drifted, three further rounds alternated corrected,
+`47294c0`, `123bdc3`. No tests ran concurrently. Raw results, including outliers, are
+in [phase41_review3_benchmark.json](evidence/phase41_review3_benchmark.json).
+
+| Revision | Isolated aggregation RSS (MiB) | Isolated recovery RSS (MiB) | Combined OS peak RSS range (MiB), alternating |
+|---|---:|---:|---:|
+| `47294c0` | 841.9 | 508.6 | 841.9–842.5 |
+| `123bdc3` | 842.2 | 508.9 | 841.7–842.7 |
+| Third-review corrections | 842.0 | 509.0 | 842.1–842.4 |
+
+These stage values include the roughly 69 MiB interpreter/import baseline; the
+incremental residency is approximately 773 MiB for aggregation and 440 MiB for
+recovery. Stage RSS is sampled during work, and total process peak uses the OS
+working-set high-water mark. The stages are sequential and their peaks must not be
+added. The combined process disposes of the aggregation instance before recovery;
+fresh isolated runs avoid mistaking retained allocator memory for recovery demand.
+
+| Revision | Median aggregation candles/s | Median recovery seconds | Recovery seconds range | Maximum loop-lag range (ms) |
+|---|---:|---:|---:|---:|
+| `47294c0` | 50,987.8 | 9.809 | 9.807–9.982 | 256–318 |
+| `123bdc3` | 50,250.6 | 9.845 | 9.658–9.977 | 272–349 |
+| Third-review corrections | 49,681.9 | 9.756 | 9.730–18.120 | 303–334 |
+
+Timing table: three alternating rounds, not the earlier grouped samples. The
+corrected recovery outlier of 18.120 s is retained; grouped samples also slowed
+to 17–18 s in both reviewed and corrected code. Host scheduling and power state
+were not pinned, so small differences or isolated stalls cannot be attributed to
+the code. Aggregation source is byte-identical across all three revisions (Git
+blob `335080632d6be76c89927ec1d4d8fbbd9e1410fd`). No reproducible memory regression
+or algorithmic timing regression was established, so no speculative runtime
+optimization was applied. All combined runs used 817 mocked DB sessions, zero
+REST weight, 3,268 forming bars, and five 500-row writes in two transactions.
+
+Reproduce with the same harness and venv, setting `DAEVAI_BENCH_SOURCE_ROOT` to an
+archived revision (unset for the current tree), then run each command in a fresh
+process. Repeat combined runs while alternating revisions:
+
+```powershell
+.\.venv\Scripts\python.exe tools/benchmark_phase41.py --stage aggregation --out reports/aggregation.json
+.\.venv\Scripts\python.exe tools/benchmark_phase41.py --stage recovery --out reports/recovery.json
+.\.venv\Scripts\python.exe tools/benchmark_phase41.py --stage combined --out reports/combined.json
+```
+
+The existing t4g.small's historical 1.8 GiB usable / 0.9 GiB available figures do
+not establish safe capacity for this workload. The runbook now sets a planning
+floor of 1.1 GiB collector allowance plus measured PostgreSQL/other-service usage,
+with at least 512 MiB available at peak and no sustained swap pressure. A matching
+ARM/Linux rehearsal with real ingestion and storage is still required; the local
+fixture excludes those costs and cannot certify production latency or headroom.
+Production restore rehearsal, resource checks, actual migration and restart remain
+deployment gates. No AWS or financial-state action was performed.

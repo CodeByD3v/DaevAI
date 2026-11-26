@@ -340,7 +340,14 @@ async def load_research_bars(
         )
         coverage[symbol] = report
         if report.sufficient:
-            qualified[symbol] = bars_by_symbol[symbol]
+            # Replay exactly the full candles counted by the assessor,
+            # including verified warmup but excluding partial endpoint bars
+            # and observations outside the known exchange lifetime.
+            qualified[symbol] = [
+                bar for bar in bars_by_symbol[symbol]
+                if report.expected_start_ms <= bar.open_time_ms
+                and bar.open_time_ms + bar_ms <= report.expected_end_ms
+            ]
         else:
             excluded[symbol] = report.exclusion_reason
     return ResearchBars(bars=qualified, coverage=coverage, excluded=excluded)

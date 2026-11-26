@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pytest
 
 from backtest.data import (
@@ -5,6 +7,7 @@ from backtest.data import (
     _SYMBOLS_SQL,
     SymbolAvailability,
     assess_symbol_coverage,
+    load_research_bars,
 )
 from strategy.base import Bar, BarContinuityError, validate_contiguous_bars
 
@@ -70,3 +73,47 @@ def test_coverage_excludes_a_symbol_without_enough_verified_warmup():
     assert not report.sufficient
     assert report.available_warmup_bars == 2
     assert "insufficient_verified_warmup" in report.reasons
+
+
+@pytest.mark.parametrize(("start", "end", "data_start", "listing", "warmup", "expected"), [
+    (0, 210_000, 0, None, 0, [0, 60_000, 120_000]),
+    (30_000, 240_000, 30_000, None, 0, [60_000, 120_000, 180_000]),
+    (150_000, 330_000, 30_000, None, 2, [60_000, 120_000, 180_000, 240_000]),
+    (180_000, 330_000, 0, 90_000, 1, [120_000, 180_000, 240_000]),
+])
+async def test_replay_uses_only_validated_full_bars(monkeypatch, start, end, data_start, listing, warmup, expected):
+    from backtest import data
+    from backtest.engine import Backtester
+    from backtest.models import BacktestConfig
+
+    # Include a huge out-of-window price: it must never reach the strategy,
+    # benchmark, equity, or end-of-data valuation.
+    rows = [Bar(t, 100, 100, 100, 100, 1) for t in range(0, 360_000, 60_000)]
+    rows.append(Bar(360_000, 999999, 999999, 999999, 999999, 1))
+    monkeypatch.setattr(data, "_load_complete_bars", AsyncMock(return_value={"BTCUSDT": rows}))
+    monkeypatch.setattr(data, "_symbol_availability", AsyncMock(return_value={
+        "BTCUSDT": SymbolAvailability(onboard_date_ms=listing),
+    }))
+    research = await load_research_bars(
+        None, "1m", requested_start_ms=start, requested_end_ms=end, data_start_ms=data_start,
+        symbols=["BTCUSDT"], required_warmup_bars=warmup,
+    )
+    replay = research.bars["BTCUSDT"]
+    report = research.coverage["BTCUSDT"]
+    assert [bar.open_time_ms for bar in replay] == expected
+    assert len(replay) == report.observed_bars == report.expected_bars
+    assert all(bar.open_time_ms >= report.expected_start_ms and bar.open_time_ms + 60_000 <= end for bar in replay)
+    assert report.available_warmup_bars >= warmup
+
+    class Recorder:
+        name = "record"
+        warmup_bars = warmup
+        def __init__(self):
+            self.seen = []
+
+        def on_bar(self, symbol, bar):
+            self.seen.append(bar)
+
+    strategy = Recorder()
+    Backtester(BacktestConfig(timeframe="1m"), strategy).run(research.bars, trade_from_ms=start)
+    assert strategy.seen == replay

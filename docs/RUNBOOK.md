@@ -602,6 +602,28 @@ Do not mark a gap recovered from reconnection alone. Trade, mark-price and
 liquidation gaps remain `NOT_RECOVERABLE` because those observations cannot be
 replayed by the candle endpoint.
 
+### Resource gate for the existing host
+
+The recorded host is a t4g.small with about 1.8 GiB usable RAM and historically
+about 0.9 GiB available alongside PostgreSQL and collection. Those are historical
+observations, not a fresh AWS capacity check. The matched local 817-symbol fixture
+near the end of a 4h bucket uses about 842 MiB process RSS during aggregation and
+509 MiB during isolated recovery. These are separate stages, not additive memory.
+The Windows synthetic process excludes live socket buffers, PostgreSQL, paper
+warmup, production storage queues and other services; it cannot certify ARM/Linux
+headroom. The 214/503 MiB historical samples are not capacity limits.
+
+For deployment planning, reserve at least 1.1 GiB for the collector (the larger
+measured synthetic peak plus 25%), then account for measured PostgreSQL and other
+resident services separately. Require at least 512 MiB `MemAvailable` at the
+observed combined startup peak, without sustained swapping or OOM pressure. These
+are conservative release gates, to be checked on a representative ARM/Linux
+rehearsal across the full 4h cycle; increase capacity if the gates cannot be met.
+The old 0.9 GiB available observation alone does not establish sufficient headroom.
+Record loop lag and actual mark-observation age under that load, including database
+I/O and real WebSocket connections. Production restore rehearsal, migration,
+resource validation and service restart remain separate deployment gates.
+
 ### Apply the schema change
 
 Take the verified backup while collection is running. For the migration itself,
@@ -632,9 +654,13 @@ startup recovery cap is 1,000 Binance request-weight units, with 250 reserved fo
 the post-socket handoff and the remainder shared with the initial pass. New paper
 entries are independently gated per symbol until handoff completes and that symbol
 has a verified live 1m candle. Stops, targets, liquidation checks and fresh-mark
-expiry for restored positions remain active while a symbol is gated. A later
-targeted repair or verified live coverage can reassess `PARTIAL` recovery; do not
-change a persisted runtime kline gap to repaired without verified manual repair.
+expiry for restored positions use an independent mark-price socket started before
+candle reconciliation. Until current valid marks arrive, stream health is degraded;
+paper health identifies held symbols without current marks. Startup failure or
+cancellation closes this early socket through the normal manager shutdown path.
+Later verified live coverage can release a symbol's operational entry gate, but
+the historical `PARTIAL` status and original missing/failure counts remain intact.
+Do not mark a persisted runtime kline gap repaired without verified manual repair.
 
 If the new release cannot start, stop it and restore the prior application
 release. Keep the additive schema at the new head when the old application is

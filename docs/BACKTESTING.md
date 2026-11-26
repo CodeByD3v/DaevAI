@@ -80,6 +80,12 @@ requiring bars before a known listing date. Conversely, a symbol whose known del
 requested window is excluded rather than being force-closed at the apparent end of data and represented as
 a complete research run. The console summary and `coverage.json` list every exclusion and reason.
 
+Replay receives only full candles inside those validated data bounds. A non-aligned data start rounds
+up; a non-aligned end rounds down. Verified pre-trading warmup remains included, while observations
+before a known listing or candles closing beyond the evaluation end are removed before strategy,
+benchmark and portfolio evaluation. For example, a 1h run ending at 12:30 may use the 11:00–12:00
+candle, but never the 12:00–13:00 candle.
+
 ## Universe
 
 `--universe all` (default) trades every symbol with candles in the window. `--universe usdt-perp-crypto`

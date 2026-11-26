@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ from market.market_service import MarketService
 from market.symbols import Symbol
 from paper.exchange import PaperConfig, PaperExchange
 from paper.service import PaperTradingService
-from paper.store import InMemorySignalStore
+from paper.store import InMemorySignalStore, InMemoryStateStore
 from risk.engine import RiskEngine, RiskLimits
 from shared.models import Direction, Order
 from strategy.base import TradeIntent
@@ -76,7 +77,10 @@ def _hour(symbol: str, open_ms: int, timestamp_ms: int) -> CandleClosedEvent:
 
 
 @pytest.mark.asyncio
-async def test_partial_startup_blocks_only_affected_entries_until_live_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("cancel_startup", [False, True])
+async def test_partial_startup_blocks_only_affected_entries_until_live_coverage(
+    monkeypatch: pytest.MonkeyPatch, cancel_startup: bool,
+) -> None:
     """A slow/partial handoff cannot order, but it cannot disable a restored stop."""
     for key, value in {
         "BINANCE_API_KEY": "test", "BINANCE_API_SECRET": "test",
@@ -90,9 +94,10 @@ async def test_partial_startup_blocks_only_affected_entries_until_live_coverage(
     monkeypatch.setattr(market_module.time, "time", lambda: now["ms"] / 1000)
     bus = EventBus()
     signals = InMemorySignalStore()
+    state = InMemoryStateStore()
     exchange = PaperExchange(
         bus, PaperConfig(slippage=D(0), taker_fee=D(0), maker_fee=D(0), latency_ms=0),
-        clock_ms=lambda: now["ms"],
+        clock_ms=lambda: now["ms"], state_store=state,
     )
     paper = PaperTradingService(
         bus, exchange, _ImmediateLong(), RiskEngine(RiskLimits(leverage=5)), signals,
@@ -122,12 +127,48 @@ async def test_partial_startup_blocks_only_affected_entries_until_live_coverage(
         timestamp_ms=now["ms"] + 1, symbol="AAAUSDT", mark_price=D(100), index_price=D(100), estimated_settle_price=D(100),
     ))
 
+    # A fresh service/exchange restores the persisted position, without a
+    # cached mark from the prior process.
+    await paper.stop()
+    bus = EventBus()
+    exchange = PaperExchange(bus, exchange.config, clock_ms=lambda: now["ms"], state_store=state)
+    paper = PaperTradingService(
+        bus, exchange, _ImmediateLong(), RiskEngine(RiskLimits(leverage=5)), signals,
+        timeframe="1h", clock_ms=lambda: now["ms"],
+        id_factory=iter(("sig-1", "sig-2")).__next__, require_market_entry_readiness=True,
+    )
+    await paper.start()
+    bus.subscribe(PositionClosedEvent, collect_closed)
+    assert "AAAUSDT" in exchange.ledger.positions
+    assert "awaiting current marks" in (await paper.health()).detail
+
+    # Mock only the network transport. The real manager, stream task,
+    # reconnect loop, parser and paper handlers all run.
+    mark_messages: asyncio.Queue[str] = asyncio.Queue()
+    connected: asyncio.Queue[str] = asyncio.Queue()
+
+    class Socket:
+        def __init__(self, queue):
+            self.queue = queue
+
+        async def __aiter__(self):
+            while True:
+                message = await self.queue.get()
+                yield message
+                self.queue.task_done()
+
+    @asynccontextmanager
+    async def connect(url, **kwargs):
+        await connected.put(url)
+        yield Socket(mark_messages if "markPrice" in url else asyncio.Queue())
+
+    monkeypatch.setattr("market.websocket.websockets.connect", connect)
+
     market = MarketService(bus, Settings(_env_file=None), database=_RecoveryDb())  # type: ignore[arg-type, call-arg]
     symbols = [_symbol("AAAUSDT"), _symbol("BBBUSDT")]
     market._symbol_registry._symbols = {symbol.name: symbol for symbol in symbols}
     market._rest_client.start = AsyncMock()  # type: ignore[method-assign]
     market._symbol_registry.start = AsyncMock()  # type: ignore[method-assign]
-    market._ws_manager = SimpleNamespace(subscribe=AsyncMock(), start=AsyncMock(), stop=AsyncMock())  # type: ignore[assignment]
     market._scheduler = SimpleNamespace(add_job=Mock(), start=AsyncMock(), stop=AsyncMock())  # type: ignore[assignment]
     monkeypatch.setattr(repository, "get_latest_candle_time", AsyncMock(return_value=None))
     monkeypatch.setattr(repository, "get_candles", AsyncMock(return_value=[]))
@@ -160,22 +201,42 @@ async def test_partial_startup_blocks_only_affected_entries_until_live_coverage(
     market._rest_client.get = recovery_get  # type: ignore[method-assign]
     startup = asyncio.create_task(market.start())
     await initial_request_started.wait()
+    assert "markPrice" in await asyncio.wait_for(connected.get(), 2)
+    mark_task = market._ws_manager._mark_price_stream._task
+    assert market._ws_manager._groups == []
+    assert not market._ws_manager.mark_price_stream_health().healthy
 
     # A paper decision made while REST recovery is slow is discarded, while
     # the already-open AAA position still exits on its mark-price stop.
     hour_open = now["ms"] // HOUR_MS * HOUR_MS - HOUR_MS
     await bus.publish(_hour("BBBUSDT", hour_open, now["ms"]))
     assert not signals.signals
-    await bus.publish(MarkPriceUpdateEvent(
-        timestamp_ms=now["ms"] + 2, symbol="AAAUSDT", mark_price=D(94), index_price=D(94), estimated_settle_price=D(94),
-    ))
+    for price, timestamp in [("NaN", now["ms"]), ("94", now["ms"] - MINUTE_MS)]:
+        await mark_messages.put(json.dumps({"data": [{"s": "AAAUSDT", "p": price, "E": timestamp}]}))
+    await asyncio.wait_for(mark_messages.join(), 2)
+    assert not closed
+    assert not market._ws_manager.mark_price_stream_health().healthy
+    await mark_messages.put(json.dumps({"data": [{"s": "AAAUSDT", "p": "94", "E": now["ms"]}]}))
+    await asyncio.wait_for(mark_messages.join(), 2)
     assert closed and closed[-1].reason == STOP
+    assert market._ws_manager.mark_price_stream_health().healthy
+    assert not startup.done() and not signals.signals
+    if cancel_startup:
+        startup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await startup
+        assert mark_task is not None and mark_task.done()
+        assert market._ws_manager._mark_price_stream._task is None
+        return
 
     # Let two closes pass while the initial REST request is outstanding so
     # the final handoff has a real interval to reconcile.
     now["ms"] += 2 * MINUTE_MS
     delayed.set()
     await startup
+    assert market._ws_manager._mark_price_stream._task is mark_task
+    assert len(market._ws_manager._groups) == 1
+    assert market._ws_manager._groups[0].stream_count == 4
 
     # The handoff failed for both symbols, but BBB's complete WebSocket close
     # during the handoff is sufficient current coverage to assess BBB
@@ -198,4 +259,21 @@ async def test_partial_startup_blocks_only_affected_entries_until_live_coverage(
         provenance=CandleProvenance.WEBSOCKET, timestamp_ms=now["ms"],
     ))
     assert "AAAUSDT" not in paper._entry_readiness_blocked
-    assert market._recovery_stats["status"] == "RECOVERED"
+    assert market._recovery_stats["status"] == "PARTIAL"
+    assert market._recovery_stats["handoff_missing_rows"] == 4
+    await market.stop()
+    assert mark_task is not None and mark_task.done()
+    assert market._ws_manager._groups == []
+    market._ws_manager.start_mark_price_stream()
+    restarted_task = market._ws_manager._mark_price_stream._task
+    market._ws_manager.start_mark_price_stream()
+    assert restarted_task is not mark_task
+    assert restarted_task is market._ws_manager._mark_price_stream._task
+    assert not market._ws_manager.mark_price_stream_health().healthy
+    await market._ws_manager.start()
+    await market._ws_manager.start()
+    assert market._ws_manager._mark_price_stream._task is restarted_task
+    assert len(market._ws_manager._groups) == 1
+    assert market._ws_manager._groups[0].stream_count == 4
+    await market._ws_manager.stop()
+    assert restarted_task is not None and restarted_task.done()
