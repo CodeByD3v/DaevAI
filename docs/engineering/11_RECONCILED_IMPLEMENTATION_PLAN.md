@@ -352,3 +352,48 @@ ARM/Linux rehearsal with real ingestion and storage is still required; the local
 fixture excludes those costs and cannot certify production latency or headroom.
 Production restore rehearsal, resource checks, actual migration and restart remain
 deployment gates. No AWS or financial-state action was performed.
+
+### Alternative implementation assessment (2026-11-27)
+
+The assessment branch started with the same file tree as accepted main
+`67f39eb271b92f6c656f025a974df8bea1c5f109`. The alternative source and tests
+were unavailable in the workspace and GitHub refs, so coverage was compared
+against the review's scenario list. Existing tests cover forced reconnect
+dispatch and stop/start, repeated failures at the gap tracker, and duplicate,
+conflicting and late candle constituents. The added mark-stream regression
+drives its reconnect loop with a simulated keepalive close and two refused
+connections. It verifies one non-recoverable gap with connection metadata,
+degraded health throughout the outage and after socket reconnect, and recovery
+on the first fresh mark. It exercises the transport's reported close, without
+testing the WebSocket library's ping timer.
+
+In an isolated source archive, five deliberate mutations were rejected by
+their targeted baseline tests: bypass the strategy's candle quality check,
+prefer the last duplicate unconditionally, allow lower quality to overwrite
+stored candles in PostgreSQL, bypass the startup entry gate, and remove the
+restored held-bar cursor guard. Every baseline passed. Repeat this approach
+for future P0-B invariants once those contracts exist.
+
+The aggregator already shares event objects across timeframe buckets, but
+retains separate minute-keyed dictionaries. Profile a shared per-symbol
+minute store with bounded lifetime first. A bitmap can compress presence
+tracking, while corrected OHLCV still needs the winning minute values and
+ranking information. An incremental accumulator must handle replacement
+of extrema and boundary values, and preserve late-arrival grace and recovery
+provenance. Profile compact payload storage and allocation at ingestion before
+choosing a representation. Use the fixed 817-symbol input for comparisons.
+Representative ARM/Linux capacity evidence and measured benefit are required
+before changing aggregation. See the matched benchmark and AWS gates above.
+
+The full suite passed all 555 tests with disposable PostgreSQL integration
+enabled. Scoped Ruff and MyPy checks passed for the new regression.
+
+On disposable PostgreSQL 18.6 at `f4a1c9d2e730`, the actual pre-P0-A writer
+from `ce06259` failed with SQLSTATE `42P10`. Changing only its conflict target
+in the isolated copy to `(stream, connection_id, started_ms)` inserted one
+legacy-shaped gap and zero on retry. Two same-start gaps with distinct
+connection IDs and recovery statuses stayed intact, as did the paper-state
+sentinel and migration head. This qualifies the writer adaptation. Qualification
+of a complete rollback release on a restored deployment-sized database remains
+a pre-deployment step. The [runbook](../RUNBOOK.md#application-rollback-with-the-p0-a-schema)
+records the procedure, backup and approval requirements, and P0-D provenance plan.
