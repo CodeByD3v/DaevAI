@@ -1,6 +1,6 @@
-# DaevAI — Reconciled Implementation Plan (docs 01–10 vs. the real system)
+# DaevAI — Reconciled Implementation Plan (docs 01–10, 12 vs. the real system)
 
-**Date:** 2026-11-26 | **Status:** Corrective P0-A work is being completed and verified locally on `codex/phase-4-1-p0-a`; it is not accepted for merge or deployment. The remaining P0/P1/P2 ordering and owner decisions below remain proposals. No production change is made or implied by this document.
+**Date:** 2026-11-26 | **Status (2026-11-27):** P0-A implementation and corrective files merged through `6418e00`; owner reports 559 passed, 0 failed/skipped on isolated PostgreSQL 18.6 (`daevai_p0a_test`, head `f4a1c9d2e730`). Production backup/restore, complete rollback startup/protection, ARM/Linux qualification and AWS deployment remain pending. No change to those gates. The remaining P0/P1/P2 ordering and owner decisions below remain proposals. No production change is made or implied by this document.
 **Scope:** reconciles `docs/engineering/01–10` with the code and server as they stand after the Nov 22–24 work, `ROADMAP.md` (Nov 23 copy), `BACKTESTING.md` (Nov 24 rewrite) and the pasted server output.
 
 ---
@@ -123,7 +123,7 @@ Acceptance is not inferred from code presence. Local automated checks, PostgreSQ
 
 **P1-C  Feature module (W09; L).** `features/` (currently empty): pure functions on closed bars; returns, ATR %, EMA slope, ADX, relative volume, taker-buy imbalance, Donchian (excluding the current bar), funding level from `funding_settlements`. Versioned names, explicit `None` for unknown. Tests: hand-calculated fixtures, **prefix invariance** (appending future bars cannot change history), batch = incremental, nulls. Reject any snapshot whose max input time > decision time.
 
-**P1-D  Walk-forward runner and robustness (W10, 07; L).** `research/{manifest,folds,runner,robustness}.py` reusing `Backtester`. Chronological folds (≥3), purge/embargo on holding intervals, untouched final window. **The Nov 2025–Nov 2026 year is already inspected and cannot be the holdout**; reserve the data collected from Dec 2026 onward (and paper) as prospective. Moving-block bootstrap on aligned portfolio returns, 1.5× cost stress, register every trial including failures. Tests: leakage, fold overlap, seed determinism, constant returns (Sharpe undefined, not 0).
+**P1-D  Walk-forward runner and robustness (W10, 07; L).** `research/{manifest,folds,runner,robustness}.py` reusing `Backtester`. Chronological folds (≥3), purge/embargo on holding intervals, untouched final window. **The Nov 2025–Nov 2026 year is already inspected and cannot be the holdout**; reserve Dec 2026 onward for prospective evidence, but only uninspected data after candidate/protocol freeze qualifies. Apply the trial budget, multiplicity and access rules in 12. Moving-block bootstrap on aligned portfolio returns, 1.5× cost stress, register every trial including failures. Tests: leakage, fold overlap, seed determinism, constant returns (Sharpe undefined, not 0).
 
 **P1-E  Three candidates (W10; M each).** Donchian breakout, regime-filtered trend, cross-sectional momentum, each with a pre-registered hypothesis and parameter range; EMA control unchanged. A rejection is a valid result. Report on both the whole universe and liquid subset; include no-trade and take-every-trade baselines.
 
@@ -131,7 +131,7 @@ Acceptance for P1 as a whole: a decision report per candidate with net expectanc
 
 ### P2 — financial durability and Phase 5 risk (before any real-money step; about 3–4 weeks)
 
-**P2-A  Durable account state (DAI-04, 05, 12, 15, 18; L).** Single DB transaction for fill + ledger snapshot + outcome (doc 03 Option A); funding replay from stored settlements on startup using exposure from fills; cursor pagination in `SignalStore.ordered_unresolved`; account/run id on `signals`, `signal_outcomes` and `paper_state.key` (additive migration, legacy account kept; never reset the balance). Only worth doing when a second paper account is wanted or live work starts. Tests: fault injection between each write; restart over 2,500 unresolved; duplicate funding replay; two accounts same timeframe.
+**P2-A  Durable account state (DAI-04, 05, 12, 15, 18; L).** Single DB transaction for fill + ledger snapshot + outcome (doc 03 Option A); funding replay from stored settlements on startup using exposure from fills; cursor pagination in `SignalStore.ordered_unresolved`; account/run id on `signals`, `signal_outcomes` and `paper_state.key` (additive migration, legacy account kept; never reset the balance). Financial atomicity, funding replay and cursor recovery are required for integrated model paper promotion even with one account. Defer multi-account isolation until needed. Tests: fault injection between each write; restart over 2,500 unresolved; duplicate funding replay; two accounts same timeframe.
 
 **P2-B  Telemetry (DAI-07, 13; S).** Per-table accepted/persisted/dropped counters in `daevai-status`; bus handler-failure counters. No new infrastructure.
 
@@ -143,7 +143,7 @@ Acceptance for P1 as a whole: a decision report per candidate with net expectanc
 
 ### P4 — models and external intelligence (offline research after applicable data/label gates; promotion separately gated)
 
-Docs 07–10 apply, in their own order: baselines (logistic/ridge) → boosting → ranking → foundation models as optional features → external events. Preconditions: P1-C/D done, labels from the corrected replay (target-before-stop, timeout negative, raw outcome kept), calibration on a disjoint period, registry with SHA-256 and trusted loading (no untrusted pickle), shadow → isolated paper → owner approval. External intelligence starts with official Binance announcements in shadow mode; free public sources and local models only, no paid Grok/X or other paid inference/data APIs. Offline baseline ML may test whether an edge exists once corrected data, labels and validation are ready; deterministic strategy profitability is not a prerequisite for exploratory research. Shadow/paper promotion still requires economic, execution-parity, financial durability, risk, resource and owner-approval gates. All model families remain research candidates.
+Docs 07–10 apply under [12](12_RESEARCH_PREREGISTRATION_PROTOCOL.md): mandatory research infrastructure and E00–E04 initial hypotheses/baselines; E05 boosting and E06 allocation conditional; E07 statistical/foundation/external models optional, justified by residual need and separate budget. Net economic performance under matched risk is primary; capital-time is a secondary challenger. Preconditions: P1-C/D done, labels from the corrected replay (target-before-stop, timeout negative, raw outcome kept), calibration on a disjoint period, registry with SHA-256 and trusted loading (no untrusted pickle), shadow → isolated paper → owner approval. External intelligence starts with official Binance announcements in shadow mode; free public sources and local models only, no paid Grok/X or other paid inference/data APIs. Offline baseline ML may test whether an edge exists once corrected data, labels and validation are ready; deterministic strategy profitability is not a prerequisite for exploratory research. Shadow/paper promotion still requires economic, execution-parity, financial durability, risk, resource and owner-approval gates. All model families remain research candidates.
 
 **Capital-turnover research extension (2026-11-27; no new work-package IDs).** The user-supplied X desk descriptions are hypotheses, not demonstrated profitability or proof of Claude authorship. Canonical contract: doc 08 §6; modeling policy: MODELING.md §7.1; experiments: doc 10. No paid inference, news or market-data dependency. Reuse existing work:
 - P1-B/W06: holding/reservation time, actual net PnL per margin-hour, exposure and decision attribution.
@@ -152,7 +152,7 @@ Docs 07–10 apply, in their own order: baselines (logistic/ridge) → boosting 
 - P2-C/W12: independent portfolio hard constraints, atomic reservations, candidate allocation and release; P2-A financial correctness required for integrated paper, regardless of account count.
 - P3-A/W07: consistent cohort ordering, cost/fill/duration and capital-release semantics in replay and paper; no retroactive intents.
 - P4/W15: logistic/ridge/empirical baselines, calibrated tree challengers, duration/downside and ranking; complete decision traces, shadow and registry; optional foundation/verified external features. Phase 8 monitors calibration, realized return/duration and ranking drift; Phase 9 presents read-only candidate ranks and reasons.
-These are research specifications, not runtime authorization. P0-A deployment readiness and Claude's separate corrective branch are unaffected. Do not start P0-B, enable live trading, modify the database or install research dependencies on AWS from this documentation change.
+These are research specifications, not runtime authorization. P0-A deployment gates remain unchanged. P0-B local work may be separately authorized on its own branch; no P0-B merge/deploy, AWS change, live trading, database edit or production research dependency is authorized here.
 
 ### P5 — dashboard API (parallel when convenient)
 
@@ -192,13 +192,13 @@ sudo -u postgres psql -P pager=off -d daevai -c "select key, length(value), upda
 
 1. **Protection contract:** require stop + target + expiry (matches the roadmap; EMA complies) or allow named stop-only strategies?
 2. **Where research runs:** local machine (recommended) or a separate AWS instance?
-3. **Holdout:** agree that data from Dec 2026 onward (and the paper epoch) is the untouched prospective set, and the 2025–26 year is development data only.
-4. **Order:** approve P0-A → P0-B → P0-C → P0-D, then P1, with P2-A deferred until a second account or live work is planned.
-5. **Horizons/universe for first candidates:** 4h whole COIN universe (current paper setting) or restrict to liquid names?
+3. **Holdout:** 2025–26 inspected data is development only; reserve Dec 2026 onward but freeze the actual uninspected evaluation interval, candidate and paper epoch before access per 12.
+4. **Order:** P0-A qualification → P0-B → P0-C → P0-D, then P1; P0-B local branch may progress separately with authorization. Financial correctness in P2-A is required for integrated paper; only multi-account scope is deferred.
+5. **Horizons/universe for first candidates:** 4h whole COIN universe (research; existing paper control is 1h) or restrict to liquid names?
 
 ## 11. What this plan deliberately does not do
 
-It does not rewrite working services, add a broker or microservices, add a multi-tenant account model, start ML before a deterministic candidate survives validation, or trade real money. It does not treat the proposed PF > 1.2 / Sharpe > 1 floors as proof of edge; the gate is the positive cost-stressed confidence interval.
+It does not rewrite working services, add a broker or microservices, add a multi-tenant account model, promote unvalidated ML (simple offline baseline research is allowed after applicable data/label gates), or trade real money. It does not treat the proposed PF > 1.2 / Sharpe > 1 floors as proof of edge; the gate is the positive cost-stressed confidence interval.
 
 ## 12. P0-A implementation handoff (local, 2026-11-26)
 

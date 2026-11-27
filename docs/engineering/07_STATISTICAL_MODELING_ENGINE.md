@@ -8,6 +8,8 @@ Distinguish deterministic replay (what happened under specified execution assump
 
 First export actual AWS metrics/trades/equity and matched paper outcomes; reconcile all financial effects and repair DAI-01–18 as applicable. Use W06 attribution to separate entry/exit quality, spread, slippage, fees, funding, risk rejection, universe and regime effects. MFE/MAE must use only the trade's actual holding interval and distinguish mark from executable price. Reconcile net PnL against the ledger; do not subtract slippage twice when already embedded in fills.
 
+**Priority and approval:** chronological validation, dependence-aware uncertainty and honest multiplicity control are mandatory; predictive statistical models are not. Under [12](12_RESEARCH_PREREGISTRATION_PROTOCOL.md), use simple empirical/EWMA/rule references where needed. GARCH/HMM/Kalman/survival and other advanced methods require an identified residual problem, adequate coverage, a frozen comparison and separate trial budget. No volatility or regime model is necessary merely to claim a sophisticated architecture.
+
 ## 2. Statistical method selection
 
 | Method | Input/output | Decision and validation |
@@ -50,9 +52,9 @@ For example, GARCH variance `h_t = omega + alpha*epsilon_(t-1)^2 + beta*h_(t-1)`
 
 ### Causal prediction filtering and holding-duration research
 
-Compare raw calibrated predictions, EMA/EWMA and causal Kalman filtering on the same folds. For binary probability filtering use bounded transformations such as clipped log-odds, fit process/measurement noise in training only and recalibrate the filtered output separately. For multiclass exits preserve a valid probability simplex. Evaluate Brier/log loss, calibration, false regime switches, delay around genuine reversals and net downstream utility; no smoothing with future data, no assumed improvement.
+Only in an approved optional filtering experiment, compare raw calibrated predictions, EMA/EWMA and causal Kalman filtering on the same folds. For binary probability filtering use bounded transformations such as clipped log-odds, fit process/measurement noise in training only and recalibrate the filtered output separately. For multiclass exits preserve a valid probability simplex. Evaluate Brier/log loss, calibration, false regime switches, delay around genuine reversals and net downstream utility; no smoothing with future data, no assumed improvement.
 
-Estimate holding duration first from empirical conditional distributions (by strategy, side, horizon and liquidity), then compare regression or survival/competing-risk models if supported. Separate entry-to-exit from reserve-to-release; include unfilled/cancelled candidates and right censoring, use a defined finite horizon and restricted mean survival time where appropriate. Do not use realized future duration in ranking. Report duration error, censoring coverage, calibration and estimated versus realized capital-time; missing or invalid estimates abstain. See 08 §6.
+If the conditional capital-time challenger is approved, estimate holding duration first from empirical conditional distributions (by strategy, side, horizon and liquidity), then compare regression or survival/competing-risk models if supported. Separate entry-to-exit from reserve-to-release; include unfilled/cancelled candidates and right censoring, use a defined finite horizon and restricted mean survival time where appropriate. Do not use realized future duration in ranking. Report duration error, censoring coverage, calibration and estimated versus realized capital-time; missing or invalid estimates abstain. See 08 §6.
 
 ## 5. Risk modeling (advisory, W12)
 
