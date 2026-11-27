@@ -74,7 +74,7 @@ It's looking for *opportunity*, not for a specific coin.
 This record is what makes retraining, debugging, and post-mortem analysis possible.
 It's also literally the training set for every model in the Learning phase.
 
-6. **Free/open data only.** No paid market data vendors, no paid news/sentiment APIs.
+6. **Free/open data and local models only.** No paid market data vendors, paid news/sentiment APIs or paid model inference.
    See §5 and `API_KEYS.md`.
 
 ## 3. Market Intelligence Layer
@@ -94,7 +94,7 @@ score, liquidity score, funding rate, open interest change, order book imbalance
 4. BTCUSDT   Score: 84
 ```
 
-The AI Service then evaluates the shortlist, not the full universe, each cycle.
+The scores above are illustrative, not calibrated probabilities or a prescribed composite. The AI Service evaluates a reproducible shortlist each cycle; compare simultaneous candidates with a bounded decision window, validated economic scores and independent risk reservations. See MODELING.md §7.1 and engineering/08 §6.
 
 ## 4. AI / ML Strategy
 
@@ -114,9 +114,7 @@ not one big model:
 symbols, long and short), features, labels, validation rules, the ship gate and model-governance rules, is in
 [`MODELING.md`](MODELING.md). This section stays the high-level strategy.
 
-Build order (once infra is ready): **regime → opportunity ranking → direction
-prediction → risk sizing → learning/meta**. Regime and ranking are simpler, lower risk
-of overfitting, and useful even before a direction-prediction model exists.
+Build order follows MODELING.md and engineering/11: verified data and labels → transparent factors and logistic/ridge baselines → causal statistical context and boosted challengers → calibrated barrier/net-return/duration estimates → validated ranking and risk-constrained allocation → shadow and paper approval. Capital-time efficiency is a ranking challenger, not a fixed hand-weighted score. See engineering/08 §6 for the canonical allocation contract. Model predictions remain advisory; free/local models only.
 
 **Note on deep learning vs. gradient boosting:** for tabular/engineered features —
 which is most of what this system produces — boosted trees (XGBoost/LightGBM) tend to

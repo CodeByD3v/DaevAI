@@ -399,7 +399,10 @@ all active symbols, long and short; tradability decided by a liquidity-based cos
 - [ ] Label replay: P(target before stop) per horizon and side with fees, slippage and funding; timeouts count as
       losses; realised return kept for expectancy
 - [ ] Baselines (logistic/ridge) and a purged, embargoed walk-forward validation harness (3+ folds, cost-stress)
-- [ ] Opportunity ranking model (LightGBM/XGBoost, calibrated, ranking objective across all symbols)
+- [ ] Opportunity ranking model (single-factor/logistic/ridge baselines, then LightGBM/XGBoost; calibrated where probabilistic; bounded simultaneous candidate cohorts across eligible symbols; compare net return, net R and capital-time efficiency)
+- [ ] Expected holding-time and capital-time consumption estimates; net expected-value rejection, ranked capital recycling and independent risk/reservation checks
+- [ ] Causal Kalman versus EMA/EWMA/raw-score ablations; OI reset and reference-distance feature experiments
+- [ ] Decision trace for all candidates (including rejected/counterfactual), probability/return/duration, costs, rank, reservations and outcome; capital utilization and profit per margin-hour
 - [ ] Direction/probability prediction model
 - [ ] Regime classifier
 - [ ] Risk/volatility sizing model
@@ -412,13 +415,14 @@ all active symbols, long and short; tradability decided by a liquidity-based cos
 - [ ] Model registry + versioning (`models/` — track what's deployed, when, and why)
 - [ ] Shadow mode: new models score alongside the live one before replacing it
 
-**Exit criteria:** a model beats the Phase 3 baseline strategy on the same backtest
-period, and continues to hold up in paper trading (not just backtest).
+**Phase 7 research policy (2026-11-27):** free/local statistical and ML models only; no paid model inference or paid data dependencies. Initial research 4h, existing paper control 1h. Capital-turnover is a hypothesis, not a promise of profit; see [`MODELING.md`](MODELING.md) §7.1 and [engineering/08](engineering/08_AI_ML_INTELLIGENCE_ARCHITECTURE.md). All new items are unimplemented research work; no new phases or live authorization.
+
+**Exit criteria:** a model beats no-trade, take-every-trade and Phase 3 controls on matched out-of-sample data with a positive cost-stressed confidence interval, and continues to hold up in isolated approved paper trading (not just backtest).
 
 ## Phase 8 — Learning Loop (later)
 **Goal:** Close the loop — the system improves from its own trade history.
 
-- [ ] Decision-audit trail is the training set (see `DESIGN.md` §2.5)
+- [ ] Decision-audit trail supplies timestamped training evidence (see `DESIGN.md` §2.5); distinguish actual execution from counterfactual outcomes; monitor probability calibration, return/duration errors, ranking and capital-time efficiency
 - [ ] Strategy/model performance tracking and ensemble re-weighting
 - [ ] Scheduled retraining pipeline
 - [ ] (Only after the above is trusted) explore RL for sizing/strategy selection

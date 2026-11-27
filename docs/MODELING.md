@@ -41,7 +41,7 @@ overridden by one.
 | Not collected | order-book depth, long/short ratios, basis, news | Dropped or deferred by decision; see ROADMAP gaps 6 and 10 and section 5 below. |
 
 Features from trades, liquidations and open interest need weeks to months of continuous collection before they
-are usable for training. Candle-only features can be trained on the backfilled year immediately.
+are usable for training. Candle-only features can be trained on the historical year only after P0-A quality rehabilitation and continuity/coverage checks; legacy UNKNOWN data is not verified. The already inspected Nov 2025–Nov 2026 interval is development data, not the prospective holdout.
 
 ## 4. Features
 
@@ -93,7 +93,7 @@ Direction models use the same replay, so labels never disagree with the backtest
 
 1. **Baselines:** logistic or ridge regression. Anything fancier must beat them.
 2. **Gradient boosting (LightGBM or XGBoost)** as the main model for opportunity ranking and direction
-   probability, calibrated with isotonic regression; ranking objective across symbols at each timestamp.
+   probability, calibrated on disjoint chronological data (compare sigmoid and isotonic when sample size supports it); ranking objective across eligible symbols at each decision timestamp.
 3. **Regime classifier:** hidden Markov model or clustering, or a small boosted classifier. Used to switch
    strategies off in unfavourable conditions.
 4. **Volatility and sizing model:** HAR or GARCH, or a quantile boosted model, feeding Phase 5 position sizing.
@@ -104,6 +104,16 @@ Direction models use the same replay, so labels never disagree with the backtest
 6. **Sequence models (LSTM or transformer):** only if boosted trees stop improving and there is enough data.
 7. **Reinforcement learning:** last (Phase 8), only for sizing or strategy selection, and only with costs in the reward.
 
+### 7.1 Capital-time opportunity research (2026-11-27)
+
+The X posts describing a Hyperliquid self-ranking desk ([user-supplied post](https://x.com/x_insider4/status/2125878284705525818)) and a Polymarket Quant Tree Turnover desk (user-supplied description, account pspspsps5) motivate an allocation hypothesis, not a proven strategy. Reported wallet profits, model authorship, trade attribution and claimed tree counts are not independently established. The binary-contract payoff formula is not interchangeable with perpetual-futures PnL. Do not copy the bot, leverage, 132 trees, learning rate, trading cadence or advertised returns.
+
+- Predict side-specific barrier outcomes, net return, downside and expected holding time using logistic/ridge and empirical baselines before boosted challengers; calibrate on disjoint chronological data. Retain TP/SL/timeout/liquidation outcomes separately; unresolved/ambiguous labels are not fabricated wins or losses.
+- Compare transparent single-factor, expected net return, net R, notional efficiency and capital-time efficiency ranks. A model-driven entry with non-positive or unavailable expected net edge abstains. The canonical score, cost accounting, bounded candidate cohorts, capital recycling and decision trace are specified in [08 §6](engineering/08_AI_ML_INTELLIGENCE_ARCHITECTURE.md#6-scanner-ranking-and-orchestration).
+- Compare raw scores, EMA/EWMA and causal Kalman estimates; never use future-aware smoothing. Recalibrate transformed probabilities. Research OI reset and reference-distance features using recorded timestamps and coverage; BBO/depth and cross-venue wallet features remain conditional.
+- First research horizon is 4h; existing 1h EMA paper control remains unchanged. Shorter horizons need execution evidence, not advertised holding times.
+- Free/local only: scikit-learn, NumPy, SciPy, statsmodels, LightGBM/XGBoost are candidates; verify licenses and hardware. No paid LLM/model inference, paid data, news or social API. Train offline; no production service dependency or model deployment until approved. See 07–10 and the active work packages in 11.
+
 ## 8. Validation rules
 
 - Chronological splits only (train, calibration, test). Random splits are not allowed.
@@ -112,8 +122,8 @@ Direction models use the same replay, so labels never disagree with the backtest
 - Metrics: AUC and Brier score for probabilities; expectancy, profit factor, drawdown and trade count after costs.
 - **Cost stress:** results must stay positive with fees and slippage raised (for example 1.5x).
 - Report results by regime, by horizon and by liquidity bucket, so a profit made only on thin symbols is visible.
-- **Ship gate:** a new model is written to the registry only if it beats (a) the take-every-trade baseline and
-  (b) the Phase 3 baseline strategy on the same period, with a positive cost-stressed confidence interval. A model
+- **Ship gate:** a new model is eligible for the approved serving registry only if it beats (a) the take-every-trade baseline and
+  (b) the Phase 3 baseline strategy and (c) no-trade on the same period, with a positive cost-stressed confidence interval. A model
   that fails the gate is rejected even if its accuracy looks good. (Mimir's own latest retrain was refused this
   way, per its write-up.)
 
@@ -151,7 +161,7 @@ Direction models use the same replay, so labels never disagree with the backtest
 
 ## 12. Open questions
 
-- Which horizons get models first (suggested: 15m to 4h, where our data is strongest)?
+- Initial 4h research and 1h paper control are distinct; which shorter horizons justify additional data and execution research?
 - Pooled model across all symbols or one per liquidity group? (Start pooled with symbol and liquidity features,
   compare against groups.)
 - Whether order-book aggregates (section 5) are worth collecting, once order-flow features can be tested.
