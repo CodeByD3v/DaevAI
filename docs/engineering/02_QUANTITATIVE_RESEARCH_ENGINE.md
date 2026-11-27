@@ -53,6 +53,10 @@ Repeat at 1h with distinct output path. Check deployed CLI help and run on a res
 
 For signed direction d in {+1,-1}, quantity q, executed entry E and exit X: gross executed PnL = d*q*(X-E); net = gross executed PnL - fees - signed funding paid. Slippage is already embedded in executed prices; measure separately relative to explicit reference prices and never subtract twice. R = net / initial cash risk (q*abs(E-stop)); preserve denominator at entry. MFE = max(0,max_t d*(P_t-E))*q and MAE = max(0,max_t -d*(P_t-E))*q over the holding path; normalize by initial risk. OHLC paths yield bounds/ambiguity, not exact excursions after intrabar exit. Store path resolution and completeness. Theoretical binary expectancy = p*W-(1-p)*L-C, break-even p=(L+C)/(W+L). At nominal W=1.5,L=1,C=.05 R, break-even is 42%; actual expiry and gap exits invalidate binary simplification. Use empirical mean net R and confidence intervals instead.
 
+### Initial research programme and stopping rule
+
+Use E00–E04 in [12](12_RESEARCH_PREREGISTRATION_PROTOCOL.md): reproduce the corrected EMA, test a small predeclared single-factor family and transparent trend/momentum/Donchian hypotheses, then logistic and ridge baselines. Record every result, including no edge. Do not build optional model layers or repeatedly expand the search to manufacture significance. At the registered trial cap or decision deadline, stop, report pass/fail/insufficient and require separate approval for a new hypothesis. A negative deterministic baseline does not prohibit simple offline ML.
+
 ## 3. Feature engine specification
 
 Keep existing `strategy.base.Bar` contract working. Add a versioned point-in-time feature provider rather than changing every strategy immediately. Every feature has name, version, parameters, units, lookback, required inputs, computation, availability timestamp and missingness policy. Compute incremental live features and batch historical features from equivalent definitions. UTC epoch milliseconds throughout. Use only closed bars and observations received/available by decision time, not revised future data. Preserve nulls and quality flags. Require warmup and contiguous history; don't forward-fill an unknown liquidation interval into zero. Cross-sectional features use eligible symbols at the decision time and explicit completeness/watermark policy.
@@ -102,11 +106,11 @@ Candidate score initially transparent and versioned: compare independent single-
 
 ### Capital-time research extension (2026-11-27)
 
-The canonical economic score and candidate cohort contract are in [08 §6](08_AI_ML_INTELLIGENCE_ARCHITECTURE.md#6-scanner-ranking-and-orchestration). Extend W06/P1-B attribution with decision-to-fill, reserve-to-release and fill-to-exit duration, time-integrated allocated margin/reservations, net PnL per margin-hour, exposure, turnover, unfilled/cancelled orders and capital freed. Separate hypothetical replay from actual fills. Report portfolio net PnL / total capital-time, not an unweighted average of trade ratios; zero denominator is undefined. Track concentration, slot utilization, missed opportunities and rejection reasons.
+The conditional capital-time allocation score and candidate cohort contract are in [08 §6](08_AI_ML_INTELLIGENCE_ARCHITECTURE.md#6-scanner-ranking-and-orchestration). Extend W06/P1-B attribution with decision-to-fill, reserve-to-release and fill-to-exit duration, time-integrated allocated margin/reservations, net PnL per margin-hour, exposure, turnover, unfilled/cancelled orders and capital freed. Separate hypothetical replay from actual fills. Report portfolio net PnL / total capital-time, not an unweighted average of trade ratios; zero denominator is undefined. Track concentration, slot utilization, missed opportunities and rejection reasons.
 
 W09/P1-C: causal distance to a prior reference (Donchian/reference open/VWAP as applicable), volatility and signed-volume proxy, OI change/reset candidate (sample-aware, no inference of individual whale identity), funding known at decision, cross-sectional relative strength. Order-book state is not collected and must not be synthesized. Use 4h initial research, 1h paper control unchanged.
 
-W10/P1-D/E: preregister matched comparisons of arrival-order/deterministic baseline, single-factor ranking, calibrated logistic/boosted probability, expected net return, net R/notional efficiency, capital-time efficiency, and causal filtering ablations. Use shared portfolio simulation with the same costs, risk and capital, no-trade/take-all/EMA controls, chronological folds, registered trial budget and prospective holdout. Do not infer strategy profitability from the source posts or speed of recycling.
+W10/P1-D/E: subject to the staged approval and trial cap in 12, preregister matched comparisons of arrival-order/deterministic baseline, single-factor ranking, calibrated logistic/boosted probability, expected net return, net R/notional efficiency, capital-time efficiency, and causal filtering ablations. Use shared portfolio simulation with the same costs, risk and capital, no-trade/take-all/EMA controls, chronological folds, registered trial budget and prospective holdout. Do not infer strategy profitability from the source posts or speed of recycling.
 
 ## 5. Strategy hypotheses and common contract
 
@@ -144,7 +148,7 @@ Proposed screening floors (owner approval required): positive out-of-sample net 
 
 ## 7. ML progression (Phase 7 alignment)
 
-Start logistic/ridge models, then LightGBM/XGBoost ranking/classification, then regime/volatility models; compare sequence/foundation models and ensembles only when simpler baselines beaten. Existing MODELING plan specifies target-before-stop labels with timeout negative and realized net return retained. Use identical replay semantics and separate ambiguous outcomes; label availability is exit/expiry, not entry. Additional targets: forward net returns, MAE quantiles, volatility and ranking. Probability calibration on separate chronological data (Brier score, reliability curve); evaluate net economic performance not accuracy alone. Registry tracks model, features, training data, validation and rollback. Shadow inference logs predictions without trading, drift and data quality; no self-modification or uncontrolled retraining. Risk rules cannot be overridden.
+Start logistic/ridge models under the E00–E04 budget. One boosted family is conditional on a credible simpler development reference and specific incremental hypothesis. Regime/volatility, filtering, duration, sequence/foundation models and ensembles are optional residual-problem experiments, not sequential obligations. See 12. Existing MODELING plan specifies target-before-stop labels with timeout negative and realized net return retained. Use identical replay semantics and separate ambiguous outcomes; label availability is exit/expiry, not entry. Additional targets: forward net returns, MAE quantiles, volatility and ranking. Probability calibration on separate chronological data (Brier score, reliability curve); evaluate net economic performance not accuracy alone. Registry tracks model, features, training data, validation and rollback. Shadow inference logs predictions without trading, drift and data quality; no self-modification or uncontrolled retraining. Risk rules cannot be overridden.
 
 ## 8. Implementation acceptance checklist
 
@@ -152,7 +156,7 @@ Start logistic/ridge models, then LightGBM/XGBoost ranking/classification, then 
 - [ ] DAI accuracy/durability gates closed or explicitly qualified; no mislabeled data in research.
 - [ ] Shared features deterministic, causal, gap-aware and versioned.
 - [ ] Candidate scanner logs reasons and reproducible point-in-time universe.
-- [ ] Three initial hypotheses plus EMA control tested using identical assumptions.
+- [ ] Approved initial hypotheses plus EMA control tested under the registered budget; pass/fail/insufficient and stopped trials recorded.
 - [ ] Experiment registry captures all trials, splits, provenance and failures.
 - [ ] Fold leakage tests, cost stresses, clustered uncertainty and parameter stability documented.
 - [ ] Research promotion gate reviewed; rejected candidates do not enter production paper automatically.

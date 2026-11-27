@@ -89,32 +89,29 @@ Following the best idea in the Mimir write-up: **P(target reached before stop)**
 
 Direction models use the same replay, so labels never disagree with the backtester.
 
-## 7. Models, in build order
+## 7. Models: evidence-driven research tiers
 
-1. **Baselines:** logistic or ridge regression. Anything fancier must beat them.
-2. **Gradient boosting (LightGBM or XGBoost)** as the main model for opportunity ranking and direction
-   probability, calibrated on disjoint chronological data (compare sigmoid and isotonic when sample size supports it); ranking objective across eligible symbols at each decision timestamp.
-3. **Regime classifier:** hidden Markov model or clustering, or a small boosted classifier. Used to switch
-   strategies off in unfavourable conditions.
-4. **Volatility and sizing model:** HAR or GARCH, or a quantile boosted model, feeding Phase 5 position sizing.
-5. **Foundation-model candidates, benchmarked and not assumed:** Kronos (finance-specific, MIT, sizes 4.1M to
-   499M parameters, 512 or 2048 bars of context), Chronos-Bolt, TimesFM, TabFM, TabPFN. Use zero-shot forecasts as
-   extra *features* first and keep one only if it improves results after costs on later data. Pretraining may
-   overlap our test period, so evaluate only on data after the model's training cutoff. Details in `DESIGN.md` §4.
-6. **Sequence models (LSTM or transformer):** only if boosted trees stop improving and there is enough data.
-7. **Reinforcement learning:** last (Phase 8), only for sizing or strategy selection, and only with costs in the reward.
+The [research pre-registration protocol](engineering/12_RESEARCH_PREREGISTRATION_PROTOCOL.md) governs experiment authorization, trial budgets, stopping and holdout access. No demonstrated edge exists yet; the model list is a capability catalogue, not a build commitment.
+
+1. **Mandatory infrastructure:** corrected replay (mark liquidation, settled funding, realistic costs), causal features, labels, experiment registry and walk-forward validation.
+2. **Initial research:** E00 corrected EMA control; E01 single-factor tests; E02 transparent Donchian/trend/momentum hypotheses; E03 logistic barrier classifier; E04 ridge net-return regression. Begin with minimal candle features; calibrate probabilities on disjoint chronological data. Offline ML need not wait for deterministic profitability.
+3. **Conditional challengers:** E05 one boosted family (LightGBM or XGBoost), E06 cross-sectional allocation and capital-time ranking. Require a predeclared unresolved research question and credible development evidence from a simpler reference, with a separate incremental trial budget. No mandatory implementation of both libraries or all targets.
+4. **Optional research:** E07 statistical context (EWMA/causal rules first; GARCH, HAR, HMM, Kalman, survival models only for specific residual deficiencies), foundation forecasts (Kronos, Chronos-Bolt, TimesFM, TabFM, TabPFN), local external intelligence, sequence models and RL. Each needs incremental benefit, data/compute/license checks and approval. No model is assumed useful; no unrestricted live exploration.
 
 ### 7.1 Capital-time opportunity research (2026-11-27)
 
-The X posts describing a Hyperliquid self-ranking desk ([user-supplied post](https://x.com/x_insider4/status/2125878284705525818)) and a Polymarket Quant Tree Turnover desk (user-supplied description, account pspspsps5) motivate an allocation hypothesis, not a proven strategy. Reported wallet profits, model authorship, trade attribution and claimed tree counts are not independently established. The binary-contract payoff formula is not interchangeable with perpetual-futures PnL. Do not copy the bot, leverage, 132 trees, learning rate, trading cadence or advertised returns.
+The X posts describing a Hyperliquid self-ranking desk ([user-supplied post](https://x.com/x_insider4/status/2125878284705525818)) and a Polymarket Quant Tree Turnover desk (user-supplied description, account pspspsps5) are historical sources of an allocation hypothesis, not a proven strategy or a reason to prioritize implementation. Reported wallet profits, model authorship, trade attribution and claimed tree counts are not independently established. The binary-contract payoff formula is not interchangeable with perpetual-futures PnL. Do not copy the bot, leverage, 132 trees, learning rate, trading cadence or advertised returns.
 
 - Predict side-specific barrier outcomes, net return, downside and expected holding time using logistic/ridge and empirical baselines before boosted challengers; calibrate on disjoint chronological data. Retain TP/SL/timeout/liquidation outcomes separately; unresolved/ambiguous labels are not fabricated wins or losses.
-- Compare transparent single-factor, expected net return, net R, notional efficiency and capital-time efficiency ranks. A model-driven entry with non-positive or unavailable expected net edge abstains. The canonical score, cost accounting, bounded candidate cohorts, capital recycling and decision trace are specified in [08 §6](engineering/08_AI_ML_INTELLIGENCE_ARCHITECTURE.md#6-scanner-ranking-and-orchestration).
-- Compare raw scores, EMA/EWMA and causal Kalman estimates; never use future-aware smoothing. Recalibrate transformed probabilities. Research OI reset and reference-distance features using recorded timestamps and coverage; BBO/depth and cross-venue wallet features remain conditional.
+- Primary selection and evaluation use net economic performance under matched risk and capital. Capital-time efficiency is a secondary diagnostic and conditional allocation challenger; compare only preregistered variants against a simpler reference. A model-driven entry with non-positive or unavailable expected net edge abstains. The canonical score, cost accounting, bounded candidate cohorts, capital recycling and decision trace are specified in [08 §6](engineering/08_AI_ML_INTELLIGENCE_ARCHITECTURE.md#6-scanner-ranking-and-orchestration).
+- Only if an approved residual problem warrants a filtering experiment, compare raw scores, EMA/EWMA and causal Kalman estimates; never use future-aware smoothing. Recalibrate transformed probabilities. Research OI reset and reference-distance features using recorded timestamps and coverage; BBO/depth and cross-venue wallet features remain conditional.
 - First research horizon is 4h; existing 1h EMA paper control remains unchanged. Shorter horizons need execution evidence, not advertised holding times.
 - Free/local only: scikit-learn, NumPy, SciPy, statsmodels, LightGBM/XGBoost are candidates; verify licenses and hardware. No paid LLM/model inference, paid data, news or social API. Train offline; no production service dependency or model deployment until approved. See 07–10 and the active work packages in 11.
 
 ## 8. Validation rules
+
+The protocol in engineering/12 is binding: freeze primary endpoint, trial cap, statistical family, adjustment, selection rule and prospective evaluation before access. Record failed and abandoned trials. A failed or insufficient result does not authorize an automatic escalation to a more complex model.
+
 
 - Chronological splits only (train, calibration, test). Random splits are not allowed.
 - **Purge and embargo** around split boundaries so outcome windows of nearby samples cannot leak.
@@ -157,7 +154,7 @@ The X posts describing a Hyperliquid self-ranking desk ([user-supplied post](htt
 3. Phase 3 backtester with the label replay and the baseline strategy.
 4. Backfill repair option and `tools/audit_gaps.py` (ROADMAP gaps 2 and 3), so training data is trustworthy.
 5. Phase 4 and 5 (signals, paper trading, risk limits).
-6. Phase 7 in the order of section 7, one model at a time, each through the section 8 gate.
+6. Offline research follows section 7 and engineering/12 once applicable corrected data/label gates pass. Integration requires the separate financial durability, risk, parity, resource and promotion gates. Conditional/optional models may remain unbuilt.
 
 ## 12. Open questions
 

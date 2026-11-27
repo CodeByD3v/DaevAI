@@ -385,39 +385,36 @@ daily loss in either backtest or paper trading.
 errors and an audit trail that fully explains every order.
 
 ## Phase 7 — AI Layer
-**Goal:** Train and integrate models using the data collected by every earlier phase.
+**Goal:** Establish whether a reproducible net trading edge exists, then integrate only evidence-qualified models.
 
 Full plan, decisions and rules: [`MODELING.md`](MODELING.md) (scope decided Nov 2 2026: all horizons,
 all active symbols, long and short; tradability decided by a liquidity-based cost model, not a symbol list).
 
-- [ ] Feature Service (trend, momentum, volatility, volume anomaly, liquidity, funding, OI change, liquidation
-      pressure, relative strength vs BTC/ETH, strength score, signed-volume order flow, Kyle's lambda,
-      cross-impact from BTC/ETH flow). Order-book imbalance only if the aggregate-on-arrival option is built
-      (not collected today)
-- [ ] Candidate structure features (order blocks, fair value gaps, liquidity sweeps), tested in the backtester,
+- [ ] Mandatory causal feature/label infrastructure: minimal candle trend, momentum, volatility, volume and cost/eligibility features; additional funding, OI, liquidation, relative-strength and order-flow families only with coverage and an approved hypothesis. Order-book imbalance conditional on an approved collection design (not collected today)
+- [ ] Optional candidate structure features (order blocks, fair value gaps, liquidity sweeps), tested in the backtester,
       adopted only on evidence
 - [ ] Label replay: P(target before stop) per horizon and side with fees, slippage and funding; timeouts count as
       losses; realised return kept for expectancy
-- [ ] Baselines (logistic/ridge) and a purged, embargoed walk-forward validation harness (3+ folds, cost-stress)
-- [ ] Opportunity ranking model (single-factor/logistic/ridge baselines, then LightGBM/XGBoost; calibrated where probabilistic; bounded simultaneous candidate cohorts across eligible symbols; compare net return, net R and capital-time efficiency)
-- [ ] Expected holding-time and capital-time consumption estimates; net expected-value rejection, ranked capital recycling and independent risk/reservation checks
-- [ ] Causal Kalman versus EMA/EWMA/raw-score ablations; OI reset and reference-distance feature experiments
+- [ ] Pre-registered E00–E04 programme: corrected EMA, single-factor, transparent strategies, logistic/ridge and purged, embargoed walk-forward validation (3+ folds, cost stress); trial cap, primary metric, multiplicity and holdout rules in [engineering/12](engineering/12_RESEARCH_PREREGISTRATION_PROTOCOL.md)
+- [ ] Conditional E05/E06: one boosted challenger and/or bounded opportunity ranking only if simpler development evidence and a registered incremental hypothesis warrant it; net return/risk-matched utility primary, capital-time a secondary challenger
+- [ ] Mandatory positive net-edge rejection for model entries and independent risk/reservation checks; conditional duration/capital-time estimates and capital recycling only if E06 is approved
+- [ ] Optional E07 filtering and additional feature experiments (causal Kalman versus EMA/EWMA/raw, OI reset, reference distance) only for a documented residual need
 - [ ] Decision trace for all candidates (including rejected/counterfactual), probability/return/duration, costs, rank, reservations and outcome; capital utilization and profit per margin-hour
-- [ ] Direction/probability prediction model
-- [ ] Regime classifier
-- [ ] Risk/volatility sizing model
-- [ ] Foundation-model bake-off as extra features (Kronos, Chronos-Bolt, TimesFM, TabFM, TabPFN), evaluated only
+- [ ] Initial direction/probability baseline (E03); more complex prediction heads conditional
+- [ ] Optional regime classifier beyond causal rule baseline
+- [ ] Optional statistical risk/volatility sizing challenger; deterministic Phase 5 constraints mandatory
+- [ ] Optional foundation-model bake-off as extra features (Kronos, Chronos-Bolt, TimesFM, TabFM, TabPFN), evaluated only
       on data after each model's training cutoff
-- [ ] Ship gate: a model is registered only if it beats the take-all baseline and the Phase 3 baseline strategy
+- [ ] Ship gate: a model enters the approved serving registry only if it beats no-trade, the take-all baseline and the Phase 3 baseline strategy
       with a positive cost-stressed confidence interval
 - [ ] Model governance: feature manifest contract, no zero-filling, abstain-never-fabricate, SHA-256 verified
       artifacts, honest per-model health report
 - [ ] Model registry + versioning (`models/` — track what's deployed, when, and why)
 - [ ] Shadow mode: new models score alongside the live one before replacing it
 
-**Phase 7 research policy (2026-11-27):** free/local statistical and ML models only; no paid model inference or paid data dependencies. Initial research 4h, existing paper control 1h. Capital-turnover is a hypothesis, not a promise of profit; see [`MODELING.md`](MODELING.md) §7.1 and [engineering/08](engineering/08_AI_ML_INTELLIGENCE_ARCHITECTURE.md). All new items are unimplemented research work; no new phases or live authorization.
+**Phase 7 research policy (2026-11-27):** free/local statistical and ML models only; no paid model inference or paid data dependencies. Initial research 4h, existing paper control 1h. Capital-turnover is a conditional allocation challenger, not the organizing objective or a promise of profit; see [`MODELING.md`](MODELING.md) §7.1 and [engineering/08](engineering/08_AI_ML_INTELLIGENCE_ARCHITECTURE.md). All new items are unimplemented research work; conditional/optional items can be formally rejected or deferred and are not exit requirements. No demonstrated edge yet. No new phases or live authorization.
 
-**Exit criteria:** a model beats no-trade, take-every-trade and Phase 3 controls on matched out-of-sample data with a positive cost-stressed confidence interval, and continues to hold up in isolated approved paper trading (not just backtest).
+**Exit criteria:** mandatory research/governance gates pass and a model beats no-trade, take-every-trade and Phase 3 controls on matched out-of-sample data with a positive cost-stressed confidence interval, and continues to hold up in isolated approved paper trading (not just backtest).
 
 ## Phase 8 — Learning Loop (later)
 **Goal:** Close the loop — the system improves from its own trade history.
@@ -443,7 +440,7 @@ Full specification: `docs/FRONTEND.md` (backend in `dashboard/`, frontend in `we
 Don't start a phase's "fun" parts (e.g. training a prediction model) until the
 previous phase's exit criteria are actually met. Skipping ahead here is the single
 most common reason these projects fail — a great model trained on an unproven data
-pipeline is not actually great, it's untested.
+pipeline is not actually great, it's untested. Offline exploratory baseline ML may begin after the applicable corrected data, label and validation gates pass; deterministic profitability is not a prerequisite. Integration and deployment still require their separate gates. A negative research result is valid, not permission to advance an unqualified model.
 
 ---
 

@@ -20,7 +20,7 @@ flowchart TD
  G --> F
  H[External intelligence verified events] --> F
  F --> Q[Net expected edge gate]
- Q --> I[Bounded candidate ranking and capital-time allocation]
+ Q --> I[Validated net utility ranking; optional allocation challenger]
  I --> J[Deterministic portfolio risk and reservation]
  J --> K[Paper or authorized execution]
  K --> L[Outcomes and attribution]
@@ -81,24 +81,30 @@ Use separate typed payloads for regime/volatility/ranking where fields do not ap
 
 ## 5. Model development sequence
 
+The [pre-registration protocol](12_RESEARCH_PREREGISTRATION_PROTOCOL.md) is binding; steps 4–6 are conditional/optional, not a mandatory build order. Stop at the registered budget if the edge is unsupported.
+
 1. Fix data and simulator; preserve EMA control and establish matched no-skill/take-every-trade baselines.
 2. Build features and chronological datasets; research deterministic breakout/trend/cross-sectional hypotheses, statistical regime and volatility baselines.
-3. Train logistic/ridge models; report calibration and out-of-sample net return. Compare LightGBM/XGBoost one at a time, calibrate on disjoint chronological period (isotonic only if enough samples; compare sigmoid calibration).
-4. Add barrier/return/downside predictions and cross-sectional rank; test marginal contribution via matched ablations. No majority vote or unvalidated ensemble.
-5. Benchmark Kronos and other forecasting challengers: check exact artifact/license, training cutoff, context length, sampling/horizon, compute profile. Use genuinely post-cutoff prospective data if overlap uncertain. Compare MAE/quantile coverage and incremental economic benefit; zero-shot outputs as optional features first. Avoid inference on every tick or every symbol.
+3. Train logistic/ridge models; report calibration and out-of-sample net return. Only with a registered incremental hypothesis and credible simpler reference, compare one LightGBM or XGBoost family, calibrate on disjoint chronological period (isotonic only if enough samples; compare sigmoid calibration).
+4. Add extra prediction heads and cross-sectional rank only for an approved residual need; test marginal contribution via matched ablations. No majority vote or unvalidated ensemble.
+5. Optional: benchmark Kronos and other forecasting challengers only after a justified residual need: check exact artifact/license, training cutoff, context length, sampling/horizon, compute profile. Use genuinely post-cutoff prospective data if overlap uncertain. Compare MAE/quantile coverage and incremental economic benefit; zero-shot outputs as optional features first. Avoid inference on every tick or every symbol.
 6. External intelligence (09) only after numerical baseline; isolated enrichment and ablation. Sequence models (TCN/LSTM/transformer) only if boosted models plateau with sufficient data. RL last and limited to sizing/selection research, costs in reward and deterministic risk constraints; no unrestricted live exploration.
 
 ## 6. Scanner, ranking and orchestration
 
 All-active collection stays unchanged. Eligibility uses status, freshness, warmup, liquidity and estimated costs. Lightweight features for all eligible assets; more expensive inference for shortlisted candidates using reproducible filters. Candidate strategies remain independently versioned, with no hidden strategy replacement. Rank by validated expected net utility, uncertainty and exposure impact (not arbitrary model confidence); subtract costs only once depending on target definition. Compare ranking against single-factor baseline, top-k net returns, turnover, concentration, calibration and regime/liquidity slices. Portfolio optimizer is optional later; hard constraints on aggregate exposure, leverage, loss, margin and concurrent reservations remain independent. Zero candidates is valid. Model unavailable: block affected candidate or use explicit approved fallback; never disable risk or protective exits.
 
-### 6.1 Economic score and allocation contract (canonical, research only)
+### 6.1 Economic eligibility and conditional capital-time challenger (canonical, research only)
 
-Source motivation: the user-supplied X Hyperliquid desk post and Polymarket Quant Tree Turnover description (MODELING.md §7.1). No advertised performance or model attribution is accepted as evidence. Use conventional local gradient boosting, not a paid LLM. For binary boosting, additive log-odds F(x)=F0+eta*sum(tree_m(x)); sigmoid(F) is a probability estimate requiring calibration, not independent majority votes. Tree count and learning rate are selected only from training/validation.
+Historical hypothesis sources only: the user-supplied X Hyperliquid desk post and Polymarket Quant Tree Turnover description (MODELING.md §7.1). Neither determines engineering priority. No advertised performance or model attribution is accepted as evidence. Use conventional local gradient boosting, not a paid LLM. For binary boosting, additive log-odds F(x)=F0+eta*sum(tree_m(x)); sigmoid(F) is a probability estimate requiring calibration, not independent majority votes. Tree count and learning rate are selected only from training/validation.
 
 For candidate i at a fixed decision-time sizing reference, define mutually exclusive terminal outcomes k (TP, SL, timeout, liquidation, other defined exit) with calibrated probabilities p_k and conditional net PnL estimates. E[net PnL_i] = sum_k p_k * E[net PnL_i | k]. A direct net-return regression is a challenger, not an extra amount to add to the same expectation. Unresolved, ambiguous and censored outcomes retain their status; use a declared censoring/ambiguity policy, never fabricate probabilities or fills. Net PnL includes round-trip fees, signed funding and realistic execution costs exactly once. Missing required inputs, invalid/non-finite estimates or non-positive expected net edge mean abstain for model-driven entries.
 
+Primary eligibility is positive estimated net edge with valid inputs, and independent deterministic portfolio risk constraints. The reference ranking is expected net return/utility at a matched sizing and risk budget, evaluated by net portfolio economics. Capital-time is a secondary diagnostic and a conditional E06 allocation challenger, not the primary objective. No duration predictor, recycling engine or extra orchestration is required for E00–E04.
+
 Define capital-time score S_i = E[net PnL_i] / E[integral from reserve to release of C_i(t) dt], where C_i(t) is committed margin/reserved capital in USD and t is in hours (score per hour). Constant allocation approximation: E[net PnL] / (margin * expected holding hours), only when reservation delay/release timing is negligible or modeled. Estimate the denominator jointly where capital varies; do not substitute future observed duration or average individual profit/time ratios. Handle unfilled and partial orders, cancellation, margin release and censoring explicitly. Reject zero/negative/non-finite capital-time. Compare net return, net R, net/notional, simple factor and uncertainty-aware alternatives at matched leverage/risk. Faster turnover is not inherently better; no forced reinvestment, artificial duration floor tuning or leverage escalation to improve scores.
+
+The ratio is sensitive to error in both numerator and denominator, especially small durations and underestimated fees. Before E06 evaluation, register denominator support and rejection rules, joint estimation/uncertainty treatment, turnover and cost-stress scenarios, and a paired portfolio comparison against the simpler rank at identical capital/risk. Require positive incremental net portfolio performance under the registered confidence and risk gates; faster turnover or a larger score alone cannot pass. If unsupported, omit the ranker.
 
 Candidate cohorts: group by decision timestamp/horizon, point-in-time eligible universe, a predeclared bounded watermark/deadline and stable tie-break (e.g. symbol/strategy/side IDs). Freeze features as known at decision; log missing/late candidates, never use future events to rerank or place retroactive orders. Recheck freshness, margin, open positions, pending reservations, aggregate stop-risk, gross exposure, correlation and drawdown atomically before each allocation. Start with deterministic greedy allocation under independent risk; constrained optimization is optional after evidence. Resolve competing strategy/side intents for the same symbol by a versioned policy. Capital release triggers reassessment only for fresh eligible candidates; cash is valid. No score overrides hard risk or existing protective exits.
 
@@ -106,7 +112,7 @@ Decision trace: cohort ID, decision cutoff, candidate and strategy IDs/version, 
 
 ### 6.2 Phase 7 build and ownership
 
-Reuse P1 feature/label/replay/validation work; research logistic/ridge and empirical baselines, statistical context (EWMA/GARCH/HMM/Kalman), boosted challengers, calibrated barrier/return/duration/downside predictions, expected-edge gate, ranking, allocation and governance. Foundation models and external signals are optional later ablations. P2-C owns independent risk and reservations; P3 owns execution parity; Phase 8 owns controlled retraining/drift; Phase 9 exposes read-only rank/coverage/decision traces. Offline research is permitted once its data/label gates pass; shadow or paper integration requires the separate safety, parity, resource and promotion gates in 10/11. No paid inference, subscriptions or production training. Train locally with free libraries; verify checkpoint licenses and compute before adopting optional pretrained models.
+Reuse P1 feature/label/replay/validation work and E00–E04 logistic/ridge/empirical baselines. Expected-edge eligibility, independent risk and traceability remain mandatory for integrated model entries. Boosting, ranking, duration/downside and allocation are conditional; statistical context beyond simple references, foundation models and external signals are optional residual-problem ablations under protocol 12. P2-C owns independent risk and reservations; P3 owns execution parity; Phase 8 owns controlled retraining/drift; Phase 9 exposes read-only rank/coverage/decision traces. Offline research is permitted once its data/label gates pass; shadow or paper integration requires the separate safety, parity, resource and promotion gates in 10/11. No paid inference, subscriptions or production training. Train locally with free libraries; verify checkpoint licenses and compute before adopting optional pretrained models.
 
 ## 7. Deployment boundaries and usability
 
