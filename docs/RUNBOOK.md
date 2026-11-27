@@ -110,12 +110,92 @@ mypy --explicit-package-bases market/candles.py market/events.py market/market_s
 python -m pytest tests/ -v
 ```
 
-For the 2026-11-26 P0-A implementation, those scoped lint/type checks passed and
-the full suite reported 515 passed, 6 skipped. The broader `ruff check .` and
+Opt-in PostgreSQL integration tests (release gate) need an isolated, already-migrated
+database. Never point them at production, and do not reuse the dummy `test`
+credentials above. In PowerShell:
+
+```powershell
+$env:DATABASE_URL = "postgresql+asyncpg://<user>:<password>@localhost:<port>/<isolated_db>"
+$env:DAEVAI_RUN_DB_TESTS = "1"
+python -m pytest tests/ -v
+Remove-Item Env:DAEVAI_RUN_DB_TESTS
+Remove-Item Env:DATABASE_URL
+```
+
+Targeted regression for the review fixes:
+
+```powershell
+python -m pytest tests/test_p0a_review_fixes.py -v
+```
+
+The candle-quality upsert precedence is enforced in SQL and is verified only by the
+opt-in PostgreSQL tests, so the release gate must run them. Those tests also expect
+the current day's `trades` partition to exist (see "Partition coverage" below).
+
+### Test evidence (historical records)
+
+Each entry is a point-in-time record from the environment named. Counts differ
+because the suites, test files, databases and PostgreSQL versions differ; they are
+not comparable with one another and none supersedes another.
+
+| Record | Environment | Result |
+|---|---|---|
+| 2026-11-26, P0-A implementation as first reported in this Runbook | Author's local run | Scoped lint/type checks passed; full suite 515 passed, 6 skipped |
+| Independent review of the supplied tree | Linux, PostgreSQL 16 scratch database | 543 passed, 8 skipped (database URL set); 550 passed, 1 skipped with `DAEVAI_RUN_DB_TESTS=1` |
+| After review fixes (guard order, guarded downgrade, rollback tests) | Linux, PostgreSQL 16 scratch database | 546 passed, 9 skipped; 554 passed, 1 skipped with `DAEVAI_RUN_DB_TESTS=1` |
+| Rollback release (pre-P0-A tree plus compatibility patch) | Linux, PostgreSQL 16 scratch database at head `f4a1c9d2e730` | 504 passed, 8 skipped; 511 passed, 1 skipped with `DAEVAI_RUN_DB_TESTS=1` |
+| Latest verified local run (owner) | Local PostgreSQL 18.6, UTF8, Alembic head `f4a1c9d2e730`, imported database `daevai_aws_import` | Targeted regression: 3 passed, 1 skipped. Full standard suite: 551 passed, 8 skipped. PostgreSQL-enabled suite: 558 passed, 1 failed, 0 skipped |
+
+The one failure in the latest PostgreSQL-enabled run was missing current-day `trades`
+partition coverage in the local imported database `daevai_aws_import`, whose
+collector is inactive. This is an environmental readiness issue, not an observed
+P0-A regression. A successful rerun against a prepared database (current-day
+partitions present) remains pending and is recorded as such until it is run.
+
+The broader `ruff check .` and
 `mypy --explicit-package-bases market/ core/ shared/ tests/ tools/` commands still
 report findings in unrelated legacy files; counts and the affected file groups are
 recorded in `docs/engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md` §12. Do not
 describe the repository-wide checks as clean until that backlog is resolved.
+
+### Partition coverage is independent of the Alembic revision
+
+Daily `trades` partitions (and monthly `candles` partitions) are created by
+partition maintenance, not by migrations. A database can be at the Alembic head and
+still lack today's `trades` partition, for example an imported copy whose collector
+is inactive. Running `alembic upgrade head` when the database is already at head
+does nothing and does not recreate missing daily partitions.
+
+To prepare an isolated database for the PostgreSQL tests, call the existing helper
+`storage.partitions.ensure_future_partitions()`. It is idempotent, creates only missing
+partitions and runs no retention. Do not start the full collector just to create
+partitions: its storage service also runs retention maintenance (`trades_retention`)
+and live collection, neither of which is wanted on a test copy.
+
+```powershell
+@'
+import asyncio
+from core.config import get_config
+from core.database import Database
+from storage.partitions import ensure_future_partitions
+
+async def main():
+    db = Database(get_config().resolved_database_url)
+    await db.start()
+    try:
+        async with db.session() as session:  # commits on exit
+            for table in ("candles", "trades"):
+                print(table, await ensure_future_partitions(session, table=table, months_ahead=2))
+    finally:
+        await db.stop()
+
+asyncio.run(main())
+'@ | python -
+```
+
+Run it only against the isolated database named by `DATABASE_URL`, then rerun the
+PostgreSQL-enabled suite. The helper covers today plus its look-ahead window; it does not
+backfill past days.
 
 Then unset those test env vars so your real `.env` values take over:
 ```powershell
@@ -517,6 +597,89 @@ queue and restart it later; finished work is kept.
 
 ## Phase 4.1 P0-A rollout
 
+### Deployment status
+
+| Gate | Status |
+|---|---|
+| Production backup (verified readable) | Pending |
+| Restore rehearsal on an isolated instance | Pending |
+| ARM/Linux resource qualification on a representative host | Pending |
+| Complete rollback qualification (startup, restored-position protection, entry behaviour) | Pending |
+| Successful PostgreSQL-enabled suite on a prepared database | Pending |
+| AWS deployment | Pending (not authorised) |
+
+### Readiness terms
+
+Four different conditions are used below; all follow the configured
+`PAPER_TIMEFRAME` (currently `1h`; check the deployed `.env`, do not assume).
+
+- **Minimum warm-up:** 27 contiguous `COMPLETE` bars on `PAPER_TIMEFRAME` (the EMA baseline minimum).
+- **Target warm-up:** 120 closed `PAPER_TIMEFRAME` bars, which `--profile paper-warmup` requests.
+- **Startup live 1m readiness gate:** per-symbol, cleared only after the startup handoff
+  completes and that symbol has a verified live 1m candle. It concerns the 1m stream, not
+  strategy history.
+- **Historical strategy warm-up readiness:** the symbol has at least the minimum trailing
+  contiguous `COMPLETE` strategy bars. `UNKNOWN` and `INCOMPLETE` bars break the run.
+
+A symbol takes new paper entries only when both the live 1m gate and historical warm-up
+readiness hold.
+
+### Order of operations
+
+Schema first, then data repair. The backfill writes the new columns, so it cannot run
+before the migration, and paper warm-up is read only at service start.
+
+1. Verified backup, restore rehearsal and ARM/Linux resource qualification (below). All pending.
+2. **Deployment activation** at a planned 4h boundary (+5 min): stop the service, apply the
+   migration, start the service. Record this UTC time as the *deployment activation time*.
+   Every stored candle is `UNKNOWN`, so entries stay blocked and open positions stay
+   protected. Startup recovery will probably report `candle_recovery_partial` (the REST
+   budget is about 2 units per symbol); each symbol's live 1m gate clears on a verified live
+   1m close.
+3. **Rehabilitation.** Choose the cutoff at deployment time: the most recent completed
+   `PAPER_TIMEFRAME` boundary in UTC at or before the moment the job starts. Keep that
+   `--end` fixed for every resumption of the same checkpoint. If the cutoff would have to
+   change, start a new checkpoint. Run the paper-warmup backfill with the collector running,
+   `--max-request-weight` and a checkpoint; repeat the same command to resume.
+4. **Verify current trailing coverage.** After the backfill, check the report's
+   insufficient-warm-up list and `deavai-status`: each symbol intended to trade needs the
+   minimum trailing contiguous `COMPLETE` bars, running through the latest closed bar (the
+   live collector supplies bars after the cutoff). Live collection also rebuilds this
+   history on its own: once a running symbol has accumulated the minimum clean bars its
+   strategy state is ready without a restart.
+5. **Second restart: conditional.** Restart only if step 4 shows verified coverage that a
+   restart would load and the running service would not already have, and only at a planned
+   4h boundary (+5 min). If coverage is not verified, do not restart: resume the backfill
+   with a new cutoff and checkpoint, or wait for live bars.
+6. Verify with `deavai-status` and the first recovery report.
+
+A runtime socket gap leaves that symbol's `PAPER_TIMEFRAME` bar `INCOMPLETE`, and there
+is no live repair. The symbol's entries resume after a repair backfill plus the restart
+described above, or after the minimum number of new clean bars (27 hours at the `1h`
+default; 4.5 days if the deployment uses `4h`). Before the migration, do not look for
+`quality` values: the column does not exist yet. Use `tools/audit_gaps.py` and the existing
+`stream_gaps` rows (liquidation-stream disconnects only before P0-A) for pre-migration
+reconnect evidence. After activation, count `INCOMPLETE` bars per day from the new
+`quality` column or `deavai-status`. Mark-freshness checks (15 s) assume server clock
+sync; confirm `timedatectl` reports NTP synchronized.
+
+### Deployment activation time and the evaluation epoch
+
+These are two separate timestamps and must not be conflated.
+
+- **Deployment activation time:** when the P0-A release started against the migrated
+  schema (step 2). Record it in `docs/ROADMAP.md`.
+- **Evaluation epoch start:** when post-rehabilitation paper evaluation begins, recorded
+  once historical warm-up readiness is verified for the evaluated universe and entry
+  decisions are eligible. Outcomes are compared only from this time onward; the existing
+  epoch filter (`created_ms >= epoch_start`) applies.
+
+Carried paper positions and the existing financial state are preserved across both:
+the ledger, balance and open positions are not reset, `paper_state` is not edited, and
+nothing is deleted. Positions opened before activation keep being managed by stops,
+targets, liquidation checks and fresh-mark expiry, and their outcomes stay in `signal_outcomes`.
+They are excluded from the new epoch's evaluation by the epoch filter, not removed.
+
 P0-A adds candle-quality and recovery columns plus a `connection_id` component to
 the `stream_gaps` primary key. Existing candles become `UNKNOWN`; only an
 authoritative backfill can mark them `COMPLETE`. Run the migration against a
@@ -526,7 +689,8 @@ copy of the deployed schema and data.
 
 ### Back up without stopping collection for the dump
 
-The historical database size was about 196 GB. A logical `pg_dump` takes a
+Recorded database sizes differ (about 173 GB and about 196 GB); measure it with
+`SELECT pg_size_pretty(pg_database_size('daevai'))` before sizing the backup volume. A logical `pg_dump` takes a
 consistent snapshot while writes continue and does not block readers or writers,
 but a full dump can still add substantial disk and I/O load. Start it before the
 short migration window, write it to a separate durable volume with enough free
@@ -554,16 +718,24 @@ recovery checks before calling it a valid rollback point ([AWS PostgreSQL backup
 
 ### Historical candle rehabilitation
 
+Set the cutoff at deployment time (see the order of operations): a completed UTC
+boundary of the profile's timeframe. The value below is a placeholder, not a date to reuse.
+
+```bash
+CUTOFF=<UTC-boundary, e.g. YYYY-MM-DDTHH:00:00+00:00>
+```
+
 Start with estimates; these commands do not create partitions or change candles:
 
 ```bash
-python tools/backfill_history.py --symbols all --profile paper-warmup --end 2026-11-26T12:00:00+00:00 --estimate
-python tools/backfill_history.py --symbols all --profile research-4h --end 2026-11-26T12:00:00+00:00 --estimate
+python tools/backfill_history.py --symbols all --profile paper-warmup --end "$CUTOFF" --estimate
+python tools/backfill_history.py --symbols all --profile research-4h --end "$CUTOFF" --estimate
 ```
 
-`paper-warmup` selects the prior 120 closed `PAPER_TIMEFRAME` bars (1h by default),
-not the short 1m restart-reconstruction window. It reports symbols with fewer than
-27 trailing contiguous verified strategy bars. `research-4h` selects the preceding
+`paper-warmup` selects the prior 120 closed `PAPER_TIMEFRAME` bars (target warm-up;
+`PAPER_TIMEFRAME` is currently `1h`), not the short 1m restart-reconstruction window. It
+reports symbols with fewer than the 27-bar minimum of trailing contiguous verified
+strategy bars. `research-4h` selects the preceding
 365 days of 4h candles for the active exchange universe. Use the latter as the
 first research rehabilitation window; it does not include delisted symbols and
 therefore does not remove survivorship bias. Estimates report bars and an upper
@@ -572,14 +744,15 @@ check free disk and table growth while staging the work. At the historical
 817-symbol universe, the windows represent up to about 98,040 default-1h paper
 bars or 1.79 million 4h rows, before excluding already verified or unavailable bars.
 
-Run each approved window with a fixed `--end`, a request cap, and a checkpoint:
+Run each approved window with a fixed `--end` (the cutoff chosen at deployment, unchanged across
+resumptions of that checkpoint), a request cap, and a checkpoint:
 
 ```bash
-python tools/backfill_history.py --symbols all --profile paper-warmup --end 2026-11-26T12:00:00+00:00 --max-request-weight 1000 --checkpoint reports/paper-warmup.json
-python tools/backfill_history.py --symbols all --profile research-4h --end 2026-11-26T12:00:00+00:00 --max-request-weight 1000 --checkpoint reports/research-4h.json
+python tools/backfill_history.py --symbols all --profile paper-warmup --end "$CUTOFF" --max-request-weight 1000 --checkpoint reports/paper-warmup.json
+python tools/backfill_history.py --symbols all --profile research-4h --end "$CUTOFF" --max-request-weight 1000 --checkpoint reports/research-4h.json
 ```
 
-Repeat the same command and checkpoint to resume after a budget stop or process
+Repeat the same command, cutoff and checkpoint to resume after a budget stop or process
 restart. Each page is committed before its cursor advances. Use a new checkpoint
 to restart a window. The tool prints complete-row coverage;
 `python tools/audit_gaps.py --timeframe 4h --days 365` reports interior holes. Run only
@@ -628,9 +801,10 @@ resource validation and service restart remain separate deployment gates.
 
 Take the verified backup while collection is running. For the migration itself,
 stop the collector briefly so its final buffers flush and the schema lock is
-predictable. Apply at a planned 4h boundary and verify readiness before resuming
-paper evaluation. The first post-deploy paper bar starts a new evidence epoch;
-record its UTC time.
+predictable. Apply at a planned 4h boundary and record the UTC time as the deployment activation time.
+Paper evaluation resumes under a new evaluation epoch only after rehabilitation and verified
+warm-up readiness (see "Deployment activation time and the evaluation epoch"); the ledger and
+carried positions are not reset.
 
 On the Linux collector host, from the project root:
 
@@ -664,34 +838,88 @@ Do not mark a persisted runtime kline gap repaired without verified manual repai
 
 ### Application rollback with the P0-A schema
 
-Before deployment, qualify a rollback release against an isolated restore at
-Alembic head `f4a1c9d2e730`. The pre-P0-A application's `upsert_stream_gaps()`
-targets `ON CONFLICT (stream, started_ms)`, which PostgreSQL rejects at that
-head with SQLSTATE `42P10`. Adding a two-column unique index would prevent
-retaining gaps from different connections that start in the same millisecond.
+The schema is retained on rollback: nothing is dropped and no unique index is
+added. The pre-P0-A application's `upsert_stream_gaps()` targets
+`ON CONFLICT (stream, started_ms)`, which PostgreSQL rejects at head
+`f4a1c9d2e730` (SQLSTATE `42P10`: no matching unique constraint), and a
+two-column unique index would wrongly reject gaps from different connections that
+start in the same millisecond. The rollback release therefore changes one thing in
+the pre-P0-A code: the conflict target names the primary-key constraint
+(`ON CONFLICT ON CONSTRAINT stream_gaps_pkey DO NOTHING`), which is valid at both
+`d8b3f6a1c492` and `f4a1c9d2e730`.
 
-1. Build the rollback release from the chosen application revision with the
-   compatible writer targeting `(stream, connection_id, started_ms)`. Keep
-   current P0-A writers and paper safeguards where the rollback permits. A
-   pre-P0-A producer lacks connection metadata, so its compatibility writer
-   relies on the schema's empty connection ID and conservative recovery defaults.
-   Qualify the entire release, including candle quality and paper protection,
-   before allowing paper entries. The writer probe qualifies only gap persistence.
-2. On isolated PostgreSQL, seed two gaps with the same stream and start time,
-   different connection IDs and recovery statuses, and a paper-state sentinel.
-   Exercise the rollback release's actual writer twice with one legacy-shaped
-   event. Verify one insert, an idempotent retry, preserved existing rows and
-   metadata, unchanged paper state and unchanged Alembic head. Rehearse startup,
-   health checks and a return to the P0-A release against the same restored data.
-3. Identify both releases by commit, verify a SHA-256 manifest for each versioned
-   artifact, and retain complete application-release backups. Align the permanent
-   manifest workflow with P0-D.
-4. If rollback is needed, stop the failed release before selecting the qualified
-   artifact. Keep the database at the current head, retain paper state, then start
-   the qualified release and verify gap persistence, candle and mark health, and
-   protection of restored positions. If no compatible artifact is qualified,
-   keep the service stopped and escalate.
+**Artifact.** `deploy/rollback/pre-p0a-stream-gaps-compat.patch` applies to the
+pre-P0-A revision (`patch -p1` from its project root) and contains exactly three files:
+
+- `storage/repository.py`: the writer change above;
+- `storage/migrations/versions/f4a1c9d2e730_candle_quality_and_stream_recovery.py`:
+  byte-identical to the P0-A migration (not a new migration), so the rollback tree's
+  Alembic head, `alembic upgrade head` and `tools/check_database.py` agree with the
+  upgraded database instead of reporting a false "run `alembic upgrade head`";
+- `tests/test_stream_gap_schema_compat.py`: the qualification tests below.
+
+Regenerate the patch whenever the P0-A migration changes. Record SHA-256 values
+for the patch and the migration in the release manifest (values for this revision
+are listed at the end of this section).
+
+**Authorization.** The legacy rollback application lacks the P0-A entry-quality safeguards:
+it does not gate paper entries on bar completeness, quality or the per-symbol live 1m
+readiness gate. Its use is not authorised until startup, protection of restored positions
+and entry behaviour have been qualified (step 6 below) and the owner approves. The gap-writer
+probe qualifies gap persistence only.
+
+**What the rollback release does and does not do.** It restores the pre-P0-A
+collector and paper service. It has none of the P0-A candle-quality or paper
+safeguards: its candle writes get the schema defaults (`UNKNOWN`, `UNKNOWN`,
+`recovered = false`), its gap rows get an empty `connection_id`, `recoverable =
+false` and `NOT_RECOVERABLE`, and it does not gate paper entries on bar
+completeness. Treat paper results from that window as outside the P0-A evidence
+epoch. Do not run `backfill_history.py --overwrite` on it: the old overwrite path
+changes candle values without updating quality.
+
+**Qualification (isolated PostgreSQL restored to head `f4a1c9d2e730`; never production):**
+
+1. Apply the patch to a clean checkout of the pre-P0-A revision and verify it
+   reproduces the three files byte for byte.
+2. Run the full suite there with `DAEVAI_RUN_DB_TESTS=1`. The probe
+   `test_legacy_writer_against_p0a_schema` seeds two gaps with the same stream and
+   start time, different connection IDs and recovery statuses, plus a paper-state
+   sentinel; writes one legacy-shaped event twice through the real writer; and
+   asserts one insert, an idempotent retry, preserved existing rows and metadata,
+   an unchanged paper-state row and an unchanged Alembic head.
+3. Confirm the negative control: the same probe against the unpatched pre-P0-A
+   writer fails with "no unique or exclusion constraint matching the ON CONFLICT
+   specification".
+4. Return to the P0-A release on the same data and run its suite with
+   `DAEVAI_RUN_DB_TESTS=1`; `TestReturnToP0AAfterRollback` checks that rows written
+   by the rollback release coexist with P0-A rows and are idempotent.
+5. Rehearse startup and health checks of both releases, including
+   `tools/check_database.py`, on the restored copy.
+6. Qualify the parts the gap probe does not cover, on the restored copy: clean startup of
+   the rollback release against the migrated schema; restored positions still protected by
+   stops, targets and expiry; and entry behaviour (new entries are either deliberately
+   disabled for the rollback window or explicitly accepted without the P0-A safeguards).
+   Record the decision. This step is pending.
+
+**Rollback procedure.** Stop the failed release; keep the database at head and keep
+paper state; check out the qualified rollback release; verify
+`alembic current` reports `f4a1c9d2e730 (head)`; start it at a planned 4h boundary
+if possible; verify gap persistence, candle and mark health, and protection of
+restored positions. Returning to P0-A afterwards is a restart of the P0-A release:
+candles written during the rollback window are `UNKNOWN` and need the
+`paper-warmup` backfill and a second restart (see the rollout order). If no
+qualified artifact exists, keep the service stopped and escalate. Identify both
+releases by commit and retain full application-release backups.
+
+Results recorded for this revision (local PostgreSQL 16 scratch database, not AWS):
+rollback release 511 passed, 1 skipped with the PostgreSQL tests enabled (the skip
+is the optional `psutil` test); P0-A release 554 passed, 1 skipped on the same
+database; negative control failed as expected. Patch SHA-256
+`d4afae65673da301a2bed383e9d4ab8a11780a92d81a4013584cf72f2aab50c4`; P0-A
+migration SHA-256 `6a4da9e533caf0884f5d3ce6f9347268b81c2c88a6bf461f7a1589732673e05b`.
+These measure local behaviour only; the restore rehearsal above remains a deployment gate.
 
 A schema downgrade to `d8b3f6a1c492` drops candle quality and recovery metadata
-and can delete gap rows the old key cannot represent. It requires separate
+and is refused (nothing is deleted) if two `stream_gaps` rows differ only by
+`connection_id`; export or merge those rows first. It requires separate
 approval and a verified backup. Keep that backup until the release is accepted.

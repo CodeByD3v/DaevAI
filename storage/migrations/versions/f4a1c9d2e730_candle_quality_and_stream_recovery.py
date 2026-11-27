@@ -42,11 +42,24 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # The old key cannot represent two connection groups disconnecting in
-    # the same millisecond; retain one row in that exceptional rollback case.
+    # The old (stream, started_ms) key cannot represent two connection groups
+    # disconnecting in the same millisecond. Never delete telemetry to make
+    # the rollback fit: refuse, and let an operator decide what to keep.
     op.execute(
-        "DELETE FROM stream_gaps a USING stream_gaps b "
-        "WHERE a.stream = b.stream AND a.started_ms = b.started_ms AND a.ctid > b.ctid"
+        """
+        DO $$
+        DECLARE n bigint;
+        BEGIN
+            SELECT count(*) INTO n FROM (
+                SELECT 1 FROM stream_gaps GROUP BY stream, started_ms HAVING count(*) > 1
+            ) d;
+            IF n > 0 THEN
+                RAISE EXCEPTION
+                    'cannot downgrade: % stream_gaps key(s) differ only by connection_id; '
+                    'export or merge those rows first (no data is deleted automatically)', n;
+            END IF;
+        END $$;
+        """
     )
     op.execute("ALTER TABLE stream_gaps DROP CONSTRAINT IF EXISTS stream_gaps_pkey")
     op.execute(

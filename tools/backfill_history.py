@@ -422,15 +422,18 @@ async def run(args: argparse.Namespace) -> None:
     overwrite = bool(getattr(args, "overwrite", False))
     profile = getattr(args, "profile", None)
     profile_key = profile if isinstance(profile, str) else ""
+    # Pure argument guards run before configuration is loaded, so a refused
+    # destructive request fails fast and never depends on database/API settings.
+    if overwrite and (data_type != "candles" or not args.start):
+        print("--overwrite needs --data-type candles and an explicit --start (it replaces stored rows "
+              "in that window with Binance's closed bars).", file=sys.stderr)
+        sys.exit(2)
+
     config = get_config()
     try:
         timeframe = profile_timeframe(profile_key or None, getattr(args, "timeframe", None), config.paper_timeframe)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
-        sys.exit(2)
-    if overwrite and (data_type != "candles" or not args.start):
-        print("--overwrite needs --data-type candles and an explicit --start (it replaces stored rows "
-              "in that window with Binance's closed bars).", file=sys.stderr)
         sys.exit(2)
 
     configure_logging(config)

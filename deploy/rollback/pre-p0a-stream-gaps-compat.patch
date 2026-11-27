@@ -1,0 +1,215 @@
+diff -uN -r a/storage/migrations/versions/f4a1c9d2e730_candle_quality_and_stream_recovery.py b/storage/migrations/versions/f4a1c9d2e730_candle_quality_and_stream_recovery.py
+--- a/storage/migrations/versions/f4a1c9d2e730_candle_quality_and_stream_recovery.py	1970-01-01 00:00:00.000000000 +0000
++++ b/storage/migrations/versions/f4a1c9d2e730_candle_quality_and_stream_recovery.py	2026-11-27 11:14:30.482932219 +0000
+@@ -0,0 +1,76 @@
++"""add explicit candle quality and stream recovery metadata
++
++Revision ID: f4a1c9d2e730
++Revises: d8b3f6a1c492
++Create Date: 2026-11-26
++
++Existing candles are UNKNOWN until refetched from Binance. New stream-gap
++columns are additive and retain all prior rows.
++"""
++
++from __future__ import annotations
++
++from collections.abc import Sequence
++
++from alembic import op
++
++revision: str = "f4a1c9d2e730"
++down_revision: str | Sequence[str] | None = "d8b3f6a1c492"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++
++def upgrade() -> None:
++    op.execute("ALTER TABLE candles ADD COLUMN IF NOT EXISTS quality VARCHAR(12) NOT NULL DEFAULT 'UNKNOWN'")
++    op.execute("ALTER TABLE candles ADD COLUMN IF NOT EXISTS expected_count INTEGER")
++    op.execute("ALTER TABLE candles ADD COLUMN IF NOT EXISTS received_count INTEGER")
++    op.execute("ALTER TABLE candles ADD COLUMN IF NOT EXISTS provenance VARCHAR(24) NOT NULL DEFAULT 'UNKNOWN'")
++    op.execute("ALTER TABLE candles ADD COLUMN IF NOT EXISTS recovered BOOLEAN NOT NULL DEFAULT FALSE")
++
++    op.execute("ALTER TABLE stream_gaps ADD COLUMN IF NOT EXISTS connection_id VARCHAR(64) NOT NULL DEFAULT ''")
++    op.execute("ALTER TABLE stream_gaps ADD COLUMN IF NOT EXISTS recoverable BOOLEAN NOT NULL DEFAULT FALSE")
++    op.execute(
++        "ALTER TABLE stream_gaps ADD COLUMN IF NOT EXISTS recovery_status VARCHAR(24) "
++        "NOT NULL DEFAULT 'NOT_RECOVERABLE'"
++    )
++    op.execute("ALTER TABLE stream_gaps DROP CONSTRAINT IF EXISTS stream_gaps_pkey")
++    op.execute(
++        "ALTER TABLE stream_gaps ADD CONSTRAINT stream_gaps_pkey "
++        "PRIMARY KEY (stream, connection_id, started_ms)"
++    )
++    op.execute("CREATE INDEX IF NOT EXISTS ix_stream_gaps_started_ms ON stream_gaps (started_ms)")
++
++
++def downgrade() -> None:
++    # The old (stream, started_ms) key cannot represent two connection groups
++    # disconnecting in the same millisecond. Never delete telemetry to make
++    # the rollback fit: refuse, and let an operator decide what to keep.
++    op.execute(
++        """
++        DO $$
++        DECLARE n bigint;
++        BEGIN
++            SELECT count(*) INTO n FROM (
++                SELECT 1 FROM stream_gaps GROUP BY stream, started_ms HAVING count(*) > 1
++            ) d;
++            IF n > 0 THEN
++                RAISE EXCEPTION
++                    'cannot downgrade: % stream_gaps key(s) differ only by connection_id; '
++                    'export or merge those rows first (no data is deleted automatically)', n;
++            END IF;
++        END $$;
++        """
++    )
++    op.execute("ALTER TABLE stream_gaps DROP CONSTRAINT IF EXISTS stream_gaps_pkey")
++    op.execute(
++        "ALTER TABLE stream_gaps ADD CONSTRAINT stream_gaps_pkey PRIMARY KEY (stream, started_ms)"
++    )
++    op.execute("DROP INDEX IF EXISTS ix_stream_gaps_started_ms")
++    op.execute("ALTER TABLE stream_gaps DROP COLUMN IF EXISTS recovery_status")
++    op.execute("ALTER TABLE stream_gaps DROP COLUMN IF EXISTS recoverable")
++    op.execute("ALTER TABLE stream_gaps DROP COLUMN IF EXISTS connection_id")
++    op.execute("ALTER TABLE candles DROP COLUMN IF EXISTS provenance")
++    op.execute("ALTER TABLE candles DROP COLUMN IF EXISTS recovered")
++    op.execute("ALTER TABLE candles DROP COLUMN IF EXISTS received_count")
++    op.execute("ALTER TABLE candles DROP COLUMN IF EXISTS expected_count")
++    op.execute("ALTER TABLE candles DROP COLUMN IF EXISTS quality")
+diff -uN -r a/storage/repository.py b/storage/repository.py
+--- a/storage/repository.py	2026-11-27 11:14:30.476234419 +0000
++++ b/storage/repository.py	2026-11-27 11:14:30.477497306 +0000
+@@ -383,8 +383,16 @@
+ 
+ 
+ async def upsert_stream_gaps(session: AsyncSession, events: Sequence[StreamGapEvent]) -> int:
+-    """Idempotently persist stream-disconnect periods, keyed on
+-    (stream, started_ms). Returns the number of rows inserted."""
++    """Idempotently persist stream-disconnect periods. Returns the number of
++    rows inserted.
++
++    Rollback-release writer: this revision predates ``connection_id``. At
++    Alembic head ``f4a1c9d2e730`` the primary key is
++    ``(stream, connection_id, started_ms)``, so a conflict target of
++    ``(stream, started_ms)`` is rejected by PostgreSQL (SQLSTATE 42P10). Naming
++    the constraint works at both ``d8b3f6a1c492`` and ``f4a1c9d2e730`` without
++    an extra unique index; omitted ``connection_id`` takes the schema's empty
++    default and the recovery columns keep their conservative defaults."""
+     if not events:
+         return 0
+     rows = [
+@@ -397,7 +405,7 @@
+         for e in events
+     ]
+     stmt = pg_insert(StreamGapRecord).values(rows)
+-    stmt = stmt.on_conflict_do_nothing(index_elements=["stream", "started_ms"])
++    stmt = stmt.on_conflict_do_nothing(constraint="stream_gaps_pkey")
+     result = await session.execute(stmt)
+     inserted = getattr(result, "rowcount", None)
+     return inserted if isinstance(inserted, int) and inserted >= 0 else len(rows)
+diff -uN -r a/tests/test_stream_gap_schema_compat.py b/tests/test_stream_gap_schema_compat.py
+--- a/tests/test_stream_gap_schema_compat.py	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/test_stream_gap_schema_compat.py	2026-11-27 11:14:30.487814584 +0000
+@@ -0,0 +1,100 @@
++"""Rollback-release qualification: gap persistence against Alembic head f4a1c9d2e730.
++
++The unit test always runs. The PostgreSQL probe is opt-in (DAEVAI_RUN_DB_TESTS=1)
++and must be pointed at an isolated database already migrated to f4a1c9d2e730.
++"""
++from __future__ import annotations
++
++import os
++
++import pytest
++from sqlalchemy.dialects import postgresql
++
++from market.events import StreamGapEvent
++from storage import repository
++
++
++class _CaptureSession:
++    def __init__(self) -> None:
++        self.statement = None
++
++    async def execute(self, statement):
++        self.statement = statement
++
++        class _Result:
++            rowcount = 1
++
++        return _Result()
++
++
++@pytest.mark.asyncio
++async def test_conflict_target_is_the_primary_key_constraint() -> None:
++    session = _CaptureSession()
++    event = StreamGapEvent(timestamp_ms=2, stream="liquidations", started_ms=1, ended_ms=2, reason="t")
++    await repository.upsert_stream_gaps(session, [event])  # type: ignore[arg-type]
++    sql = str(session.statement.compile(dialect=postgresql.dialect()))
++    assert "ON CONFLICT ON CONSTRAINT stream_gaps_pkey DO NOTHING" in sql
++    # (stream, started_ms) as a conflict target is what PostgreSQL rejects at head f4a1c9d2e730
++    assert "ON CONFLICT (stream, started_ms)" not in sql
++
++
++@pytest.mark.skipif(
++    os.environ.get("DAEVAI_RUN_DB_TESTS") != "1",
++    reason="opt-in: set DAEVAI_RUN_DB_TESTS=1 against an isolated DB at head f4a1c9d2e730",
++)
++@pytest.mark.asyncio
++async def test_legacy_writer_against_p0a_schema() -> None:
++    from sqlalchemy import text
++
++    from core.config import get_config
++    from core.database import Database
++
++    db = Database(get_config().resolved_database_url)
++    await db.start()
++    try:
++        async with db.session() as session:
++            try:
++                head = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
++                assert head == "f4a1c9d2e730", f"qualify against the P0-A head, not {head}"
++                # seed: two gaps, same stream and start, different connections and statuses
++                await session.execute(text(
++                    "INSERT INTO stream_gaps (stream, connection_id, started_ms, ended_ms, reason, "
++                    "recoverable, recovery_status) VALUES "
++                    "('zz_rb', 'conn-a', 100, 200, 'seed', true, 'UNRESOLVED'), "
++                    "('zz_rb', 'conn-b', 100, 300, 'seed', true, 'RECOVERED')"
++                ))
++                await session.execute(text(
++                    "INSERT INTO paper_state (key, value, updated_ms) VALUES ('zz_rb_sentinel', 'v1', 1)"
++                ))
++                legacy = StreamGapEvent(timestamp_ms=900, stream="zz_rb", started_ms=500, ended_ms=900, reason="legacy")
++                first = await repository.upsert_stream_gaps(session, [legacy])
++                retry = await repository.upsert_stream_gaps(session, [legacy])
++                assert (first, retry) == (1, 0)
++                rows = (await session.execute(text(
++                    "SELECT connection_id, started_ms, recovery_status, recoverable FROM stream_gaps "
++                    "WHERE stream='zz_rb' ORDER BY started_ms, connection_id"
++                ))).all()
++                assert [tuple(r) for r in rows] == [
++                    ("conn-a", 100, "UNRESOLVED", True),
++                    ("conn-b", 100, "RECOVERED", True),
++                    ("", 500, "NOT_RECOVERABLE", False),   # schema defaults, nothing overstated
++                ]
++                sentinel = (await session.execute(text(
++                    "SELECT value FROM paper_state WHERE key='zz_rb_sentinel'"
++                ))).scalar_one()
++                assert sentinel == "v1"
++                assert (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == head
++            finally:
++                await session.rollback()
++    finally:
++        await db.stop()
++
++
++def test_rollback_tree_head_matches_the_p0a_schema() -> None:
++    """The rollback release carries the identical P0-A migration, so its own
++    `alembic upgrade head` and tools/check_database.py agree with the upgraded database."""
++    from alembic.config import Config
++    from alembic.script import ScriptDirectory
++
++    cfg = Config("alembic.ini")
++    assert ScriptDirectory.from_config(cfg).get_current_head() == "f4a1c9d2e730"
