@@ -4,7 +4,7 @@ Date: 2026-11-26 | Proposed design, W09/W10/W12/W15. Grounded in uploaded `docs/
 
 ## 1. Product decisions
 
-The goal is a human-supervised autonomous quantitative research and trading operating system: continuously collect, understand, discover, evaluate, rank, allocate, execute within approved policies, monitor and learn. AWS backend runs independently of the workstation. Repository scope: all active eligible Binance USD-M futures collected, long and short, multiple horizons from minutes to days; suggested first models 15m–4h (owner decision pending). Keep delisted assets for point-in-time research; tradability is liquidity/cost dependent, not a permanent handpicked list. No forced trade. Research and paper first; real execution separately gated. Personal vs multi-user product remains undecided; scoped identities now avoid collisions without building unnecessary multi-tenancy.
+The goal is a human-supervised autonomous quantitative research and trading operating system: continuously collect, understand, discover, evaluate, rank, allocate, execute within approved policies, monitor and learn. AWS backend runs independently of the workstation. Repository scope: all active eligible Binance USD-M futures collected, long and short, multiple horizons from minutes to days; initial research 4h with the existing 1h paper control unchanged; shorter horizons conditional on execution and data evidence. Keep delisted assets for point-in-time research; tradability is liquidity/cost dependent, not a permanent handpicked list. No forced trade. Research and paper first; real execution separately gated. Personal vs multi-user product remains undecided; scoped identities now avoid collisions without building unnecessary multi-tenancy.
 
 ## 2. Decision pipeline and responsibilities
 
@@ -14,12 +14,13 @@ flowchart TD
  B --> C[Eligibility and lightweight scanner]
  C --> D[Strategy candidates]
  C --> E[Regime and volatility models]
- D --> F[Predictive signal and return models]
+ D --> F[Predictive barrier, return and duration models]
  E --> F
  C --> G[Optional foundation forecasts]
  G --> F
  H[External intelligence verified events] --> F
- F --> I[Cost and uncertainty aware ranking]
+ F --> Q[Net expected edge gate]
+ Q --> I[Bounded candidate ranking and capital-time allocation]
  I --> J[Deterministic portfolio risk and reservation]
  J --> K[Paper or authorized execution]
  K --> L[Outcomes and attribution]
@@ -39,12 +40,12 @@ Early hard safety/health gates run before expensive inference; final risk checks
 | Barrier | Logistic/boosted / competing-risk survival | TP-first probability by side/horizon; timeout distinguished in raw outcome |
 | Return | Ridge / boosted regression | Expected net return on fixed notional/horizon, uncertainty; ranking |
 | Downside | Empirical quantiles / quantile boosted model | MAE and adverse return quantiles; risk advisory |
-| Holding time | Empirical / survival model | Time-to-exit distribution, censoring; exposure planning |
+| Holding time | Empirical / survival model | Time-to-exit and reserve-to-release distribution, censoring; capital-time ranking and exposure planning |
 | Cross-sectional rank | Single-factor or ridge / LightGBM Ranker, XGBoost Ranker | Comparable score within timestamp/horizon group; allocation candidate ordering |
 | Forecast | Naive/zero-return / Kronos, Chronos-Bolt, TimesFM | Forecast distribution and sampled candle paths; optional features |
 | Tabular foundation | Ridge/boosting / TabPFN, TabFM candidates | Classification/regression challengers, resource/license validation |
 | Anomaly | Robust Z-score/EWMA / Isolation Forest, change-point, later autoencoder | Market anomaly vs collector health; risk caution or abstain |
-| Sentiment/event | Verified rules/FinBERT / Grok provider | Provenance-bearing context; no direct trade instructions |
+| Sentiment/event | Verified rules / locally runnable FinBERT | Provenance-bearing context; no direct trade instructions |
 | Performance monitoring | Rolling calibration, CUSUM / adaptive drift | Alarms and challenger proposal; no automatic promotion |
 
 ## 3. Inputs, targets and temporal rules
@@ -90,6 +91,22 @@ Use separate typed payloads for regime/volatility/ranking where fields do not ap
 ## 6. Scanner, ranking and orchestration
 
 All-active collection stays unchanged. Eligibility uses status, freshness, warmup, liquidity and estimated costs. Lightweight features for all eligible assets; more expensive inference for shortlisted candidates using reproducible filters. Candidate strategies remain independently versioned, with no hidden strategy replacement. Rank by validated expected net utility, uncertainty and exposure impact (not arbitrary model confidence); subtract costs only once depending on target definition. Compare ranking against single-factor baseline, top-k net returns, turnover, concentration, calibration and regime/liquidity slices. Portfolio optimizer is optional later; hard constraints on aggregate exposure, leverage, loss, margin and concurrent reservations remain independent. Zero candidates is valid. Model unavailable: block affected candidate or use explicit approved fallback; never disable risk or protective exits.
+
+### 6.1 Economic score and allocation contract (canonical, research only)
+
+Source motivation: the user-supplied X Hyperliquid desk post and Polymarket Quant Tree Turnover description (MODELING.md §7.1). No advertised performance or model attribution is accepted as evidence. Use conventional local gradient boosting, not a paid LLM. For binary boosting, additive log-odds F(x)=F0+eta*sum(tree_m(x)); sigmoid(F) is a probability estimate requiring calibration, not independent majority votes. Tree count and learning rate are selected only from training/validation.
+
+For candidate i at a fixed decision-time sizing reference, define mutually exclusive terminal outcomes k (TP, SL, timeout, liquidation, other defined exit) with calibrated probabilities p_k and conditional net PnL estimates. E[net PnL_i] = sum_k p_k * E[net PnL_i | k]. A direct net-return regression is a challenger, not an extra amount to add to the same expectation. Unresolved, ambiguous and censored outcomes retain their status; use a declared censoring/ambiguity policy, never fabricate probabilities or fills. Net PnL includes round-trip fees, signed funding and realistic execution costs exactly once. Missing required inputs, invalid/non-finite estimates or non-positive expected net edge mean abstain for model-driven entries.
+
+Define capital-time score S_i = E[net PnL_i] / E[integral from reserve to release of C_i(t) dt], where C_i(t) is committed margin/reserved capital in USD and t is in hours (score per hour). Constant allocation approximation: E[net PnL] / (margin * expected holding hours), only when reservation delay/release timing is negligible or modeled. Estimate the denominator jointly where capital varies; do not substitute future observed duration or average individual profit/time ratios. Handle unfilled and partial orders, cancellation, margin release and censoring explicitly. Reject zero/negative/non-finite capital-time. Compare net return, net R, net/notional, simple factor and uncertainty-aware alternatives at matched leverage/risk. Faster turnover is not inherently better; no forced reinvestment, artificial duration floor tuning or leverage escalation to improve scores.
+
+Candidate cohorts: group by decision timestamp/horizon, point-in-time eligible universe, a predeclared bounded watermark/deadline and stable tie-break (e.g. symbol/strategy/side IDs). Freeze features as known at decision; log missing/late candidates, never use future events to rerank or place retroactive orders. Recheck freshness, margin, open positions, pending reservations, aggregate stop-risk, gross exposure, correlation and drawdown atomically before each allocation. Start with deterministic greedy allocation under independent risk; constrained optimization is optional after evidence. Resolve competing strategy/side intents for the same symbol by a versioned policy. Capital release triggers reassessment only for fresh eligible candidates; cash is valid. No score overrides hard risk or existing protective exits.
+
+Decision trace: cohort ID, decision cutoff, candidate and strategy IDs/version, side/horizon, eligibility and exclusion, feature snapshot/availability/quality, model and calibration hashes, exit probabilities, net EV and uncertainty, cost assumptions, expected duration/capital-time, score units/rank/tie-break, sizing reference, approved size/reservation, rejection code, actual entry/exit, actual net PnL/fees/funding, duration/capital-time, MFE/MAE and counterfactual flag. Retain all evaluated and rejected candidates without presenting hypothetical trades as actual execution. Use W06/P1-B attribution and existing storage contracts; no new table or service is authorized by this specification.
+
+### 6.2 Phase 7 build and ownership
+
+Reuse P1 feature/label/replay/validation work; research logistic/ridge and empirical baselines, statistical context (EWMA/GARCH/HMM/Kalman), boosted challengers, calibrated barrier/return/duration/downside predictions, expected-edge gate, ranking, allocation and governance. Foundation models and external signals are optional later ablations. P2-C owns independent risk and reservations; P3 owns execution parity; Phase 8 owns controlled retraining/drift; Phase 9 exposes read-only rank/coverage/decision traces. Offline research is permitted once its data/label gates pass; shadow or paper integration requires the separate safety, parity, resource and promotion gates in 10/11. No paid inference, subscriptions or production training. Train locally with free libraries; verify checkpoint licenses and compute before adopting optional pretrained models.
 
 ## 7. Deployment boundaries and usability
 

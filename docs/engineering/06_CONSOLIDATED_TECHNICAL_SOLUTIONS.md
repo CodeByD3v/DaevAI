@@ -245,10 +245,10 @@ This extension resolves the decisions from the subsequent model architecture dis
 | Statistical market understanding | EWMA, Student-t GARCH/HAR, rule-based regimes then causal HMM; Kalman/ARIMA/OU as research challengers | W09/W12/W15; 07/08 |
 | Execution probability and costs | Empirical conditional slippage, latency, spread and fill/time-to-fill models only with adequate evidence | W07; 07 |
 | Signal prediction | Logistic/ridge then boosting, meta-labeling, TP-first and net-return/quantile predictions; timeout negative and actual outcome retained | W15; 08 |
-| Opportunity ranking | Transparent factor baseline then validated learned cross-sectional ranking; no arbitrary weighted composite | W09/W15; 08 |
+| Opportunity ranking | Transparent factor baseline then validated learned cross-sectional ranking; compare expected net return, net R and capital-time efficiency per 08 §6; no arbitrary weighted composite | W09/W15; 08 |
 | Foundation models | Kronos, Chronos-Bolt, TimesFM, TabFM/TabPFN challengers; cutoff and compute checks, optional features first | W15; 08/10 |
 | Risk and anomaly | Expected Shortfall, covariance shrinkage, volatility, quantile downside, robust Z-score; deterministic hard limits unchanged | W12/W15; 07/08 |
-| External intelligence | Official announcements first, FinBERT and optional Grok/X provider; point-in-time verified structured events, no execution authority | W09/W15; 09 |
+| External intelligence | Official announcements first, optional local FinBERT/free public cross-venue data; point-in-time verified structured events, no paid provider or execution authority | W09/W15; 09 |
 | Open-source reuse | FreqAI/Qlib/NautilusTrader first references; Kronos/FinBERT, TradingAgents, Grok-based bots as candidates; verify licensing/security | W10/W13/W15; 09 |
 | Governance and learning | Chronological splits, purge/embargo, manifests, registry, shadow/paper, drift, controlled retraining and rollback | W10/W15; 10 |
 

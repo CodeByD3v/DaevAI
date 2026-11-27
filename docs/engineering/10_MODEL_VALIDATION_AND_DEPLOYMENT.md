@@ -20,7 +20,8 @@ Preserve the existing model plan: chronological splits only, purge and embargo, 
 |---|---|---|
 | Direction / TP-first / meta-label | Brier score, log loss, reliability curves, ROC-AUC and PR-AUC, threshold coverage | Net expectancy, cost-stressed return, reject/accept coverage and regret; compare take-every-trade |
 | Expected return | MAE, calibration by prediction bins, rank correlation | Gross/net PnL, turnover, top-k performance, capacity |
-| Ranking | Groupwise rank IC, NDCG where relevance defined | Long/short risk-matched net returns, concentration, turnover |
+| Ranking | Groupwise rank IC, NDCG where relevance defined | Long/short risk-matched net returns, concentration, turnover, slot utilization, missed opportunities and net PnL per margin-hour |
+| Holding duration / capital-time | Duration error, survival calibration and censoring coverage, reserve-to-release error | Actual versus expected capital-time, capital utilization, unfilled/cancelled order costs |
 | Volatility | QLIKE, realized-variance error | Sizing stability, risk and drawdown behavior |
 | Quantiles/tail risk | Pinball loss, coverage, VaR/ES tests | Limit breach, stress losses, liquidation exposure |
 | Regime | Stability, posterior uncertainty, state transition diagnostics | Matched downstream strategy benefit, false switching |
@@ -29,6 +30,12 @@ Preserve the existing model plan: chronological splits only, purge and embargo, 
 | External events | Entity/event accuracy, evidence verification, latency | Incremental net edge or independently verified risk utility |
 
 Report aligned net portfolio returns, annualization basis, gross PnL, fees, funding, slippage without double counting, max drawdown, PF, Sharpe, trade count, exposure, concentration, MFE/MAE, skipped/rejected signals and data coverage. Apply 07 bootstrap, multiple testing diagnostics and sensitivity. Include uncertainty intervals and failed trials, not only best run. Distinguish forecast calibration from trading success. Evaluate uncertainty and costs at matching horizons; do not average incomparable probabilities. No automatic promotion based on single metric.
+
+### Capital-turnover ablations and acceptance (2026-11-27)
+
+Pre-register matched experiments: unchanged EMA/arrival-order and no-trade/take-all controls; deterministic single-factor; logistic probability rank; boosted calibrated probability; net-return rank; capital-time rank; raw/EMA/EWMA/Kalman comparison; risk-constrained allocation. Use the same point-in-time candidates, horizons, decision deadlines, costs, capital, leverage and risk budgets across variants. Test P1-C/D coverage, label availability, prefix invariance, groupwise chronological splits (no same decision cohort split across train/test), censoring, calibration and prospective holdout from Dec 2026 onward. The inspected historical year is development data. Use portfolio-level replay, not independent trade sums, to measure scarce capital and opportunity costs. Report total net PnL divided by total committed capital-time, capital utilization, drawdown, exposure, turnover, fees/funding, ranking stability and net results across liquidity/regime slices. Compare no-trade and existing controls under 1.5x cost stress and dependence-aware confidence intervals. Reject models that improve turnover while degrading economic or risk-adjusted performance beyond predeclared limits.
+
+Test deterministic tie-breaks, delayed/absent candidate, expired prediction, non-positive EV, invalid duration/denominator, same-symbol competing intents, pending capital reservation, correlated exposure, partial fill/cancel, no eligible opportunity, replay/paper parity and unchanged protective exits. Shadow decisions do not create real fills; use separate counterfactual labels. Freeze model/calibrator/feature/cohort/cost/risk policies in manifests and report every experiment, including failures. Free/local models only, no paid inference or market-data dependency; benchmark resource requirements before serving. No model promotion or AWS action is authorized.
 
 ## 4. Artifact manifest and registry
 

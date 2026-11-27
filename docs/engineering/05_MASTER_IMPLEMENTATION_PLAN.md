@@ -144,8 +144,8 @@ Read 06–10 in addition to 01–05. Existing W IDs remain authoritative; these 
 | W07.a Execution calibration | W07 | Verified execution observations | 07 conditional cost/latency; documented data limits, parity |
 | W12.a Statistical risk | W12 | Reliable portfolio and deterministic limits | 07 ES/covariance/downside, stress and independent enforcement |
 | W15.a Classical predictions | W15 | W09/W10, approved research data | 08 logistic/ridge, boosting, calibration, meta-label/barrier/net return |
-| W15.b Ranking and forecast | W15 | W15.a and resource profiling | 08 cross-sectional rank, optional Kronos/other challengers, ablation |
-| W15.c External intelligence | W15/W09 | Numerical baseline and provider approval | 09 official events, optional FinBERT/Grok, provenance/security and ablation |
+| W15.b Ranking and forecast | W15 | W15.a and resource profiling | 08 cross-sectional rank, expected holding time and capital-time allocation research, optional Kronos/other challengers, ablation |
+| W15.c External intelligence | W15/W09 | Numerical baseline and provider approval | 09 official events, optional local FinBERT/free public data, provenance/security and ablation; paid providers excluded |
 | W15.d Governance and learning | W15 / Phase 8 | All applicable model gates | 10 registry, shadow, independent paper, drift/retrain/rollback |
 
 Apply G0–G7 in document 10. Start W10.a alongside corrected Phase 3 reruns, W09.a with feature engine, and W12.a with Phase 5 design. Do not delay deterministic risk for ML. Research candidates can be rejected. Open-source/provider evaluation is read-only until dependency, licensing, cost and security approval. No real trading authorization or AWS modifications follow from the pack.

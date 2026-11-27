@@ -141,9 +141,18 @@ Acceptance for P1 as a whole: a decision report per candidate with net expectanc
 
 **P3-A.** Parity harness (same recorded bars, one strategy, both engines; assert signals, sizes, exits, fees) with the known timing difference (next open vs ≈1 min after close) documented, not hidden. Spread/latency observations from paper fills; BBO collection only for a shortlisted subset and only after a storage budget (current growth: 173 GB database).
 
-### P4 — models and external intelligence (not before P1 has a positive candidate)
+### P4 — models and external intelligence (offline research after applicable data/label gates; promotion separately gated)
 
-Docs 07–10 apply, in their own order: baselines (logistic/ridge) → boosting → ranking → foundation models as optional features → external events. Preconditions: P1-C/D done, labels from the corrected replay (target-before-stop, timeout negative, raw outcome kept), calibration on a disjoint period, registry with SHA-256 and trusted loading (no untrusted pickle), shadow → isolated paper → owner approval. External intelligence starts with official Binance announcements in shadow mode; Grok/X only as an optional bounded provider with no keys or order access. Nothing here is built until P1 shows there is something worth ranking. All model families remain research candidates.
+Docs 07–10 apply, in their own order: baselines (logistic/ridge) → boosting → ranking → foundation models as optional features → external events. Preconditions: P1-C/D done, labels from the corrected replay (target-before-stop, timeout negative, raw outcome kept), calibration on a disjoint period, registry with SHA-256 and trusted loading (no untrusted pickle), shadow → isolated paper → owner approval. External intelligence starts with official Binance announcements in shadow mode; free public sources and local models only, no paid Grok/X or other paid inference/data APIs. Offline baseline ML may test whether an edge exists once corrected data, labels and validation are ready; deterministic strategy profitability is not a prerequisite for exploratory research. Shadow/paper promotion still requires economic, execution-parity, financial durability, risk, resource and owner-approval gates. All model families remain research candidates.
+
+**Capital-turnover research extension (2026-11-27; no new work-package IDs).** The user-supplied X desk descriptions are hypotheses, not demonstrated profitability or proof of Claude authorship. Canonical contract: doc 08 §6; modeling policy: MODELING.md §7.1; experiments: doc 10. No paid inference, news or market-data dependency. Reuse existing work:
+- P1-B/W06: holding/reservation time, actual net PnL per margin-hour, exposure and decision attribution.
+- P1-C/W09: causal reference-distance, volatility, OI change/reset and signed-volume features; quality, availability and coverage; order-book/whale feeds conditional only.
+- P1-D/E/W10: matched factor, calibrated probability, return, net R, notional and capital-time ranking ablations; causal Kalman versus EMA/EWMA; no-trade/EMA/take-all; 4h research, 1h paper unchanged.
+- P2-C/W12: independent portfolio hard constraints, atomic reservations, candidate allocation and release; P2-A financial correctness required for integrated paper, regardless of account count.
+- P3-A/W07: consistent cohort ordering, cost/fill/duration and capital-release semantics in replay and paper; no retroactive intents.
+- P4/W15: logistic/ridge/empirical baselines, calibrated tree challengers, duration/downside and ranking; complete decision traces, shadow and registry; optional foundation/verified external features. Phase 8 monitors calibration, realized return/duration and ranking drift; Phase 9 presents read-only candidate ranks and reasons.
+These are research specifications, not runtime authorization. P0-A deployment readiness and Claude's separate corrective branch are unaffected. Do not start P0-B, enable live trading, modify the database or install research dependencies on AWS from this documentation change.
 
 ### P5 — dashboard API (parallel when convenient)
 
