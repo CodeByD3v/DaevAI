@@ -662,21 +662,36 @@ Later verified live coverage can release a symbol's operational entry gate, but
 the historical `PARTIAL` status and original missing/failure counts remain intact.
 Do not mark a persisted runtime kline gap repaired without verified manual repair.
 
-If the new release cannot start, stop it and restore the prior application
-release. Keep the additive schema at the new head when the old application is
-compatible; verify its gap insert path against the new primary key before
-restarting. Do not run the downgrade as routine application rollback. Downgrading
-to `d8b3f6a1c492` drops candle quality/provenance/recovery columns and can delete
-duplicate runtime gap rows that the old primary key cannot represent. Only use it
-after a verified backup and a separate rollback decision:
+### Application rollback with the P0-A schema
 
-```bash
-sudo systemctl stop daevai
-.venv/bin/alembic downgrade d8b3f6a1c492
-sudo systemctl start daevai
-sudo systemctl status daevai --no-pager
-```
+Before deployment, qualify a rollback release against an isolated restore at
+Alembic head `f4a1c9d2e730`. The pre-P0-A application's `upsert_stream_gaps()`
+targets `ON CONFLICT (stream, started_ms)`, which PostgreSQL rejects at that
+head with SQLSTATE `42P10`. Adding a two-column unique index would prevent
+retaining gaps from different connections that start in the same millisecond.
 
-Keep the verified backup until the release is accepted. The migration and its
-rollback do not alter `paper_state`, balances, or positions; never reset them as
-part of deployment or rollback.
+1. Build the rollback release from the chosen application revision with the
+   compatible writer targeting `(stream, connection_id, started_ms)`. Keep
+   current P0-A writers and paper safeguards where the rollback permits. A
+   pre-P0-A producer lacks connection metadata, so its compatibility writer
+   relies on the schema's empty connection ID and conservative recovery defaults.
+   Qualify the entire release, including candle quality and paper protection,
+   before allowing paper entries. The writer probe qualifies only gap persistence.
+2. On isolated PostgreSQL, seed two gaps with the same stream and start time,
+   different connection IDs and recovery statuses, and a paper-state sentinel.
+   Exercise the rollback release's actual writer twice with one legacy-shaped
+   event. Verify one insert, an idempotent retry, preserved existing rows and
+   metadata, unchanged paper state and unchanged Alembic head. Rehearse startup,
+   health checks and a return to the P0-A release against the same restored data.
+3. Identify both releases by commit, verify a SHA-256 manifest for each versioned
+   artifact, and retain complete application-release backups. Align the permanent
+   manifest workflow with P0-D.
+4. If rollback is needed, stop the failed release before selecting the qualified
+   artifact. Keep the database at the current head, retain paper state, then start
+   the qualified release and verify gap persistence, candle and mark health, and
+   protection of restored positions. If no compatible artifact is qualified,
+   keep the service stopped and escalate.
+
+A schema downgrade to `d8b3f6a1c492` drops candle quality and recovery metadata
+and can delete gap rows the old key cannot represent. It requires separate
+approval and a verified backup. Keep that backup until the release is accepted.

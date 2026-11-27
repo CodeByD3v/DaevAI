@@ -9,8 +9,10 @@ add up."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
@@ -20,8 +22,8 @@ import pytest
 
 import storage.models  # noqa: F401  (registers tables on Base.metadata)
 from core.events import EventBus
-from market.events import LiquidationEvent, StreamGapEvent
-from market.websocket import _LiquidationStream, _StreamGapTracker
+from market.events import LiquidationEvent, MarkPriceUpdateEvent, StreamGapEvent
+from market.websocket import _LiquidationStream, _MarkPriceStream, _StreamGapTracker
 from storage import persistence_service as ps
 from storage import repository
 from storage.models import CandleRecord, StreamGapRecord
@@ -208,6 +210,78 @@ class TestAgainstALocalServer:
         finally:
             await stream.stop()
         assert len(bus.events) == 1 and isinstance(bus.events[0], StreamGapEvent)
+
+
+async def test_mark_stream_recovers_after_keepalive_close_and_repeated_connect_failures(monkeypatch) -> None:
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.frames import Close
+
+    bus = _Bus()
+    stream = _MarkPriceStream("ws://example.test", bus)
+    first_mark, disconnect, retrying, allow_retry = (asyncio.Event() for _ in range(4))
+    reconnected, allow_mark, recovered_mark = (asyncio.Event() for _ in range(3))
+    attempts = 0
+    backoff_attempts: list[int] = []
+
+    def backoff(attempt: int) -> float:
+        backoff_attempts.append(attempt)
+        return 0
+
+    class Socket:
+        def __init__(self, first: bool) -> None:
+            self.first = first
+
+        async def __aiter__(self):
+            if not self.first:
+                reconnected.set()
+                await allow_mark.wait()
+            yield json.dumps({"data": [{"s": "BTCUSDT", "p": "100", "E": int(time.time() * 1000)}]})
+            if self.first:
+                first_mark.set()
+                await disconnect.wait()
+                raise ConnectionClosedError(None, Close(1011, "keepalive ping timeout"))
+            recovered_mark.set()
+            await asyncio.Future()
+
+    @asynccontextmanager
+    async def connect(url, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        assert "!markPrice@arr" in url and kwargs["ping_timeout"] > 0
+        if attempts in (2, 3):
+            raise ConnectionRefusedError("test outage")
+        if attempts == 4:
+            retrying.set()
+            await allow_retry.wait()
+        yield Socket(first=attempts == 1)
+
+    monkeypatch.setattr("market.websocket.websockets.connect", connect)
+    monkeypatch.setattr("market.websocket._backoff_delay", backoff)
+    stream.start()
+    try:
+        await asyncio.wait_for(first_mark.wait(), 2)
+        assert stream.health().healthy
+        disconnect.set()
+        await asyncio.wait_for(retrying.wait(), 2)
+        assert not stream.health().healthy and not stream.is_connected
+        assert backoff_attempts == [0, 1, 2]
+        assert not any(isinstance(e, StreamGapEvent) for e in bus.events)
+        allow_retry.set()
+        await asyncio.wait_for(reconnected.wait(), 2)
+        assert stream.is_connected and not stream.health().healthy
+        gaps = [e for e in bus.events if isinstance(e, StreamGapEvent)]
+        assert len(gaps) == 1
+        gap = gaps[0]
+        assert gap.stream == "mark_price" and gap.connection_id == "mark-price-array"
+        assert "keepalive ping timeout" in gap.reason
+        assert gap.ended_ms >= gap.started_ms
+        assert not gap.recoverable and gap.recovery_status == "NOT_RECOVERABLE"
+        allow_mark.set()
+        await asyncio.wait_for(recovered_mark.wait(), 2)
+        assert stream.health().healthy
+        assert sum(isinstance(e, MarkPriceUpdateEvent) for e in bus.events) == 2
+    finally:
+        await stream.stop()
 
 
 class TestStoragePersistsGaps:
