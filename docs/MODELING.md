@@ -110,8 +110,7 @@ The X posts describing a Hyperliquid self-ranking desk ([user-supplied post](htt
 
 ## 8. Validation rules
 
-The protocol in engineering/12 is binding: freeze primary endpoint, trial cap, statistical family, adjustment, selection rule and prospective evaluation before access. Record failed and abandoned trials. A failed or insufficient result does not authorize an automatic escalation to a more complex model.
-
+The protocol in engineering/12 is binding: freeze primary endpoint, trial cap, statistical family, adjustment, selection rule and prospective evaluation before access. Record failed and abandoned trials. A failed or insufficient result does not authorize an automatic escalation to a more complex model. Power / minimum detectable effect, placebo controls and loader-enforced holdout access are required before any confirmatory run (engineering/12 §5A).
 
 - Chronological splits only (train, calibration, test). Random splits are not allowed.
 - **Purge and embargo** around split boundaries so outcome windows of nearby samples cannot leak.
@@ -149,7 +148,8 @@ The protocol in engineering/12 is binding: freeze primary endpoint, trial cap, s
 
 ## 11. Prerequisites and order of work
 
-1. Taker-buy columns are built (ROADMAP gap 1); deploy them, then run the candle backfill.
+1. Taker-buy columns are built (ROADMAP gap 1). Candle history is usable for research only after P0-A quality rehabilitation (`COMPLETE` candles with
+   continuity and coverage checks; legacy `UNKNOWN` rows are unverified). Settled funding history (P0-C) is needed before any funding-sensitive result.
 2. Keep the collector running (cloud setup in `RUNBOOK.md`); live-only features need weeks of history.
 3. Phase 3 backtester with the label replay and the baseline strategy.
 4. Backfill repair option and `tools/audit_gaps.py` (ROADMAP gaps 2 and 3), so training data is trustworthy.

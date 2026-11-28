@@ -254,6 +254,16 @@ class PaperTradingService:
 
     # ── event handlers ──────────────────────────────────────────────────────
 
+    def priority_symbols(self) -> tuple[str, ...] | None:
+        """Symbols startup candle recovery should serve first: held positions, then the eligible universe.
+
+        None means no universe restriction is set, so there is no subset to prioritise.
+        """
+        if self._allowed is None:
+            return None
+        held = sorted(self._exchange.ledger.positions)
+        return tuple(dict.fromkeys([*held, *sorted(self._allowed)]))
+
     def restrict_to(self, names: frozenset[str]) -> None:
         """Trade only these symbols, on top of any symbols given at construction."""
         self._allowed = names if self._allowed is None else self._allowed & names

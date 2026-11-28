@@ -322,7 +322,9 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
 - [x] Fees, funding payments and slippage (stored funding where known, assumed elsewhere, both counted in the report)
 - [ ] Mark-price-based liquidation check (needs the `mark_price_klines` backfill; last-price highs/lows are used now)
 - [x] Run the baseline on the full-year candle backfill and record the result (Nov 14 2026, `docs/BACKTESTING.md`): 4h -36.0%
-      with costs, -7.3% with zero costs (no gross edge); 1h -96.6%. A model must show a positive after-cost result, not just beat this
+      with costs, -7.3% with zero costs (no gross edge); 1h -96.6%. A model must show a positive after-cost result, not just beat this.
+      *Historical record; superseded.* Corrected reruns (Nov 24 2026, after the position-cap and target-fill fixes), 15 majors: 4h -30.9%,
+      1h -96.9%, 4h zero-cost -1.4%; whole 519-symbol COIN universe 4h -0.9%. See `docs/BACKTESTING.md` history and `engineering/11` §1
 
 **Exit criteria:** a trivial baseline strategy (e.g. EMA crossover) runs end-to-end
 through backtest and produces a metrics report. **Status: built Nov 13 2026** (`tools/run_backtest.py`,
@@ -358,7 +360,7 @@ the remaining item is a multi-day run on the server.
 - [x] Add bounded candle-quality, per-symbol freshness, recovery and stream-gap diagnostics to `deploy/deavai-status.sh`.
 - [ ] Apply migration `f4a1c9d2e730`, restart at a planned 4h boundary, and verify the first live recovery report and status output on the deployed host.
 
-**Status (2026-11-26):** Corrective implementation and local verification, including the second independent-review corrections, are in progress on `codex/phase-4-1-p0-a`; this is not an accepted review or deployment. The handoff records source checks, PostgreSQL migration validation, synthetic measurements, and remaining production-only verification. No AWS/database migration or service restart has been performed. After any eventual deployment, new paper outcomes begin a new evidence epoch; record its UTC start time before comparing results.
+**Status (2026-11-27):** P0-A implementation and corrective files are merged through `6418e00`; the owner reports 559 passed, 0 failed/skipped on isolated PostgreSQL 18.6 (`daevai_p0a_test`, head `f4a1c9d2e730`). Production backup, restore rehearsal, ARM/Linux resource qualification, complete rollback qualification (startup, restored-position protection, entry behaviour) and AWS deployment remain pending; no AWS/database migration or service restart has been performed. Record two separate timestamps at deployment: the *deployment activation time* and, later, the *evaluation epoch start* (after rehabilitation and verified warm-up readiness); the paper ledger and carried positions are not reset (see `RUNBOOK.md`).
 
 ## Phase 5 — Risk & Portfolio Engine
 **Goal:** The gatekeeper that makes autonomous trading survivable.

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
@@ -85,6 +85,12 @@ _MAX_OI_SYMBOLS = 50
 # units, leaving at least 200 units for normal collector activity.
 _MAX_STARTUP_RECOVERY_WEIGHT = 1_000
 _STARTUP_HANDOFF_RESERVE_WEIGHT = 250
+# Symbols the paper service needs (held positions first, then its eligible
+# universe) are recovered before everything else and may spend up to this
+# cumulative weight across both phases. The REST client's token bucket still
+# paces the requests, so the larger ceiling lengthens recovery rather than
+# risking an IP ban. Every other symbol stays inside the smaller budget above.
+_PRIORITY_RECOVERY_WEIGHT_CEILING = 2_500
 _CANDLE_INTERVAL_MS = 60_000
 _FOUR_HOURS_MS = 4 * 60 * 60_000
 _KLINES_PATH = "/fapi/v1/klines"
@@ -129,6 +135,12 @@ class MarketService:
         self._recovery_stats: dict[str, int | str] = {}
         self._recovery_cutoff_open_ms: int | None = None
         self._recovery_weight_used = 0
+        # Optional, set by main.py when paper trading is enabled: returns the
+        # symbols recovery must serve first (held positions, then the eligible
+        # universe), or None when no subset is defined.
+        self._priority_symbols_provider: Callable[[], Sequence[str] | None] | None = None
+        self._priority_scope_active = False
+        self._recovery_priority_unrecovered: set[str] = set()
         # New paper entries have a per-symbol startup gate. It is distinct
         # from market health: a partial recovery for one symbol cannot stop
         # another symbol once that other symbol has verified live coverage and
@@ -183,6 +195,22 @@ class MarketService:
         from core.scheduler import Scheduler  # noqa: WPS433
 
         return Scheduler()
+
+    def set_priority_symbols_provider(self, provider: Callable[[], Sequence[str] | None] | None) -> None:
+        """Register the ordered symbols startup recovery must serve first."""
+        self._priority_symbols_provider = provider
+
+    def _priority_recovery_order(self) -> tuple[str, ...]:
+        if self._priority_symbols_provider is None:
+            return ()
+        try:
+            names = self._priority_symbols_provider()
+        except Exception as exc:  # noqa: BLE001  # a provider bug must not stop collection
+            log.warning("market_service.priority_symbols_failed", error=str(exc)[:200])
+            return ()
+        if not names:
+            return ()
+        return tuple(dict.fromkeys(str(name).strip().upper() for name in names if str(name).strip()))
 
     # ── Service lifecycle protocol ───────────────────────────────────────
 
@@ -361,7 +389,12 @@ class MarketService:
                 if result.detail:
                     details.append(f"{result.name}: {result.detail}")
 
-        if self._recovery_stats.get("status") == "PARTIAL":
+        # With a priority scope (paper trading enabled), only gaps left in the
+        # symbols paper depends on make the service unhealthy. Gaps in other
+        # symbols stay recorded in stream_gaps and the recovery log.
+        if self._recovery_stats.get("status") == "PARTIAL" and (
+            not self._priority_scope_active or self._recovery_priority_unrecovered
+        ):
             unhealthy.append("startup_candle_recovery")
             details.append(f"startup_candle_recovery: {self._recovery_stats}")
 
@@ -868,8 +901,15 @@ class MarketService:
         limited_symbols: set[str] = set()
         offset = (now_ms // 60_000) % len(names)
         rotated = names[offset:] + names[:offset]
+        priority_order = tuple(name for name in self._priority_recovery_order() if name in symbols_by_name)
+        priority_set = frozenset(priority_order)
+        if priority_set:
+            self._priority_scope_active = True
+            ordered = [*priority_order, *(name for name in rotated if name not in priority_set)]
+        else:
+            ordered = rotated
 
-        for name in rotated:
+        for name in ordered:
             market_symbol = symbols_by_name[name]
             first_expected = start_ms
             if market_symbol.onboard_date_ms is not None and market_symbol.onboard_date_ms > first_expected:
@@ -934,10 +974,13 @@ class MarketService:
             earliest_gap_ms = request_start if earliest_gap_ms is None else min(earliest_gap_ms, request_start)
             request_limit = (latest_closed_open - request_start) // _CANDLE_INTERVAL_MS + 1
             request_weight = _kline_request_weight(request_limit)
-            phase_limit = (
-                _MAX_STARTUP_RECOVERY_WEIGHT - _STARTUP_HANDOFF_RESERVE_WEIGHT
-                if phase == "initial" else _MAX_STARTUP_RECOVERY_WEIGHT
-            )
+            if name in priority_set:
+                phase_limit = max(_PRIORITY_RECOVERY_WEIGHT_CEILING, _MAX_STARTUP_RECOVERY_WEIGHT)
+            else:
+                phase_limit = (
+                    _MAX_STARTUP_RECOVERY_WEIGHT - _STARTUP_HANDOFF_RESERVE_WEIGHT
+                    if phase == "initial" else _MAX_STARTUP_RECOVERY_WEIGHT
+                )
             if self._recovery_weight_used + request_weight > phase_limit:
                 skipped_symbols += 1
                 missing_rows += len(missing)
@@ -1001,7 +1044,10 @@ class MarketService:
             "failures": failures,
             "older_gap_symbols": older_gap_symbols,
             "limited_symbols": len(limited_symbols),
+            "priority_symbols": len(priority_set),
+            "priority_limited": len(limited_symbols & priority_set),
         }
+        self._recovery_priority_unrecovered.update(limited_symbols & priority_set)
         # Keep this per-symbol limitation separate from aggregate recovery
         # health. It is cleared only by reassess_entry_readiness() after a
         # verified repair or a verified live post-handoff observation.
@@ -1021,6 +1067,11 @@ class MarketService:
             log.info("market_service.candle_recovery_complete", **phase_stats)
         else:
             log.warning("market_service.candle_recovery_partial", **phase_stats)
+            if priority_set and not (limited_symbols & priority_set):
+                log.info(
+                    "market_service.candle_recovery_gaps_outside_priority_scope",
+                    phase=phase, limited_symbols=len(limited_symbols), priority_symbols=len(priority_set),
+                )
 
     @staticmethod
     def _parse_recovered_klines(symbol: str, raw: object, now_ms: int) -> list[CandleClosedEvent]:

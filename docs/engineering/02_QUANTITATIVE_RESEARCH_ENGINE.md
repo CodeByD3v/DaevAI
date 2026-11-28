@@ -14,7 +14,7 @@ The infrastructure is not the alpha. `EmaCrossStrategy` explicitly exists to pro
 | 1h default costs | -96.6% | 2583 | 39.1% | 0.73 | 96.7% | -3.59 | 2648 |
 | 4h zero costs | -7.3% | 739 | 40.9% | 0.98 | 49.5% | 0.14 | 0 |
 
-Source: `docs/BACKTESTING.md`, recorded Nov 14, before Nov 15 target-fill correction. Window Nov 15 2025–Nov 14 2026, 15 liquid contracts selected retrospectively (mild survivorship bias). Approximately 6100 of 6200 funding settlements were assumed in the cost runs. The 28.7 percentage point difference is a compounded scenario difference, not an exact fee attribution. Zero-cost average R +0.010 does not contradict negative compounded return. These are historical observations, not current AWS paper performance. Do not tune against the same year and then call it unseen data.
+Source: `docs/BACKTESTING.md`, recorded Nov 14, before Nov 15 target-fill correction. Window Nov 15 2025–Nov 14 2026, 15 liquid contracts selected retrospectively (mild survivorship bias). Approximately 6100 of 6200 funding settlements were assumed in the cost runs. The 28.7 percentage point difference is a compounded scenario difference, not an exact fee attribution. Zero-cost average R +0.010 does not contradict negative compounded return. These are historical observations, not current AWS paper performance. Corrected reruns after the position-cap and target-fill fixes (15 majors): 4h -30.9%, 1h -96.9%, 4h zero-cost -1.4%; whole 519-symbol COIN universe 4h -0.9% (see 11 §1). Do not tune against the same year and then call it unseen data.
 
 ### Research issue register
 

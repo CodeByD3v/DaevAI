@@ -132,6 +132,8 @@ async def run() -> None:
     paper_service = None
     if config.paper_trading_enabled:
         paper_service = _build_paper_service(config, database, event_bus)
+        # Startup candle recovery serves held positions and the paper universe first.
+        market_service.set_priority_symbols_provider(paper_service.priority_symbols)
 
     runtime = Runtime()
     runtime.register(database)

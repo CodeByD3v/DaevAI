@@ -58,6 +58,9 @@ alpha_and_multiplicity_method: null
 minimum_effective_sample_and_power_basis: null
 freeze_timestamp_and_artifact_hash: null
 holdout_start_end_access_policy: null
+power_and_minimum_detectable_effect: null
+placebo_controls_and_replications: null
+development_end_ms_and_loader_guard: null
 paper_epoch_and_evaluation_rule: null
 decision_deadline_and_stopping_rule: null
 ```
@@ -76,6 +79,18 @@ Before opening the final holdout, commit the selected artifact/configuration, th
 
 At the registered budget/deadline, stop and write PASS / FAIL / INSUFFICIENT. Pass requires positive economic evidence against no-trade, take-every-trade and EMA controls on matched evaluation data, positive cost-stressed confidence bound under the registered multiplicity procedure, predeclared meaningful effect/risk/coverage limits and adequate sample. Use 1.5x fees/slippage stress as the existing proposed baseline unless a stronger registered requirement applies; preserve funding and avoid double counting. Fail/insufficient is not permission to tune on the holdout, extend the sample opportunistically or move to a more complicated model. New experiments need independent justification, approval and fresh confirmatory evidence if the prior holdout was exposed. A valid no-edge conclusion stops the research batch; no forced profitable result.
 
+## 5A. Power, placebo controls and holdout enforcement
+
+These are design requirements for the P1-D runner and for each registration. They are not implemented, and their numerical values stay unfilled until chosen with the data.
+
+**Power and minimum detectable effect.** Before freezing, estimate the effective number of independent observations (aligned fixed-period portfolio returns, chosen block length, overlapping positions, cross-asset dependence) and the smallest mean net return per period that the registered alpha, multiplicity method and power can detect, using only development-period variance. Register the earliest date the prospective window can reach that sample. If the registered deadline cannot reach adequate power for an economically material effect, record the experiment as underpowered at registration; the owner then extends the deadline before the freeze or does not run it. Never extend the window after seeing prospective results. At a 4h horizon the number of independent periods is small, so a result below the minimum detectable effect is INSUFFICIENT, not FAIL.
+
+**Placebo and negative controls.** Before any confirmatory E01–E04 run, pass the whole pipeline (features, labels, folds, inference) through placebo data: random entries with identical frequency, sizing and costs; block-permuted labels that preserve time dependence; and a synthetic no-edge series. Over a registered number of replications, the false-positive rate must not exceed the nominal rate. Also inject a known edge of the minimum detectable size and confirm it is detected. A failed control blocks the programme until the pipeline is fixed. Controls are logged as controls, not as trials against the budget.
+
+**Holdout enforcement in code.** The collector keeps recording, so the guard lives in the research loader and runner, not in storage. Development runs read only data up to a registered `development_end_ms` and refuse later bars. Prospective data is reachable only through a single logged evaluation entry point that records the requester, registration hash, time and rows read. Exploratory scripts cannot use it. Any bypass is recorded as contamination, and a new unseen interval is reserved.
+
+**Dependencies for a valid prospective interval.** Candles must be verified `COMPLETE` (P0-A) and settled funding history must exist (P0-C) for that interval; otherwise delay the freeze or report INSUFFICIENT. Forward paper evaluation of a candidate needs an account isolated from the 1h EMA control (see 11 §5).
+
 ## 6. Capital-time as a conditional allocation challenger
 
 Primary objective is net portfolio economics at matched risk/capital, not speed of turnover. Positive expected net edge and independent risk gates are mandatory for model-driven entries. Use the canonical ratio in engineering/08 §6.1 only in approved E06 experiments; actual profit per margin-hour can be a diagnostic before a duration model exists. Compare a frozen simpler expected-return/net-utility rank against the challenger on the same candidate cohort, deadlines, costs, leverage, reservation and risk constraints. Register denominator support, uncertainty and invalid-estimate policy; tiny or poorly supported durations can amplify estimation error. Do not choose a duration floor on holdout results. Use paired portfolio replay and dependence-aware incremental inference, include unfilled/cancelled reservations and cash periods, test cost/duration sensitivity, concentration and turnover. Require positive incremental net portfolio performance under stress and no risk-limit violation. More efficient capital use without economic improvement is not sufficient.
@@ -86,4 +101,4 @@ Retain manifests, code/data hashes, registered and actual trials, all outcomes (
 
 ## 8. Open decisions
 
-No specific numerical trial cap, search grid, minimum effect, holdout end, sample requirement or model has yet been registered. Choose these with the data and statistical justification before each batch; the suggested alpha and stress above are protocol defaults to be explicitly frozen, not evidence that any candidate passes. Preserve P0-A release gates and existing P0 work order; this document does not authorize implementation or deployment.
+No specific numerical trial cap, search grid, minimum effect, power target, placebo replication count, holdout end, sample requirement or model has yet been registered. Choose these with the data and statistical justification before each batch; the suggested alpha and stress above are protocol defaults to be explicitly frozen, not evidence that any candidate passes. Preserve P0-A release gates and existing P0 work order; this document does not authorize implementation or deployment.
