@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (pytest fixtures imported from test_market_service are redefined as arguments)
 """Startup candle recovery serves the symbols paper trading depends on first.
 
 Regression coverage for the live P0-A restarts on 2026-11-28 (04:20 and 16:05 UTC): with 819
@@ -51,7 +52,7 @@ def _install(service, monkeypatch, *, names, total, reserve, ceiling):  # type: 
 
 
 @pytest.mark.asyncio
-async def test_priority_symbols_are_recovered_first_and_health_scopes_to_them(market_service, monkeypatch):  # noqa: F811
+async def test_priority_symbols_are_recovered_first_and_health_scopes_to_them(market_service, monkeypatch):
     service = market_service
     names = _seed_symbols(service, count=10)
     # Budget fits only a few symbols at the cheapest weight; the priority ceiling fits all four.
@@ -72,7 +73,7 @@ async def test_priority_symbols_are_recovered_first_and_health_scopes_to_them(ma
 
 
 @pytest.mark.asyncio
-async def test_unrecovered_priority_symbol_keeps_recovery_partial_in_health(market_service, monkeypatch):  # noqa: F811
+async def test_unrecovered_priority_symbol_keeps_recovery_partial_in_health(market_service, monkeypatch):
     service = market_service
     names = _seed_symbols(service, count=4)
     requested, symbols = _install(service, monkeypatch, names=names, total=2, reserve=0, ceiling=2)
@@ -86,7 +87,7 @@ async def test_unrecovered_priority_symbol_keeps_recovery_partial_in_health(mark
 
 
 @pytest.mark.asyncio
-async def test_without_a_priority_provider_behaviour_is_unchanged(market_service, monkeypatch):  # noqa: F811
+async def test_without_a_priority_provider_behaviour_is_unchanged(market_service, monkeypatch):
     service = market_service
     names = _seed_symbols(service, count=4)
     requested, symbols = _install(service, monkeypatch, names=names, total=2, reserve=0, ceiling=100)
@@ -100,7 +101,7 @@ async def test_without_a_priority_provider_behaviour_is_unchanged(market_service
 
 
 @pytest.mark.asyncio
-async def test_provider_failure_falls_back_to_unprioritised_recovery(market_service, monkeypatch):  # noqa: F811
+async def test_provider_failure_falls_back_to_unprioritised_recovery(market_service, monkeypatch):
     service = market_service
     names = _seed_symbols(service, count=3)
     requested, symbols = _install(service, monkeypatch, names=names, total=100, reserve=0, ceiling=100)
@@ -116,7 +117,7 @@ async def test_provider_failure_falls_back_to_unprioritised_recovery(market_serv
 
 
 @pytest.mark.asyncio
-async def test_handoff_phase_also_serves_priority_symbols_first(market_service, monkeypatch):  # noqa: F811
+async def test_handoff_phase_also_serves_priority_symbols_first(market_service, monkeypatch):
     service = market_service
     names = _seed_symbols(service, count=6)
     requested, symbols = _install(service, monkeypatch, names=names, total=100, reserve=0, ceiling=100)
@@ -148,7 +149,7 @@ async def _health(service, monkeypatch):  # type: ignore[no-untyped-def]
 
 
 @pytest.mark.asyncio
-async def test_partial_recovery_outside_the_priority_scope_is_healthy(market_service, monkeypatch):  # noqa: F811
+async def test_partial_recovery_outside_the_priority_scope_is_healthy(market_service, monkeypatch):
     service = market_service
     service._recovery_stats = {"status": "PARTIAL"}
     service._priority_scope_active = True
@@ -158,7 +159,7 @@ async def test_partial_recovery_outside_the_priority_scope_is_healthy(market_ser
 
 
 @pytest.mark.asyncio
-async def test_partial_recovery_inside_the_priority_scope_is_unhealthy(market_service, monkeypatch):  # noqa: F811
+async def test_partial_recovery_inside_the_priority_scope_is_unhealthy(market_service, monkeypatch):
     service = market_service
     service._recovery_stats = {"status": "PARTIAL"}
     service._priority_scope_active = True
@@ -168,7 +169,7 @@ async def test_partial_recovery_inside_the_priority_scope_is_unhealthy(market_se
 
 
 @pytest.mark.asyncio
-async def test_partial_recovery_without_a_priority_scope_is_unhealthy(market_service, monkeypatch):  # noqa: F811
+async def test_partial_recovery_without_a_priority_scope_is_unhealthy(market_service, monkeypatch):
     service = market_service
     service._recovery_stats = {"status": "PARTIAL"}
 
@@ -199,3 +200,207 @@ def test_paper_priority_symbols_is_none_without_a_universe_restriction() -> None
 
 def test_make_symbol_helper_is_importable() -> None:
     assert _make_symbol("BTCUSDT").name == "BTCUSDT"
+
+
+# ── runtime reconnect reconciliation ────────────────────────────────────────
+
+H = 1_800_000_000_000 // 3_600_000 * 3_600_000 - 3_600_000  # an hour boundary in the past
+MIN = 60_000
+
+
+def _gap(connection_id="group-8", stream="kline_1m", status="UNRESOLVED", started=None):  # type: ignore[no-untyped-def]
+    from market.events import StreamGapEvent
+
+    started_ms = H + 23 * MIN + 20_000 if started is None else started
+    return StreamGapEvent(
+        stream=stream, connection_id=connection_id, started_ms=started_ms, ended_ms=started_ms + 30_000,
+        reason="keepalive ping timeout", recoverable=stream == "kline_1m", recovery_status=status,
+        timestamp_ms=started_ms + 30_000,
+    )
+
+
+def _db_row(open_ms: int):  # type: ignore[no-untyped-def]
+    from decimal import Decimal
+
+    return SimpleNamespace(
+        open_time_ms=open_ms, quality="COMPLETE", provenance="WEBSOCKET", open=Decimal(1), high=Decimal(2),
+        low=Decimal(1), close=Decimal(2), volume=Decimal(3), quote_volume=Decimal(6), trade_count=4,
+        taker_buy_volume=Decimal(1), taker_buy_quote_volume=Decimal(2), expected_count=1, received_count=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_gap_handler_only_queues_runtime_kline_group_gaps_after_startup(market_service, monkeypatch):
+    service = market_service
+    started: list[bool] = []
+
+    async def fake_run() -> None:
+        started.append(True)
+
+    monkeypatch.setattr(service, "_run_runtime_reconcile", fake_run)
+
+    await service._on_stream_gap(_gap())  # startup handoff not complete yet
+    assert service._pending_runtime_gaps == []
+
+    service._entry_handoff_complete = True
+    await service._on_stream_gap(_gap(connection_id="startup-recovery-initial"))
+    await service._on_stream_gap(_gap(stream="aggTrade"))
+    await service._on_stream_gap(_gap(status="RECOVERED"))
+    assert service._pending_runtime_gaps == []
+
+    await service._on_stream_gap(_gap())
+    await service._on_stream_gap(_gap(connection_id="group-9"))
+    assert len(service._pending_runtime_gaps) == 2
+    task = service._runtime_reconcile_task
+    assert task is not None
+    await task
+    assert started == [True]  # the second gap reused the running task
+
+
+@pytest.mark.asyncio
+async def test_runtime_recovery_publishes_only_missing_minutes_and_leaves_startup_state_alone(
+    market_service, monkeypatch,
+):
+    from storage import repository
+
+    service = market_service
+    names = _seed_symbols(service, count=2)
+    service._database = _RecoveryDb()
+    now_ms = H + 3_600_000 + 3 * MIN
+    monkeypatch.setattr(market_module.time, "time", lambda: now_ms / 1000)
+    live = [H + i * MIN for i in range(61) if i != 23]  # minute 60 belongs to the next hour
+    monkeypatch.setattr(repository, "get_latest_candle_time", AsyncMock(return_value=H + 59 * MIN))
+    monkeypatch.setattr(repository, "get_candles", AsyncMock(return_value=[_db_row(m) for m in live]))
+    requested: list[dict] = []
+
+    async def fake_get(path: str, params: dict | None = None, weight: int = 1) -> list[list]:
+        assert params is not None
+        requested.append({**params, "weight": weight})
+        return [
+            [o, "1", "2", "1", "2", "3", o + 59_999, "6", 4, "1", "2", "0"]
+            for o in range(int(params["startTime"]), int(params["endTime"]) + 1, MIN)
+        ]
+
+    service._rest_client.get = fake_get
+    published: list = []
+
+    async def collect(event):  # type: ignore[no-untyped-def]
+        published.append(event)
+
+    from market.events import CandleClosedEvent
+
+    service._event_bus.subscribe(CandleClosedEvent, collect)
+    service._recovery_stats = {"status": "RECOVERED"}
+    service._entry_gate_limited_symbols.clear()
+
+    result = await service._recover_recent_candles(
+        [service._symbol_registry._symbols[n] for n in names], window_start_ms=H + 22 * MIN, phase="runtime",
+    )
+
+    assert result is not None and result["missing_rows"] == 0 and result["skipped_symbols"] == 0
+    assert {e.open_time_ms for e in published} == {H + 23 * MIN}
+    assert all(e.recovered for e in published)
+    # the newest two closed minutes are excluded, so no request reaches past them
+    assert all(int(r["endTime"]) <= now_ms // MIN * MIN - 3 * MIN for r in requested)
+    assert service._recovery_stats == {"status": "RECOVERED"}
+    assert service._entry_gate_limited_symbols == set()
+
+
+@pytest.mark.asyncio
+async def test_runtime_reconcile_completes_the_one_hour_bar_that_a_dropped_minute_would_spoil(
+    market_service, monkeypatch,
+):
+    """The regression: one lost minute used to make the whole 1h bar INCOMPLETE."""
+    from core.events import EventBus
+    from market.candles import CandleAggregator
+    from market.events import CandleClosedEvent, CandleProvenance, CandleQuality
+    from storage import repository
+
+    service = market_service
+    bus = EventBus()
+    service._event_bus = bus
+    service._candle_aggregator = CandleAggregator(bus)
+    bus.subscribe(CandleClosedEvent, service._candle_aggregator.on_candle_closed)
+    one_hour: list = []
+
+    async def collect(event):  # type: ignore[no-untyped-def]
+        if event.timeframe == "1h":
+            one_hour.append(event)
+
+    bus.subscribe(CandleClosedEvent, collect)
+    symbol = _make_symbol("BTCUSDT")
+    service._symbol_registry._symbols = {"BTCUSDT": symbol}
+    service._database = _RecoveryDb()
+
+    from decimal import Decimal
+
+    for i in range(60):
+        if i == 23:
+            continue  # the minute lost while the socket was reconnecting
+        await bus.publish(CandleClosedEvent(
+            symbol="BTCUSDT", timeframe="1m", open_time_ms=H + i * MIN, open=Decimal(1), high=Decimal(2),
+            low=Decimal(1), close=Decimal(2), volume=Decimal(3), quote_volume=Decimal(6), trade_count=4,
+            quality=CandleQuality.COMPLETE, expected_count=1, received_count=1,
+            provenance=CandleProvenance.WEBSOCKET, timestamp_ms=H + (i + 1) * MIN,
+        ))
+    assert one_hour == []  # still forming: 59 of 60
+
+    now_ms = H + 3_600_000 + 3 * MIN
+    monkeypatch.setattr(market_module.time, "time", lambda: now_ms / 1000)
+    live = [H + i * MIN for i in range(61) if i != 23]  # minute 60 belongs to the next hour
+    monkeypatch.setattr(repository, "get_latest_candle_time", AsyncMock(return_value=H + 59 * MIN))
+    monkeypatch.setattr(repository, "get_candles", AsyncMock(return_value=[_db_row(m) for m in live]))
+
+    async def fake_get(path: str, params: dict | None = None, weight: int = 1) -> list[list]:
+        assert params is not None
+        return [
+            [o, "1", "2", "1", "2", "3", o + 59_999, "6", 4, "1", "2", "0"]
+            for o in range(int(params["startTime"]), int(params["endTime"]) + 1, MIN)
+        ]
+
+    service._rest_client.get = fake_get
+    await service._recover_recent_candles([symbol], window_start_ms=H + 22 * MIN, phase="runtime")
+
+    assert len(one_hour) == 1
+    assert one_hour[0].open_time_ms == H
+    assert one_hour[0].quality is CandleQuality.COMPLETE
+    assert one_hour[0].received_count == 60
+
+
+@pytest.mark.asyncio
+async def test_runtime_reconcile_marks_gap_rows_recovered_or_partial(market_service, monkeypatch):
+    from market.events import StreamGapEvent
+
+    service = market_service
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0.0)
+    published: list[StreamGapEvent] = []
+
+    async def collect(event: StreamGapEvent) -> None:
+        published.append(event)
+
+    service._event_bus.subscribe(StreamGapEvent, collect)
+    results = iter([
+        {"skipped_symbols": 0, "failures": 0, "missing_rows": 0, "stale_symbols": 1, "recovered_rows": 1,
+         "request_weight": 1, "priority_limited": 0},
+        {"skipped_symbols": 4, "failures": 0, "missing_rows": 9, "stale_symbols": 4, "recovered_rows": 0,
+         "request_weight": 0, "priority_limited": 1},
+    ])
+    windows: list[int | None] = []
+
+    async def fake_recover(*args, **kwargs):  # type: ignore[no-untyped-def]
+        windows.append(kwargs.get("window_start_ms"))
+        return next(results)
+
+    monkeypatch.setattr(service, "_recover_recent_candles", fake_recover)
+
+    service._pending_runtime_gaps = [_gap("group-1"), _gap("group-2", started=H + 10 * MIN + 5_000)]
+    await service._run_runtime_reconcile()
+    assert windows == [H + 9 * MIN]  # earliest gap, minus one minute
+    assert [(e.connection_id, e.recovery_status) for e in published if e.recovery_status != "UNRESOLVED"] == [
+        ("group-1", "RECOVERED"), ("group-2", "RECOVERED"),
+    ]
+
+    published.clear()
+    service._pending_runtime_gaps = [_gap("group-3")]
+    await service._run_runtime_reconcile()
+    assert [e.recovery_status for e in published] == ["PARTIAL"]

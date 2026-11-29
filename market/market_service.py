@@ -91,6 +91,14 @@ _STARTUP_HANDOFF_RESERVE_WEIGHT = 250
 # paces the requests, so the larger ceiling lengthens recovery rather than
 # risking an IP ban. Every other symbol stays inside the smaller budget above.
 _PRIORITY_RECOVERY_WEIGHT_CEILING = 2_500
+# A runtime kline reconnect loses the minutes closed while the socket was down, and
+# nothing replays them. Wait this long after the last reconnect (so every dropped group
+# is back and the storage flush has caught up), then REST-fill the missing minutes
+# before the aggregator's stale-bar grace (5 min) expires.
+_RUNTIME_RECONCILE_SETTLE_S = 150.0
+# The newest closed minutes may still be waiting in the storage batch; treating them as
+# missing would re-publish minutes the live stream already delivered.
+_RUNTIME_RECONCILE_FLUSH_LAG_MINUTES = 2
 _CANDLE_INTERVAL_MS = 60_000
 _FOUR_HOURS_MS = 4 * 60 * 60_000
 _KLINES_PATH = "/fapi/v1/klines"
@@ -141,6 +149,8 @@ class MarketService:
         self._priority_symbols_provider: Callable[[], Sequence[str] | None] | None = None
         self._priority_scope_active = False
         self._recovery_priority_unrecovered: set[str] = set()
+        self._pending_runtime_gaps: list[StreamGapEvent] = []
+        self._runtime_reconcile_task: asyncio.Task[None] | None = None
         # New paper entries have a per-symbol startup gate. It is distinct
         # from market health: a partial recovery for one symbol cannot stop
         # another symbol once that other symbol has verified live coverage and
@@ -257,6 +267,7 @@ class MarketService:
         # live 1m observation before the aggregator emits a derived bar.
         self._event_bus.subscribe(CandleClosedEvent, self._on_candle_for_entry_readiness)
         self._event_bus.subscribe(CandleClosedEvent, self._candle_aggregator.on_candle_closed)
+        self._event_bus.subscribe(StreamGapEvent, self._on_stream_gap)
         log.info("market_service.candle_aggregator_subscribed")
 
         await self._register_entry_gate_symbols(active_symbols)
@@ -323,6 +334,13 @@ class MarketService:
     async def stop(self) -> None:
         """Shutdown in strict reverse of start() order."""
         log.info("market_service.stopping")
+
+        # 0. Runtime gap reconciliation must not touch REST/DB while they shut down.
+        task = self._runtime_reconcile_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._runtime_reconcile_task = None
 
         # 1. Scheduler first -- stops firing new jobs while the rest shuts down.
         await self._stop_component(self._scheduler, "scheduler")
@@ -851,14 +869,74 @@ class MarketService:
                 remaining=self._candle_aggregator.forming_bar_count,
             )
 
+    async def _on_stream_gap(self, event: StreamGapEvent) -> None:
+        """Queue a runtime kline reconnect gap for REST reconciliation.
+
+        Startup recovery handles restarts. After a runtime reconnect Binance does not
+        replay the minutes closed while the socket was down, so without this the missing
+        minutes make every affected 1h bar INCOMPLETE and the paper service resets those
+        symbols' continuity.
+        """
+        if (
+            event.stream != "kline_1m" or not event.connection_id.startswith("group-")
+            or event.recovery_status != "UNRESOLVED" or not self._entry_handoff_complete
+        ):
+            return
+        self._pending_runtime_gaps.append(event)
+        task = self._runtime_reconcile_task
+        if task is None or task.done():
+            self._runtime_reconcile_task = asyncio.create_task(
+                self._run_runtime_reconcile(), name="market-runtime-gap-reconcile",
+            )
+
+    async def _run_runtime_reconcile(self) -> None:
+        while self._pending_runtime_gaps:
+            # Debounce: wait for the other dropped groups and the storage flush.
+            await asyncio.sleep(_RUNTIME_RECONCILE_SETTLE_S)
+            gaps, self._pending_runtime_gaps = self._pending_runtime_gaps, []
+            window_start = min(gap.started_ms for gap in gaps) // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS
+            window_start -= _CANDLE_INTERVAL_MS
+            try:
+                result = await self._recover_recent_candles(
+                    self._symbol_registry.active(), window_start_ms=window_start, phase="runtime",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001  # reconciliation must never stop collection
+                log.warning("market_service.runtime_gap_reconcile_failed", error=str(exc)[:200])
+                result = None
+            clean = result is not None and not (
+                result["skipped_symbols"] or result["failures"] or result["missing_rows"]
+            )
+            status = "RECOVERED" if clean else "PARTIAL"
+            now_ms = int(time.time() * 1000)
+            for gap in gaps:
+                try:
+                    await self._event_bus.publish(StreamGapEvent(
+                        stream=gap.stream, connection_id=gap.connection_id, started_ms=gap.started_ms,
+                        ended_ms=gap.ended_ms, reason=gap.reason, recoverable=True,
+                        recovery_status=status, timestamp_ms=now_ms,
+                    ))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("market_service.runtime_gap_status_failed", error=str(exc)[:200])
+            log.info(
+                "market_service.runtime_gap_reconciled", gaps=len(gaps), status=status,
+                window_start_ms=window_start, **(result or {}),
+            )
+
     async def _recover_recent_candles(
         self,
         active_symbols: Sequence[Symbol],
         *,
         window_start_ms: int | None = None,
         phase: str = "initial",
-    ) -> None:
-        """Fetch authoritative closed 1m klines after a restart.
+    ) -> dict[str, int] | None:
+        """Fetch authoritative closed 1m klines after a restart (or, with phase "runtime", a reconnect).
+
+        ``phase="runtime"`` fills minutes lost to a socket reconnect while the process keeps
+        running. It uses its own weight budget, does not re-seed or flush the aggregator (the
+        live stream already fed it), ignores the newest closed minutes that may still be in the
+        storage batch, and touches no startup recovery state; it returns a summary instead.
 
         Recovery publishes events tagged REST_BACKFILL and recovered=True. Paper trading may use
         them to warm indicators and advance held-bar accounting, but the
@@ -866,20 +944,26 @@ class MarketService:
         through the shared rate limiter and only returned venue observations
         are published.
         """
+        runtime = phase == "runtime"
         if self._database is None:
-            self._recovery_stats = {"status": "skipped_no_database"}
+            if not runtime:
+                self._recovery_stats = {"status": "skipped_no_database"}
             log.info("market_service.candle_recovery_skipped", reason="database_not_injected")
-            return
+            return None
 
         from storage import repository
 
         symbols_by_name = {symbol.name.strip().upper(): symbol for symbol in active_symbols if symbol.name.strip()}
         names = sorted(symbols_by_name)
         if not names:
-            self._recovery_stats = {"status": "no_active_symbols"}
-            return
+            if not runtime:
+                self._recovery_stats = {"status": "no_active_symbols"}
+            return None
         now_ms = int(time.time() * 1000)
         latest_closed_open = now_ms // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS - _CANDLE_INTERVAL_MS
+        if runtime:
+            latest_closed_open -= _RUNTIME_RECONCILE_FLUSH_LAG_MINUTES * _CANDLE_INTERVAL_MS
+            self._recovery_weight_used = 0
         # Two consecutive 4h windows reconstruct any current 4h/1h/15m/5m
         # bucket and the just-completed prior 4h interval.
         start_ms = (
@@ -950,7 +1034,8 @@ class MarketService:
                     received_count=record.received_count, provenance=provenance, timestamp_ms=now_ms,
                 )
                 observed[event.open_time_ms] = event
-                self._candle_aggregator.seed(event)
+                if not runtime:
+                    self._candle_aggregator.seed(event)
 
             expected_opens = list(range(first_expected, latest_closed_open + 1, _CANDLE_INTERVAL_MS))
             missing = [open_ms for open_ms in expected_opens if open_ms not in observed]
@@ -965,7 +1050,8 @@ class MarketService:
                 limited_symbols.add(name)
                 earliest_gap_ms = start_ms if earliest_gap_ms is None else min(earliest_gap_ms, start_ms)
             if not missing:
-                await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+                if not runtime:
+                    await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
                 await asyncio.sleep(0)
                 continue
 
@@ -985,7 +1071,8 @@ class MarketService:
                 skipped_symbols += 1
                 missing_rows += len(missing)
                 limited_symbols.add(name)
-                await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+                if not runtime:
+                    await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
                 await asyncio.sleep(0)
                 continue
 
@@ -1004,6 +1091,11 @@ class MarketService:
                     weight=request_weight,
                 )
                 events = self._parse_recovered_klines(name, raw, now_ms)
+                if runtime:
+                    # The request spans from the first missing minute, so it also returns minutes the
+                    # live stream already delivered. Publish only the ones that were actually missing.
+                    missing_set = set(missing)
+                    events = [event for event in events if event.open_time_ms in missing_set]
                 returned = {event.open_time_ms for event in events}
                 unrecovered = set(missing) - returned
                 missing_rows += len(unrecovered)
@@ -1017,12 +1109,20 @@ class MarketService:
                 missing_rows += len(missing)
                 limited_symbols.add(name)
                 log.warning("market_service.candle_recovery_failed", symbol=name, error=str(exc)[:200])
-            await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
+            if not runtime:
+                await self._candle_aggregator.flush_recovered(now_ms, symbol=name)
             # A symbol's bounded seed window can still contain hundreds of
             # events. Yield between symbols so heartbeats and stream tasks do
             # not wait for the full-universe pass to finish.
             await asyncio.sleep(0)
 
+        if runtime:
+            return {
+                "stale_symbols": stale_symbols, "skipped_symbols": skipped_symbols,
+                "recovered_rows": recovered_rows, "missing_rows": missing_rows, "failures": failures,
+                "request_weight": recovery_weight,
+                "priority_limited": len(limited_symbols & priority_set),
+            }
         has_gap = bool(stale_symbols or older_gap_symbols or skipped_symbols or failures)
         status = "RECOVERED" if not (skipped_symbols or failures or missing_rows or older_gap_symbols) else "PARTIAL"
         if has_gap and earliest_gap_ms is not None:
@@ -1072,6 +1172,7 @@ class MarketService:
                     "market_service.candle_recovery_gaps_outside_priority_scope",
                     phase=phase, limited_symbols=len(limited_symbols), priority_symbols=len(priority_set),
                 )
+        return None
 
     @staticmethod
     def _parse_recovered_klines(symbol: str, raw: object, now_ms: int) -> list[CandleClosedEvent]:
