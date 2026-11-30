@@ -1,0 +1,254 @@
+# DaevAI project memory
+
+Last reviewed: **2026-11-30 (Asia/Calcutta)**. Source baseline: `main` at
+`9b8b92d4c1c70e4e9c4e900bc1644dc962a7f338`, before this documentation commit.
+
+This is the persistent project handoff: the purpose, development history, current
+implementation, operating workflow, decisions and remaining work. It summarizes
+tracked code, Git history and repository documentation; it does not reconstruct
+unavailable conversations or certify the current AWS runtime. Recheck the code
+and dated evidence before treating a historical statement as current.
+
+## 1. Purpose and boundaries
+
+DaevAI is a quantitative trading research platform for Binance USDT-M Futures.
+The intended progression is market collection, historical storage, reproducible
+backtesting, paper trading, independent risk and execution, then validated models.
+There is **no demonstrated net trading edge** in the recorded research evidence.
+EMA is a control strategy, not a proven profitable strategy.
+
+- Keep infrastructure and evidence correct before promoting intelligence.
+- Services communicate through the event bus; `main.py` composes their lifecycle.
+- Models are advisory and must never have exchange credentials or order authority.
+- Preserve reproducible decisions, including rejected candidates and costs.
+- Use free/open data and free/local research tools. Paid data/models and training
+  on the existing collector host are outside the approved research direction.
+- Missing or unknown data must remain explicit; do not turn it into a measured zero.
+- A code merge, a local test pass and a production deployment are separate facts.
+
+## 2. Reading order and resolving stale documentation
+
+1. Read this file for orientation, then inspect current code for implementation facts.
+2. Use [the reconciled implementation plan](engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md)
+   for the active backlog, dependencies and reconciliation of earlier proposals.
+3. Use [the research pre-registration protocol](engineering/12_RESEARCH_PREREGISTRATION_PROTOCOL.md)
+   for experiment priority, registration, validation and stopping requirements.
+4. Use [the runbook](RUNBOOK.md) for operational procedures and deployment gates,
+   [the roadmap](ROADMAP.md) for phase history, and [modeling](MODELING.md) for research context.
+5. Consult [architecture](ARCHITECTURE.md), [design](DESIGN.md),
+   [backtesting](BACKTESTING.md), [paper trading](PAPER_TRADING.md),
+   [frontend](FRONTEND.md), [desktop](DESKTOP.md) and [API keys](API_KEYS.md)
+   for the relevant subsystem.
+
+Engineering documents 01-10 contain useful designs and historical findings, but
+their catalogues are not commitments to build every component. The reconciled
+plan and pre-registration protocol narrow that scope. Some README/roadmap text
+predates implemented changes: the application entry point is `python main.py`,
+and the dashboard UI exists even though its backend API does not.
+
+## 3. Development history, from the beginning to the current baseline
+
+Dates and commits below come from local Git history; deployment claims require
+separate runtime evidence.
+
+| Period | Milestone | Representative commits |
+| --- | --- | --- |
+| July 12-13, 2026 | Initial repository, event bus, configuration, lifecycle, domain models, database foundations and Windows shutdown support | `a8690a5`, `ae60ee0`, `9d0684e` |
+| July 14-August 11 | Market scanner, multi-timeframe candle aggregation, REST/WebSocket tests, monitoring, reconnect/staleness handling, rate-limit and circuit-breaker fixes | `682c3b1`, `9fe516f`, `14c1a33`, `49faab6` |
+| October 21-28 | Historical store, mark prices, database checks, symbol reference data, collection-run logs, daily trade partitions/retention, resumable backfill, liquidation collection and gap records | `119fa25`, `f0ee46d`, `fc14a79`, `bc8b3c7`, `5870380` |
+| November 2-12 | Modeling direction, deployment tooling, taker-buy candle fields, gap audit and transient storage retry improvements | `2f2b583`, `95321b4`, `0a86dc4`, `2f045d7` |
+| November 14-17 | Deterministic backtester and EMA baseline, universe filtering, warm-up, paper exchange, risk sizing, signal audit, offline resolution and restart recovery | `e2dc76b`, `92eaaa7`, `ad962ab`, `1c633f1` |
+| November 17-24 | Frontend specification and React starter, terminal UI, Tauri desktop foundation, position-cap corrections, corrected baselines and engineering reviews | `d8c1dc9`, `d4a2dd1`, `d522802`, `46b1cd6` |
+| November 26-27 | Phase 4.1 P0-A candle quality, continuity and recovery hardening; review fixes; migration/rollback compatibility; research protocol | `9a80a39`, `47294c0`, `123bdc3`, `c00c485`, `6ba1367`, `6418e00`, `8f78d01` |
+| November 28-29 | Recovery priority handling, expanded tests, and runtime kline reconnect reconciliation | `8d48f7d`, `9b8b92d` |
+
+## 4. What is implemented now
+
+| Area | Current implementation and limits |
+| --- | --- |
+| `core/`, `shared/`, `main.py` | Async event bus, settings, logging, scheduler, lifecycle and application composition. Python 3.13+ is the documented target. |
+| `market/` | Binance REST/WebSocket ingestion, symbol registry, candle aggregation, mark/funding/open-interest data, liquidations, health and recovery. |
+| `storage/` | Async SQLAlchemy/PostgreSQL persistence, repositories, partitioning, migrations, run provenance and paper state. |
+| `strategy/`, `backtest/` | Strategy interface and EMA control; deterministic multi-symbol replay, costs, metrics and universe filtering. Mark-price liquidation and settled-funding completeness remain backlog items. |
+| `risk/`, `portfolio/`, `execution/`, `paper/` | Risk/position accounting and execution interfaces supporting the simulated exchange, paper service, ledger and restart recovery. Full Phase 5 risk and real exchange order execution are not complete. |
+| `tools/` | Database/connectivity checks, monitoring, historical repair, gap audit, backtest runner, signal resolver and Phase 4.1 benchmark. |
+| `features/`, `analytics/`, `models/`, `dashboard/` | Source packages contain only `__init__.py` at this baseline; planned services are not implemented. Existing metrics and audit functionality live elsewhere. |
+| `web/` | React/TypeScript/Vite UI with sample data, shared components and planned pages. It is not connected to an implemented dashboard API. |
+| `web/src-tauri/` | Optional Tauri 2 Windows shell, tray, notification bridge and installer configuration. No bundled Python service manager or active trading-event notification feed. |
+
+The application defaults to paper trading disabled. Current settings define `1h`
+paper candles, the `usdt-perp-crypto` universe, 1% risk per trade, 3x leverage and
+10 positions; these are configuration defaults, not verified deployed values or
+recommendations. The universe rule selects PERPETUAL/USDT/COIN instruments, not
+every collected instrument. Historical universe counts are not fixed constants.
+
+## 5. Correctness lessons and recovery contracts
+
+- **Position capacity:** previous backtests inflated performance by recycling
+  same-bar capacity incorrectly. Paper pending entries also consume capacity.
+  Preserve the regression coverage in `tests/test_position_cap.py`.
+- **Candle quality:** distinguish `UNKNOWN`, `INCOMPLETE` and `COMPLETE`.
+  Deduplicate minute constituents; preserve authoritative provenance and avoid
+  downgrading complete stored data. Historical rows do not become complete just
+  because a migration has run.
+- **Continuity and entry:** bad-quality bars break strategy continuity. New paper
+  entries need both per-symbol live readiness after startup handoff and contiguous
+  complete strategy history. The documented EMA minimum is 27 bars; the repair
+  profile targets 120. Recovered candles can warm state, but cannot create stale
+  retroactive entries.
+- **Existing positions:** retain protection across recovery and restarts. Persist
+  held-bar accounting independently; expiry waits for fresh eligible mark data
+  and usable symbol metadata rather than fabricating a historical fill.
+- **Priority recovery:** current code prioritizes relevant paper symbols and
+  distinguishes their readiness from aggregate market recovery health.
+- **Runtime reconnects:** `9b8b92d` queues eligible unresolved `kline_1m` group gaps
+  after startup handoff, waits 150 seconds before a reconciliation batch, excludes
+  the newest two closed minutes for storage flush lag, and publishes recovered
+  missing observations. It reports `RECOVERED` or `PARTIAL` and cancels the task
+  during shutdown. Older statements that all such gaps remain unresolved until
+  manual repair no longer fully describe the code. Partial repair still needs review.
+- **Irrecoverable streams:** historical REST candles do not reconstruct missed raw
+  trades, liquidation snapshots, mark ticks or open-interest observations.
+- **Migration safety:** P0-A head is `f4a1c9d2e730`. The guarded downgrade refuses
+  conflicting gap rows rather than deleting evidence. Application rollback against
+  this schema needs the compatibility procedure in the runbook; schema reversal
+  is not a substitute for a qualified rollback release.
+
+## 6. Evidence to preserve
+
+Corrected November 24 backtests recorded in [BACKTESTING.md](BACKTESTING.md):
+
+| Historical sample | Recorded return |
+| --- | --- |
+| 15 majors, 4h, with costs | -30.9% |
+| 15 majors, 1h, with costs | -96.9% |
+| 15 majors, 4h, zero costs | -1.4% |
+| 519-symbol COIN universe, 4h | -0.9% |
+
+The earlier +506% result was invalidated by position-cap defects. Do not cite it
+as an edge. The corrected results still have documented replay/funding limitations.
+
+The reconciled plan records an **owner-reported** November 27 run of 559 tests
+passing, with no failures/skips, on isolated PostgreSQL 18.6 at the P0-A head.
+Other counts in the runbook refer to different revisions or environments. None
+is a new test result for `9b8b92d` or a production qualification.
+
+The documented post-cap-fix paper evidence epoch starts at
+`1795453200000` (2026-11-23 17:00 UTC). Later paper-affecting deployments require
+their own activation/evaluation records; do not assume this is still the active
+server epoch. Preserve carried positions and distinguish pre-epoch outcomes.
+
+## 7. Setup, validation and operating workflow
+
+Use [RUNBOOK.md](RUNBOOK.md) for the full procedure. These are reference commands,
+not a record that setup, migrations or services were executed for this file.
+
+For a fresh Windows checkout with Python and PostgreSQL installed:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Copy the template only when `.env` does not already exist. Configure it locally;
+never commit credentials or paste their values into this file. Native PostgreSQL
+normally uses port 5432; the optional Docker mapping defaults to 5433. Match the
+actual configuration, and avoid running both on the same host port.
+
+For a prepared development database:
+
+```powershell
+python -m alembic upgrade head
+python tools/check_database.py
+python -m pytest tests/ -v
+```
+
+PostgreSQL integration tests are opt-in with `DAEVAI_RUN_DB_TESTS=1`; point them at
+an appropriately prepared isolated test database. Migration head alone does not
+prove current-day trade or current-month candle partition coverage. Use scoped
+Ruff/MyPy checks from the runbook for affected Python code; broad lint/type debt
+is documented and must not be confused with new regressions.
+
+Connectivity and service entry points, when an operational run is intended:
+
+```powershell
+python tools/smoke_test_binance.py
+python main.py
+```
+
+Read tool options before repair or research work:
+`python tools/backfill_history.py --help`, `python tools/audit_gaps.py --help`,
+`python tools/run_backtest.py --help` and `python tools/resolve_signals.py --help`.
+Specify the intended universe explicitly for backtests; its CLI defaults to `all`,
+unlike the paper configuration. Keep collection and offline research workloads separate.
+
+For the web starter, run `npm install` in `web/`, then `npm run dev`.
+Checks are `npm run typecheck`, `npm test` and `npm run build`.
+The default `VITE_MOCK=true` displays sample data. Setting it false does not create
+the missing API. Desktop development/build uses `npm run desktop:dev` and
+`npm run desktop:build` after installing the prerequisites in [DESKTOP.md](DESKTOP.md).
+
+## 8. Remaining work, in the reconciled plan's order
+
+1. **Finish P0-A release qualification:** verified production backup and isolated
+   restore, complete rollback startup/protection qualification, representative
+   ARM/Linux capacity evidence, and current PostgreSQL-enabled release checks.
+   Recorded local passes do not close the host-specific gates. AWS deployment is
+   not verified by this memory update.
+2. **P0-B:** shared intent validation and fail-closed entry behavior when financial
+   persistence degrades, while retaining protective exits. Settle the target/expiry
+   contract; existing optional fields do not implement the stricter design intent.
+3. **P0-C:** settled funding history, bounded/resumable backfill and explicit actual
+   versus assumed funding accounting; rerun the corrected baseline.
+4. **P0-D:** deployment version fallback, reproducible run manifests and housekeeping,
+   including the outdated README startup command and `fix_lint_types.py`.
+5. **P1:** corrected mark-price liquidation, per-trade diagnostics, causal features,
+   chronological walk-forward/robustness tooling and registered candidate research.
+6. **P2/P3:** financial durability, offline funding reconciliation, account/run
+   isolation, stronger risk controls and execution realism/parity. Isolation is
+   required before forward-testing a challenger beside the existing EMA account.
+7. **P4/P5:** evidence-gated model research and the read-only dashboard API. Dashboard
+   work can proceed when convenient; model complexity is conditional on evidence.
+
+This records a backlog, not approval to execute every item. Consult the active
+task and the detailed plan's acceptance criteria before changing scope.
+
+## 9. Research decisions that must survive future sessions
+
+- Start offline research at 4h; preserve the existing 1h EMA paper control.
+- E00 reproduces controls; E01 tests causal single features; E02 tests transparent
+  rules; E03 logistic classification and E04 ridge regression are initial simple
+  ML research. Deterministic profitability is not a prerequisite for offline ML.
+- E05 boosting and E06 allocation/capital-time ranking need specific incremental
+  hypotheses and credible simpler development evidence. Advanced E07 models,
+  foundation forecasts, external intelligence and RL are optional, not scheduled
+  merely because they appear in a catalogue or social-media claim.
+- Register datasets, features, costs, hypotheses, trial budgets, folds, inference,
+  power, placebo controls and stopping rules before research runs. The protocol
+  template is unfilled; no numerical experiment budget or candidate is approved
+  by its presence in the repository.
+- The inspected November 2025-November 2026 history is development data. December
+  2026 onward is only prospective evidence where observations remain unseen until
+  after candidate/protocol freeze and satisfy quality/funding requirements.
+- Enforce holdout access in the research loader, use chronological validation with
+  appropriate purge/embargo, and preserve all trials and negative results.
+- Evaluate matched net portfolio economics under costs and risk constraints.
+  Faster turnover or a higher prediction score alone does not establish an edge.
+- Conclude PASS, FAIL or INSUFFICIENT under the registered rule. Do not tune on
+  exposed holdouts or automatically promote candidates to paper/live execution.
+- Keep research off the documented small collector/PostgreSQL AWS host; historical
+  resource measurements do not establish current capacity.
+
+## 10. Maintaining this memory
+
+Update the review date and source baseline when behavior or decisions change.
+Record tests with their revision, environment and whether observed or reported.
+Record deployment timestamps separately from commits. Replace superseded current
+claims while retaining useful history and source links. Keep credentials, private
+configuration values, database dumps and generated runtime logs out of this file.
+
+This file was created at the owner's request for an end-to-end project memory,
+with the requested delivery directly to `main`. That instruction applies to this
+change; future delivery should follow the then-current task instructions.
