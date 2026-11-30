@@ -49,6 +49,7 @@ async def _periodic_health_logger(runtime: Runtime) -> None:
                 "daevai.health_check",
                 healthy=health.healthy,
                 summary=health.summary(),
+                services={status.name: status.model_dump(mode="json") for status in health.statuses},
             )
         except Exception:
             # A failure to even *check* health shouldn't take the process
@@ -59,7 +60,7 @@ async def _periodic_health_logger(runtime: Runtime) -> None:
 def _build_paper_service(config, database, event_bus):  # type: ignore[no-untyped-def]
     """Assemble the paper trading chain. Imports are local so a collector-only run loads none of it."""
     from backtest.data import load_bars
-    from backtest.universe import universe_members
+    from backtest.universe import partition_symbols
     from core.config import Environment
     from paper.exchange import PaperConfig, PaperExchange
     from paper.service import PaperTradingService
@@ -87,21 +88,20 @@ def _build_paper_service(config, database, event_bus):  # type: ignore[no-untype
         config.paper_timeframe
     ]
 
-    async def warmup_loader():  # type: ignore[no-untyped-def]
-        # Recent stored closed candles, so indicators are ready at the first live bar. Runs inside
-        # the service's start(), which is before the market service starts.
+    async def warmup_loader(members):  # type: ignore[no-untyped-def]
         end = int(time.time() * 1000) // bar_ms * bar_ms
-        members = await universe_members(database, config.paper_universe)
-        if symbols:
-            members = [m for m in members if m in set(symbols)]
-        service.restrict_to(frozenset(members))
         return await load_bars(
             database, config.paper_timeframe, end - 120 * bar_ms, end, members, require_contiguous=False,
         )
 
+    def active_universe(snapshot):  # type: ignore[no-untyped-def]
+        rows = [(s.name, s.contract_type, s.quote_asset, s.underlying_type) for s in snapshot if s.is_active]
+        return partition_symbols((row[0] for row in rows), rows, config.paper_universe).selected
+
     service = PaperTradingService(
         event_bus, exchange, EmaCrossStrategy(), RiskEngine(limits), PostgresSignalStore(database),
-        timeframe=config.paper_timeframe, symbols=symbols, warmup_loader=warmup_loader,
+        timeframe=config.paper_timeframe, symbols=symbols, active_universe=active_universe,
+        warmup_reload=warmup_loader,
         max_entry_age_ms=config.paper_entry_max_age_seconds * 1000,
         expiry_mark_max_age_ms=config.paper_expiry_mark_max_age_seconds * 1000,
         require_market_entry_readiness=True,

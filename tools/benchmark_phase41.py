@@ -185,25 +185,56 @@ async def _run(symbol_count: int, minutes: int, stage: str = "combined") -> dict
     original_latest = repository.get_latest_candle_time
     original_candles = repository.get_candles
     original_time = time.time
+    runtime_missing_open = recovery_start + 23 * MINUTE_MS
+    runtime_committed: set[str] = set()
+    runtime_aggregate_rows = 0
+    runtime_result: dict[str, int] | None = None
 
     async def latest(session, *, symbol: str, timeframe: str) -> int:
         return recovery_latest_open
 
     async def candles(session, *, symbol: str, timeframe: str, start_ms: int, end_ms: int) -> list[SimpleNamespace]:
         sample_memory()
-        return [row for row in recovery_rows if start_ms <= row.open_time_ms < end_ms]
+        return [
+            row for row in recovery_rows if start_ms <= row.open_time_ms < end_ms
+            and (stage != "runtime" or row.open_time_ms != runtime_missing_open or symbol in runtime_committed)
+        ]
+
+    async def repair_upsert(session, events: list[CandleClosedEvent]) -> int:
+        nonlocal runtime_aggregate_rows
+        for event in events:
+            if event.timeframe == "1m":
+                runtime_committed.add(event.symbol)
+            else:
+                runtime_aggregate_rows += 1
+        return len(events)
+
+    async def repair_rest(path, params, weight):
+        assert params["startTime"] == runtime_missing_open and weight == 1
+        return [[runtime_missing_open, "100", "101", "99", "100", "10",
+                 runtime_missing_open + 59_999, "1000", 10, "5", "500"]]
 
     cast(Any, repository).get_latest_candle_time = latest
     cast(Any, repository).get_candles = candles
     cast(Any, time).time = lambda: recovery_now_ms / 1000
+    original_repair_upsert = repository.upsert_candles
     try:
         recovery_started = time.perf_counter()
         if stage in ("combined", "recovery"):
             await market._recover_recent_candles(market_symbols)
+        elif stage == "runtime":
+            cast(Any, repository).upsert_candles = repair_upsert
+            cast(Any, market._rest_client).get = repair_rest
+            runtime_result = await market._recover_committed_page(
+                market_symbols, recovery_start, recovery_start + 60 * MINUTE_MS, len(names),
+            )
+            assert runtime_result is not None and runtime_result["recovered_rows"] == len(names)
+            assert runtime_result["missing_rows"] == runtime_result["failures"] == 0
         recovery_seconds = time.perf_counter() - recovery_started
     finally:
         cast(Any, repository).get_latest_candle_time = original_latest
         cast(Any, repository).get_candles = original_candles
+        cast(Any, repository).upsert_candles = original_repair_upsert
         cast(Any, time).time = original_time
     recovery_weight = market._recovery_stats.get("request_weight", 0)
     recovery_forming = market._candle_aggregator.forming_bar_count
@@ -261,10 +292,13 @@ async def _run(symbol_count: int, minutes: int, stage: str = "combined") -> dict
         "aggregation_seconds": round(aggregation_seconds, 3),
         "aggregation_candles_per_second": round(throughput, 1),
         "forming_bars_after_workload": forming_bars,
-        "recovery_seconds_mocked_db_no_rest": round(recovery_seconds, 3),
+        "recovery_seconds_mocked_db_no_rest": round(recovery_seconds, 3) if stage != "runtime" else None,
+        "runtime_repair_seconds_mocked_db_and_rest": round(recovery_seconds, 3) if stage == "runtime" else None,
         "recovery_db_sessions": memory_db.sessions,
         "recovery_rest_request_weight": recovery_weight,
         "recovery_forming_bars": recovery_forming,
+        "runtime_simulated_commit_result": runtime_result,
+        "runtime_aggregate_rows_attempted": runtime_aggregate_rows,
         "storage_batch_rows": 2500,
         "storage_flush_transactions": persistence_db.sessions,
         "storage_repository_chunk_sizes": chunk_sizes,
@@ -277,7 +311,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--symbols", type=int, default=817)
     parser.add_argument("--minutes", type=int, default=479)
-    parser.add_argument("--stage", choices=("combined", "aggregation", "recovery"), default="combined")
+    parser.add_argument("--stage", choices=("combined", "aggregation", "recovery", "runtime"), default="combined")
     parser.add_argument("--out", type=Path, help="Save measured JSON evidence.")
     args = parser.parse_args()
     if args.symbols < 1 or args.minutes != 479:

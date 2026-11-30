@@ -204,6 +204,7 @@ class StreamGapEvent(Event):
     connection_id: str = ""
     recoverable: bool = False
     recovery_status: str = "NOT_RECOVERABLE"
+    affected_symbols: tuple[str, ...] = ()
 
 
 class MarkPriceKlineEvent(Event):
@@ -259,3 +260,10 @@ class SymbolEntryReadinessEvent(Event):
     ready: bool
     reason: str
     recovery_status: str = ""
+
+
+class CandleHistoryRepairedEvent(Event):
+    """A committed historical aggregate repair is available for indicator reload."""
+
+    symbol: str
+    timeframe: str

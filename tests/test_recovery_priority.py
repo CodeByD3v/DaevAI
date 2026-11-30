@@ -134,6 +134,21 @@ async def test_handoff_phase_also_serves_priority_symbols_first(market_service, 
     assert requested[:2] == priority
 
 
+async def test_initial_priority_recovery_preserves_handoff_budget(market_service, monkeypatch):
+    service = market_service
+    names = _seed_symbols(service, count=4)
+    requested, symbols = _install(service, monkeypatch, names=names, total=2, reserve=2, ceiling=4)
+    service.set_priority_symbols_provider(lambda: names)
+    await service._recover_recent_candles(symbols)
+    assert requested == names[:1]  # one two-weight request leaves two weight for handoff
+    cutoff = service._recovery_cutoff_open_ms
+    assert cutoff is not None
+    requested.clear()
+    monkeypatch.setattr(market_module.time, "time", lambda: (NOW_MS + 3 * MIN) / 1000)
+    await service._recover_recent_candles(symbols, window_start_ms=cutoff, phase="handoff")
+    assert requested == names[:2]
+
+
 async def _health(service, monkeypatch):  # type: ignore[no-untyped-def]
     from core.health import HealthStatus
 
@@ -249,6 +264,7 @@ async def test_gap_handler_only_queues_runtime_kline_group_gaps_after_startup(ma
     assert service._pending_runtime_gaps == []
 
     await service._on_stream_gap(_gap())
+    await service._on_stream_gap(_gap())  # duplicate delivery must reuse the first queued gap
     await service._on_stream_gap(_gap(connection_id="group-9"))
     assert len(service._pending_runtime_gaps) == 2
     task = service._runtime_reconcile_task
@@ -372,6 +388,7 @@ async def test_runtime_reconcile_marks_gap_rows_recovered_or_partial(market_serv
     from market.events import StreamGapEvent
 
     service = market_service
+    _seed_symbols(service, count=1)
     monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0.0)
     published: list[StreamGapEvent] = []
 
@@ -404,3 +421,186 @@ async def test_runtime_reconcile_marks_gap_rows_recovered_or_partial(market_serv
     service._pending_runtime_gaps = [_gap("group-3")]
     await service._run_runtime_reconcile()
     assert [e.recovery_status for e in published] == ["PARTIAL"]
+
+
+async def test_runtime_reconcile_paginates_group_members_and_caps_long_outage(market_service, monkeypatch):
+    from market.events import StreamGapEvent
+
+    service = market_service
+    names = _seed_symbols(service, count=4)
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
+    monkeypatch.setattr(market_module, "_RUNTIME_MAX_PAGES", 2)
+    gap = _gap(started=H + MIN).model_copy(update={
+        "affected_symbols": (names[1],), "ended_ms": H + 10 * 3_600_000,
+    })
+    states: list[str] = []
+
+    async def collect(event: StreamGapEvent) -> None:
+        states.append(event.recovery_status)
+
+    async def page(symbols, **kwargs):
+        assert [s.name for s in symbols] == [names[1]]
+        pages.append((kwargs["window_start_ms"], kwargs["window_end_ms"], kwargs["runtime_budget"]))
+        return {"skipped_symbols": 0, "failures": 0, "missing_rows": 0, "request_weight": 1}
+
+    service._event_bus.subscribe(StreamGapEvent, collect)
+    pages = []
+    monkeypatch.setattr(service, "_recover_recent_candles", page)
+    service._pending_runtime_gaps = [gap]
+    await service._run_runtime_reconcile()
+    assert [(a, b) for a, b, _ in pages] == [(H, H + 240 * MIN), (H + 240 * MIN, H + 480 * MIN)]
+    assert pages[1][2] == pages[0][2] - 1
+    assert states == ["PARTIAL"]
+    service._pending_runtime_gaps = [gap]
+    await service._run_runtime_reconcile()
+    assert [(a, b) for a, b, _ in pages[2:]] == [(H + 480 * MIN, H + 600 * MIN)]
+    assert states == ["PARTIAL", "RECOVERED"]
+
+
+async def test_market_shutdown_cancels_inflight_runtime_repair(market_service, monkeypatch):
+    import asyncio
+
+    service = market_service
+    _seed_symbols(service, count=1)
+    service._entry_handoff_complete = True
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
+    started, canceled = asyncio.Event(), asyncio.Event()
+
+    async def hung_page(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            canceled.set()
+
+    monkeypatch.setattr(service, "_recover_recent_candles", hung_page)
+    await service._on_stream_gap(_gap())
+    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for(service.stop(), 2)
+    assert canceled.is_set() and service._runtime_reconcile_task is None
+    await service._on_stream_gap(_gap())
+    assert not service._pending_runtime_gaps
+
+
+@pytest.mark.parametrize("mode", ["verified", "write_failure", "exhausted"])
+async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_aggregate(
+    market_service, monkeypatch, mode,
+):
+    import os
+    from decimal import Decimal
+    from uuid import uuid4
+
+    from sqlalchemy import delete
+
+    from core.config import get_config
+    from core.database import Database
+    from market.events import (
+        CandleClosedEvent,
+        CandleHistoryRepairedEvent,
+        CandleProvenance,
+        CandleQuality,
+        StreamGapEvent,
+    )
+    from storage import repository
+    from storage.models import CandleRecord
+    from storage.partitions import ensure_partitions_covering
+
+    if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
+        pytest.skip("opt-in PostgreSQL integration")
+    service = market_service
+    name = "RUNTIME" + uuid4().hex[:12].upper()
+    symbol = _make_symbol(name)
+    db = Database(get_config().resolved_database_url)
+    await db.start()
+    service._database = db
+    service._symbol_registry._symbols = {name: symbol}
+    now = H + 65 * MIN
+    missing = H + 23 * MIN
+    monkeypatch.setattr(market_module.time, "time", lambda: now / 1000)
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
+    monkeypatch.setattr(market_module, "_PRIORITY_RECOVERY_WEIGHT_CEILING", 0 if mode == "exhausted" else 3)
+    monkeypatch.setattr(market_module, "_MAX_STARTUP_RECOVERY_WEIGHT", 0 if mode == "exhausted" else 3)
+    service._recovery_stats = {"status": "PARTIAL", "missing_rows": 1}
+    service._current_recovery_windows = {name: [(missing, missing + MIN)]}
+    service._recovery_priority_unrecovered = {name}
+    published = []
+    statuses = []
+    repaired = []
+
+    async def candle(event: CandleClosedEvent) -> None:
+        published.append(event)
+
+    async def proof(event: CandleHistoryRepairedEvent) -> None:
+        repaired.append(event.timeframe)
+
+    async def status(event: StreamGapEvent) -> None:
+        statuses.append(event.recovery_status)
+
+    service._event_bus.subscribe(CandleClosedEvent, candle)
+    service._event_bus.subscribe(CandleHistoryRepairedEvent, proof)
+    service._event_bus.subscribe(StreamGapEvent, status)
+    service._event_bus.subscribe(CandleClosedEvent, service._candle_aggregator.on_candle_closed)
+    minutes = [
+        CandleClosedEvent(
+            symbol=name, timeframe="1m", open_time_ms=t, open=Decimal(1), high=Decimal(2), low=Decimal(1),
+            close=Decimal(2), volume=Decimal(3), quote_volume=Decimal(6), trade_count=4,
+            quality=CandleQuality.COMPLETE, provenance=CandleProvenance.WEBSOCKET, timestamp_ms=t + MIN,
+        )
+        for t in range(H, H + 60 * MIN, MIN) if t != missing
+    ]
+    upsert = repository.upsert_candles
+    requests = []
+
+    async def rest_get(path, params=None, weight=1):
+        requests.append(weight)
+        assert params["startTime"] == params["endTime"] == missing
+        if mode == "verified":
+            # The live socket can commit this minute after the gap read but
+            # before REST returns. Authoritative precedence still applies.
+            live = minutes[0].model_copy(update={"open_time_ms": missing, "close": Decimal(1)})
+            async with db.session() as session:
+                await upsert(session, [live])
+        return [[missing, "1", "2", "1", "2", "3", missing + 59_999, "6", 4, "1", "2", "0"]]
+
+    async def fail_write(session, events):
+        # Raise after the statement to prove a rolled-back row cannot certify recovery.
+        await upsert(session, events)
+        raise RuntimeError("forced rollback")
+
+    monkeypatch.setattr(service._rest_client, "get", rest_get)
+    try:
+        for minute in minutes:
+            service._candle_aggregator.seed(minute)
+        await service._candle_aggregator.evict_stale(now)
+        initial = [e for e in published if e.timeframe == "1h"]
+        assert len(initial) == 1 and initial[0].quality is CandleQuality.INCOMPLETE
+        async with db.session() as session:
+            await ensure_partitions_covering(session, table="candles", start_ms=H, end_ms=H + 60 * MIN)
+            await upsert(session, [*minutes, *initial])
+        if mode == "write_failure":
+            monkeypatch.setattr(repository, "upsert_candles", fail_write)
+        service._pending_runtime_gaps = [_gap().model_copy(update={
+            "affected_symbols": (name,), "ended_ms": missing + MIN,
+        })]
+        await service._run_runtime_reconcile()
+        async with db.session() as session:
+            rows = await repository.get_candles(session, symbol=name, timeframe="1h", start_ms=H, end_ms=H + MIN)
+            stored = await repository.get_candles(
+                session, symbol=name, timeframe="1m", start_ms=missing, end_ms=missing + MIN,
+            )
+        assert len([e for e in published if e.timeframe == "1h"]) == 1
+        assert service._recovery_stats == {"status": "PARTIAL", "missing_rows": 1}
+        if mode == "verified":
+            assert statuses == ["RECOVERED"] and len(stored) == 1 and "1h" in repaired
+            assert stored[0].provenance == "REST_BACKFILL" and stored[0].close == Decimal(2)
+            assert rows[0].quality == "COMPLETE" and rows[0].received_count == 60 and rows[0].recovered
+            assert service._recovery_priority_unrecovered == set()
+        else:
+            assert statuses == ["PARTIAL"] and not stored and not repaired
+            assert rows[0].quality == "INCOMPLETE"
+            assert service._recovery_priority_unrecovered == {name}
+        assert len(requests) == {"verified": 1, "write_failure": 2, "exhausted": 0}[mode]
+    finally:
+        async with db.session() as session:
+            await session.execute(delete(CandleRecord).where(CandleRecord.symbol == name))
+        await db.stop()

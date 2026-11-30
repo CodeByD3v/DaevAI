@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal
 from typing import Any
@@ -163,7 +163,7 @@ class PaperExchange:
 
     def set_symbols(self, symbols: list[Symbol]) -> None:
         for s in symbols:
-            if s.is_active:
+            if s.is_active or s.name in self.ledger.positions:
                 self._specs[s.name] = s
 
     async def restore(self) -> bool:
@@ -278,6 +278,21 @@ class PaperExchange:
         """Symbols whose pending fills cannot use verified quantity/price precision yet."""
         return {symbol for symbol, orders in self._pending.items() if orders and symbol not in self._specs}
 
+    async def cancel_entries_for_removed_symbols(self, symbols: Collection[str]) -> None:
+        """Cancel pending entry quantities while leaving protection and reduce-only orders intact."""
+        now = self._clock()
+        canceled = [
+            order for symbol in symbols for order in self._pending.get(symbol, ())
+            if not order.reduce_only
+        ]
+        for order in canceled:
+            self._drop(order, CANCELED, now)
+        for order in canceled:
+            await self._publish(OrderFailedEvent(
+                timestamp_ms=now, order_id=order.order_id, correlation_id=order.tag or order.order_id,
+                symbol=order.symbol, reason="symbol_left_entry_universe",
+            ))
+
     async def get_portfolio(self) -> Portfolio:
         return self.ledger.snapshot(self._marks, self._clock())
 
@@ -305,7 +320,7 @@ class PaperExchange:
         pending = self._pending.get(symbol)
         if pending:
             for order in list(pending):
-                if order.effective_ms <= ts_ms:
+                if order.status in (NEW, PARTIALLY_FILLED) and order.effective_ms <= ts_ms:
                     await self._fill_order(order, price, ts_ms)
         pos = self.ledger.positions.get(symbol)
         if pos is not None:
@@ -427,7 +442,7 @@ class PaperExchange:
         cfg = self.config
         spec = self._specs.get(order.symbol)
         mark = self._marks.get(order.symbol)
-        if spec is None or mark is None:
+        if spec is None or not spec.is_active or mark is None:
             return "no_market_data"
         if order.quantity <= 0 or (spec.lot_size > 0 and order.quantity % spec.lot_size != 0):
             return "invalid_quantity"
@@ -525,4 +540,5 @@ class PaperExchange:
             self.persist_ok = True
         except Exception:
             self.persist_ok = False        # surfaced by the service's health(); trading continues
+            self.stats["persistence_failures"] += 1
             log.exception("paper_exchange.persist_failed")

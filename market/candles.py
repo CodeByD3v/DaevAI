@@ -175,6 +175,27 @@ def _align_open_time(candle_open_ms: int, bar_minutes: int) -> int:
     return candle_open_ms - (candle_open_ms % period_ms)
 
 
+def rebuild_closed_aggregates(
+    symbol: str, minutes: dict[int, CandleClosedEvent], start_ms: int, end_ms: int, closed_through_ms: int,
+) -> list[CandleClosedEvent]:
+    """Rebuild only fully verified aggregates overlapping a repaired minute window."""
+    rebuilt = []
+    for timeframe, count in AGGREGATE_TIMEFRAMES:
+        width = count * _ONE_MINUTE_MS
+        for open_ms in range(_align_open_time(start_ms, count), end_ms, width):
+            if open_ms + width > closed_through_ms:
+                break
+            constituents = [minutes.get(t) for t in range(open_ms, open_ms + width, _ONE_MINUTE_MS)]
+            if any(c is None or c.quality is not CandleQuality.COMPLETE for c in constituents):
+                continue
+            bar = _FormingBar(open_ms, count)
+            for candle in constituents:
+                assert candle is not None
+                bar.add(candle)
+            rebuilt.append(bar.aggregate(_BarKey(symbol, timeframe, open_ms)).model_copy(update={"recovered": True}))
+    return rebuilt
+
+
 class CandleAggregator:
     """Aggregate closed 1m bars, deduplicate, and expose explicit quality."""
 

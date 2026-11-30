@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 
 import pytest
@@ -11,9 +12,11 @@ from execution.base import EXPIRED, STOP, TARGET
 from execution.events import PositionClosedEvent
 from market.events import (
     CandleClosedEvent,
+    CandleHistoryRepairedEvent,
     CandleProvenance,
     CandleQuality,
     MarkPriceUpdateEvent,
+    SymbolEntryReadinessEvent,
     SymbolsRefreshedEvent,
 )
 from paper.exchange import PaperConfig, PaperExchange
@@ -591,3 +594,124 @@ async def test_restrict_to_intersects_with_the_configured_symbols():
     for s in syms:
         await w.candle(s, 0, 100)
     assert [row.symbol for row in w.signals.signals.values()] == ["BBBUSDT"]
+
+
+async def test_runtime_universe_refresh_filters_health_and_keeps_delisted_position_protected():
+    from backtest.universe import is_usdt_perp_crypto
+
+    aaa, new, historical, excluded, not_configured = "AAAUSDT", "NEWUSDT", "OLDUSDT", "EQUSDT", "OTHERUSDT"
+    w = World({(aaa, 0): long_intent(max_bars=3), (new, 1): long_intent(), (new, 2): long_intent()}, symbols=())
+    w.strategy.warmup_bars = 2
+
+    def coin(name, **updates):
+        return spec(name).model_copy(update={"contract_type": "PERPETUAL", "underlying_type": "COIN", **updates})
+
+    def allowed(snapshot):
+        return [s.name for s in snapshot if is_usdt_perp_crypto(s.contract_type, s.quote_asset, s.underlying_type)]
+
+    async def publish_symbols(*symbols):
+        await w.bus.publish(SymbolsRefreshedEvent(timestamp_ms=w.t, symbols=symbols))
+
+    async def ready(symbol, value):
+        await w.bus.publish(SymbolEntryReadinessEvent(timestamp_ms=w.t, symbol=symbol, ready=value, reason="test"))
+
+    w.service = PaperTradingService(
+        w.bus, w.exchange, w.strategy, RiskEngine(RiskLimits(leverage=5)), w.signals,
+        symbols={aaa, new, historical, excluded}, active_universe=allowed,
+        clock_ms=lambda: w.t, id_factory=w._ids().__next__, require_market_entry_readiness=True,
+    )
+    await w.service.start()
+    await publish_symbols(coin(aaa), coin(historical, is_active=False), coin(excluded, underlying_type="EQUITY"),
+                          coin(not_configured))
+    for name in (historical, excluded, not_configured, new):
+        await ready(name, False)
+    assert (await w.service.health()).diagnostics["market_readiness"] == {
+        "count": 1, "symbols": [aaa], "reasons": {aaa: "market_readiness_unknown"},
+    }
+    await ready(aaa, True)
+    await w.price(aaa, 100)
+    await w.candle(aaa, -1, 100)
+    await w.candle(aaa, 0, 100)
+    await w.price(aaa, 100)
+    assert aaa in w.exchange.ledger.positions
+
+    await publish_symbols(coin(aaa, is_active=False), coin(new))
+    await ready(aaa, False)
+    await ready(new, True)
+    assert w.service.priority_symbols() == (aaa, new)
+    assert (await w.service.health()).diagnostics["strategy_degradation"] == {"count": 1, "symbols": [new]}
+    await w.price(new, 100)
+    await w.candle(new, 1, 100)
+    assert len(w.signals.signals) == 1  # first new-listing bar cannot trade
+    await w.candle(aaa, 1, 100)
+    assert w.service._tracked[aaa].bars_held == 1
+    await w.price(aaa, 94)
+    assert w.signals.outcomes["sig1"].outcome == STOP
+    await w.candle(new, 2, 100)
+    assert w.signals.signals["sig2"].symbol == new
+    assert (await w.service.health()).healthy
+
+
+async def test_verified_warmup_reload_discards_racing_snapshot_and_replays_without_intents():
+    symbol = "AAAUSDT"
+    w = World({(symbol, i): long_intent() for i in range(4)})
+    w.strategy.warmup_bars = 3
+    requested, release = asyncio.Event(), asyncio.Event()
+    queries = 0
+    repaired = False
+
+    async def reload(symbols):
+        nonlocal queries
+        queries += 1
+        assert symbols == [symbol]
+        requested.set()
+        await release.wait()
+        if queries > 1 and not repaired:
+            return {}
+        latest = w.t // H * H - H
+        return {symbol: [Bar(t, 100, 100, 100, 100, 1) for t in range(latest - 2 * H, latest + H, H)]}
+
+    w.service = PaperTradingService(
+        w.bus, w.exchange, w.strategy, RiskEngine(RiskLimits()), w.signals,
+        warmup_reload=reload, clock_ms=lambda: w.t, id_factory=w._ids().__next__,
+    )
+    await w.start()
+    try:
+        await w.candle(symbol, 0, 100)
+        await asyncio.wait_for(requested.wait(), 2)
+        await w.candle(symbol, 2, 100)
+        release.set()
+        assert w.service._reload_task is not None
+        await w.service._reload_task
+        assert symbol in w.service._strategy_degraded
+        assert w.service.counts.get("strategy_warmup_reloaded", 0) == 0
+        repaired = True
+        await w.bus.publish(CandleHistoryRepairedEvent(timestamp_ms=w.t, symbol=symbol, timeframe="1h"))
+        assert w.service._reload_task is not None
+        await w.service._reload_task
+        assert symbol not in w.service._strategy_degraded and not w.signals.signals
+        assert w.service.counts["strategy_warmup_reloaded"] == 1
+        await w.price(symbol, 100)
+        await w.candle(symbol, 3, 100)
+        assert w.signals.signals["sig1"].status == SIGNAL_ORDERED
+    finally:
+        await w.service.stop()
+
+
+async def test_delisting_cancels_pending_entry_without_filling_on_a_later_mark():
+    symbol = "AAAUSDT"
+    w = World({(symbol, 0): long_intent()})
+    w.service = PaperTradingService(
+        w.bus, w.exchange, w.strategy, RiskEngine(RiskLimits()), w.signals,
+        active_universe=lambda snapshot: [s.name for s in snapshot],
+        clock_ms=lambda: w.t, id_factory=w._ids().__next__,
+    )
+    await w.start()
+    await w.price(symbol, 100)
+    await w.candle(symbol, 0, 100)
+    assert w.exchange.pending_entry_count() == 1
+    await w.bus.publish(SymbolsRefreshedEvent(timestamp_ms=w.t, symbols=()))
+    await w.price(symbol, 100)
+    assert w.exchange.pending_entry_count() == 0
+    assert not w.exchange.ledger.positions
+    assert w.signals.signals["sig1"].reason == "symbol_left_entry_universe"

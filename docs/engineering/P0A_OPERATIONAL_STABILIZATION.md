@@ -1,0 +1,96 @@
+# P0-A operational stabilization
+
+The local `codex/phase-4-1-p0-a` branch fast-forwarded from `42e4050` to
+main at `d13fce962134cf76bf96c1080553a1898f45c48e`. Commits after the
+requested revision `9b8b92d4c1c70e4e9c4e900bc1644dc962a7f338` are
+documentation only. The changes below are a local review diff.
+
+## Findings and changes
+
+- The owner observed healthy market service and unhealthy paper trading. The
+  production paper reason is still unknown. The periodic logger only exposed
+  service names through its summary. `daevai.health_check` retains `healthy`
+  and `summary` and adds `services` with the detail and diagnostics for each
+  service. Paper diagnostics include counts and up to five symbols per
+  category, readiness reasons and the cumulative ledger persistence error count.
+- Paper startup previously took its trade universe from historical symbol rows.
+  Active exchange snapshots now determine paper eligibility using the research
+  classification rules and the configured allow-list. Delisting removes the
+  instrument from readiness and strategy health, and cancels pending entry
+  quantities. Existing positions keep mark protection and held-bar accounting.
+  The historical symbol store still receives and retains exchange snapshots.
+- When verified history is committed, paper can reload a degraded symbol from
+  contiguous COMPLETE candles ending at the latest closed bar. Loads use
+  20-symbol batches, a 120-bar per-symbol lookback and a 10-second query deadline.
+  A periodic pass discovers delayed storage commits and operator repairs.
+  Revision checks discard snapshots overtaken by live processing. Rebuilding
+  feeds only indicators, so it emits no entry intent or held-bar update.
+- Initial priority requests previously spent the post-socket reserve. Both
+  priority and ordinary initial work now reserve handoff weight. The initial
+  and handoff reports record historical outcomes. Current deficiencies use
+  separate minute intervals and clear on committed coverage, while older gaps
+  without proven bounds remain explicit.
+- Runtime status previously depended on REST return values and event publication
+  alone. Runtime repair now uses the kline membership captured when a group
+  disconnects, with an active-universe fallback for unknown membership. It
+  writes missing minutes and verified closed aggregates through the existing
+  precedence rules and reads committed COMPLETE minute coverage before certifying
+  the gap. A finalized aggregate can be repaired in storage without emitting a
+  second live close. Forming aggregates still receive recovered minutes.
+- Runtime repair uses pages up to four hours, six pages per pass, no more than
+  two attempts per page, a per-page deadline and a shared per-pass weight budget.
+  A repeated identical batch can resume an in-process checkpoint. The bounded
+  queue retains unresolved audit records when saturated. Coverage past the
+  automatic bounds or work with a depleted budget remains PARTIAL. The cursor
+  is process-local, so a later process must recheck stored coverage. Shutdown
+  cancels the in-flight worker and blocks new automatic work.
+
+## Verification
+
+The logger omission and handoff reserve loss were reproduced with the new
+regressions on an isolated archive of the requested revision. The changed
+tests cover active listings and delistings, ignored out-of-universe events,
+held-position protection, racing warmup, scoped pagination and resumption,
+repeated gap delivery, and shutdown. Disposable PostgreSQL tests cover a live
+write racing the REST repair, recovery after aggregate finalization, rollback
+after a write error, and exhausted budgets. The first integration run caught
+a missing test import, which was corrected.
+
+### Pytest and PostgreSQL
+
+`python -m pytest tests -q --tb=short` passed **584 tests** in **34.87 s**
+with the PostgreSQL integration tests enabled. A fresh disposable PostgreSQL
+18.6 database ran the full migration chain to `f4a1c9d2e730`. The targeted
+non-PostgreSQL run passed **53** with the three new opt-in cases skipped.
+
+### Ruff, MyPy and whitespace
+
+Ruff and MyPy (`--explicit-package-bases`) passed on all 12 changed Python
+files. `git diff --check` passed. Repository-wide checks still report 63
+Ruff and 79 MyPy errors. Both counts were reproduced on the requested base.
+
+### 817-symbol benchmark
+
+The Windows benchmark uses fixed input for 817 symbols. Its combined stage
+exercises 391,343 constituent observations and startup reconciliation. The
+runtime stage omits one closed minute per symbol from a 60-minute page and
+drives the commit-and-readback recovery path with simulated database and REST
+boundaries. These results measure application work. They do not establish
+network, PostgreSQL load or ARM/Linux capacity at deployment scale.
+
+| Stage | Seconds | Peak process RSS | Maximum loop lag |
+| --- | ---: | ---: | ---: |
+| Startup recovery at `9b8b92d` | 22.719 | 507.5 MiB | 381 ms |
+| Startup recovery with the patch | 19.866 | 507.3 MiB | 334 ms |
+| Runtime repair with one missing minute per symbol | 4.075 | 72.1 MiB | 21 ms |
+
+The runtime workload accounted for 817 repaired minutes, zero unresolved
+minutes, 817 simulated REST weight, and 14,706 aggregate upsert attempts.
+The combined run measured 841.1 MiB process peak and 396 ms maximum lag.
+Timing varies on this host. The two startup measurements use the same
+input and environment, with one run per revision. Existing AWS resource
+gates remain applicable.
+
+Changed files cover `core/health.py`, `main.py`, the market event, candle,
+WebSocket and recovery modules, the paper service and exchange, three test
+modules, this report and `tools/benchmark_phase41.py`.
