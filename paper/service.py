@@ -310,6 +310,10 @@ class PaperTradingService:
         held = sorted(self._exchange.ledger.positions)
         return tuple(dict.fromkeys([*held, *sorted(self._allowed)]))
 
+    def entry_symbols(self) -> tuple[str, ...] | None:
+        """Active entry scope for recovery health, independent of held positions."""
+        return None if self._allowed is None else tuple(self._allowed)
+
     def restrict_to(self, names: frozenset[str]) -> None:
         """Trade only these symbols, on top of any symbols given at construction."""
         self._allowed = names if self._allowed is None else self._allowed & names

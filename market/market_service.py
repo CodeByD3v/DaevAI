@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
@@ -107,7 +108,20 @@ _FOUR_HOURS_MS = 4 * 60 * 60_000
 _RUNTIME_MAX_PAGES = 6
 _RUNTIME_PAGE_TIMEOUT_S = 90
 _RUNTIME_MAX_PENDING_GAPS = 128
+_RUNTIME_MAX_PASSES = 4
+_RUNTIME_CONTINUATION_COOLDOWN_S = 60.0
+_STARTUP_RECHECK_INTERVAL_S = 60
+_STARTUP_RECHECK_SYMBOLS = 20
 _KLINES_PATH = "/fapi/v1/klines"
+
+
+@dataclass(slots=True)
+class _RuntimeRecoveryBatch:
+    gaps: list[StreamGapEvent]
+    cursor: int | None = None
+    scope: tuple[str, ...] = ()
+    passes: int = 0
+    ready_at: float = 0.0
 
 
 def _kline_request_weight(limit: int) -> int:
@@ -153,6 +167,7 @@ class MarketService:
         # symbols recovery must serve first (held positions, then the eligible
         # universe), or None when no subset is defined.
         self._priority_symbols_provider: Callable[[], Sequence[str] | None] | None = None
+        self._priority_health_provider: Callable[[], Sequence[str] | None] | None = None
         self._priority_scope_active = False
         self._recovery_priority_unrecovered: set[str] = set()
         self._current_recovery_windows: dict[str, list[tuple[int, int]]] = {}
@@ -160,7 +175,11 @@ class MarketService:
         self._startup_deficiencies_recorded = False
         self._pending_runtime_gaps: list[StreamGapEvent] = []
         self._runtime_reconcile_task: asyncio.Task[None] | None = None
-        self._runtime_resume: dict[tuple[tuple[tuple[str, int, int], ...], tuple[str, ...]], int] = {}
+        self._startup_recheck_offset = 0
+        self._startup_recheck_next: dict[str, int] = {}
+        self._runtime_inflight: set[tuple[str, int]] = set()
+        self._runtime_finished: dict[tuple[str, int], bool] = {}
+        self._runtime_terminal_count = 0
         # New paper entries have a per-symbol startup gate. It is distinct
         # from market health: a partial recovery for one symbol cannot stop
         # another symbol once that other symbol has verified live coverage and
@@ -216,20 +235,28 @@ class MarketService:
 
         return Scheduler()
 
-    def set_priority_symbols_provider(self, provider: Callable[[], Sequence[str] | None] | None) -> None:
+    def set_priority_symbols_provider(
+        self, provider: Callable[[], Sequence[str] | None] | None, *,
+        health_scope: Callable[[], Sequence[str] | None] | None = None,
+    ) -> None:
         """Register the ordered symbols startup recovery must serve first."""
         self._priority_symbols_provider = provider
+        self._priority_health_provider = health_scope or provider
 
     def _priority_recovery_order(self) -> tuple[str, ...]:
-        if self._priority_symbols_provider is None:
-            return ()
+        return self._read_priority_scope(self._priority_symbols_provider) or ()
+
+    @staticmethod
+    def _read_priority_scope(provider: Callable[[], Sequence[str] | None] | None) -> tuple[str, ...] | None:
+        if provider is None:
+            return None
         try:
-            names = self._priority_symbols_provider()
+            names = provider()
         except Exception as exc:  # noqa: BLE001  # a provider bug must not stop collection
             log.warning("market_service.priority_symbols_failed", error=str(exc)[:200])
-            return ()
-        if not names:
-            return ()
+            return None
+        if names is None:
+            return None
         return tuple(dict.fromkeys(str(name).strip().upper() for name in names if str(name).strip()))
 
     # ── Service lifecycle protocol ───────────────────────────────────────
@@ -335,6 +362,10 @@ class MarketService:
             coro_factory=self._reconnect_stale_websocket_groups,
             interval_seconds=_WS_STALE_RECONNECT_INTERVAL_S,
         )
+        self._scheduler.add_job(
+            name="startup_coverage_recheck", coro_factory=self._recheck_startup_coverage,
+            interval_seconds=_STARTUP_RECHECK_INTERVAL_S,
+        )
         await self._scheduler.start()
         log.info("market_service.scheduler_started")
 
@@ -353,7 +384,9 @@ class MarketService:
             await asyncio.gather(task, return_exceptions=True)
         self._runtime_reconcile_task = None
         self._pending_runtime_gaps.clear()
-        self._runtime_resume.clear()
+        self._runtime_inflight.clear()
+        self._runtime_finished.clear()
+        self._runtime_terminal_count = 0
 
         # 1. Scheduler first -- stops firing new jobs while the rest shuts down.
         await self._stop_component(self._scheduler, "scheduler")
@@ -423,20 +456,29 @@ class MarketService:
         # With a priority scope (paper trading enabled), only gaps left in the
         # symbols paper depends on make the service unhealthy. Gaps in other
         # symbols stay recorded in stream_gaps and the recovery log.
+        current = set(self._current_recovery_windows) | self._older_recovery_deficiencies
+        scope = self._read_priority_scope(self._priority_health_provider)
+        priority = current & set(scope) if scope is not None else current
+        if not self._startup_deficiencies_recorded:
+            priority = self._recovery_priority_unrecovered if self._priority_scope_active else current
         if self._recovery_stats.get("status") == "PARTIAL" and (
-            self._recovery_priority_unrecovered
-            if self._priority_scope_active else (
-                not self._startup_deficiencies_recorded or self._current_recovery_windows
-                or self._older_recovery_deficiencies
-            )
+            priority or (not self._startup_deficiencies_recorded and not self._priority_scope_active)
         ):
             unhealthy.append("startup_candle_recovery")
             details.append(f"startup_candle_recovery: {self._recovery_stats}")
 
-        current = set(self._current_recovery_windows) | self._older_recovery_deficiencies
         sample: list[JsonValue] = list(sorted(current)[:5])
+        priority_sample: list[JsonValue] = list(sorted(priority)[:5])
+        terminal_sample: list[JsonValue] = []
+        for (connection_id, started_ms), terminal in reversed(self._runtime_finished.items()):
+            if terminal:
+                terminal_sample.append({"connection_id": connection_id, "started_ms": started_ms})
+                if len(terminal_sample) == 5:
+                    break
         diagnostics: dict[str, JsonValue] = {
             "startup_recovery_current": {"count": len(current), "symbols": sample},
+            "startup_recovery_priority": {"count": len(priority), "symbols": priority_sample},
+            "runtime_recovery_terminal": {"count": self._runtime_terminal_count, "gaps": terminal_sample},
         }
         if unhealthy:
             detail = "; ".join(details) if details else ", ".join(unhealthy)
@@ -556,6 +598,50 @@ class MarketService:
                 await self._publish_entry_readiness(symbol)
 
     # ── periodic job callbacks ───────────────────────────────────────────
+
+    async def _recheck_startup_coverage(self) -> None:
+        """Reconcile bounded startup deficiencies from committed data, including operator repairs."""
+        from storage import repository
+
+        db = self._database
+        names = sorted(self._current_recovery_windows)
+        if db is None or not names:
+            return
+        offset = self._startup_recheck_offset % len(names)
+        selected = (names[offset:] + names[:offset])[:_STARTUP_RECHECK_SYMBOLS]
+        self._startup_recheck_offset = offset + len(selected)
+        for symbol in selected:
+            ranges = sorted(self._current_recovery_windows.get(symbol, ()))
+            if not ranges:
+                continue
+            cursor = self._startup_recheck_next.get(symbol, ranges[0][0])
+            left, right = next(((a, b) for a, b in ranges if b > cursor), ranges[0])
+            start = max(left, cursor) if cursor < right else left
+            end = min(right, start + 2 * _FOUR_HOURS_MS)
+            self._startup_recheck_next[symbol] = end
+            try:
+                async with db.session() as session:
+                    records = await repository.get_candles(
+                        session, symbol=symbol, timeframe="1m", start_ms=start, end_ms=end,
+                    )
+            except Exception as exc:  # noqa: BLE001  # keep unverified deficiencies for the next pass
+                log.warning("market_service.startup_coverage_recheck_failed", symbol=symbol, error=str(exc)[:200])
+                continue
+            verified = sorted({
+                row.open_time_ms for row in records
+                if row.quality == CandleQuality.COMPLETE.value and start <= row.open_time_ms < end
+                and row.open_time_ms % _CANDLE_INTERVAL_MS == 0
+            })
+            if verified:
+                run_start = previous = verified[0]
+                for minute in verified[1:]:
+                    if minute != previous + _CANDLE_INTERVAL_MS:
+                        self._record_verified_page(symbol, run_start, previous + _CANDLE_INTERVAL_MS)
+                        run_start = minute
+                    previous = minute
+                self._record_verified_page(symbol, run_start, previous + _CANDLE_INTERVAL_MS)
+            if symbol not in self._current_recovery_windows:
+                self._startup_recheck_next.pop(symbol, None)
 
     async def _publish_symbol_universe(self) -> None:
         """Publish the full symbol list (all statuses, not just active) so
@@ -914,12 +1000,13 @@ class MarketService:
             or event.recovery_status != "UNRESOLVED" or not self._entry_handoff_complete
         ):
             return
-        if any(
-            (gap.connection_id, gap.started_ms) == (event.connection_id, event.started_ms)
-            for gap in self._pending_runtime_gaps
+        key = (event.connection_id, event.started_ms)
+        if key in self._runtime_inflight or key in self._runtime_finished or any(
+            (gap.connection_id, gap.started_ms) == key for gap in self._pending_runtime_gaps
         ):
             return
-        if len(self._pending_runtime_gaps) >= _RUNTIME_MAX_PENDING_GAPS:
+        if len(self._pending_runtime_gaps) + len(self._runtime_inflight) >= _RUNTIME_MAX_PENDING_GAPS:
+            self._finish_runtime_gap(key, terminal=True)
             log.warning("market_service.runtime_gap_queue_full", connection_id=event.connection_id,
                         started_ms=event.started_ms)
             return  # StorageService retains the original UNRESOLVED record.
@@ -930,11 +1017,30 @@ class MarketService:
                 self._run_runtime_reconcile(), name="market-runtime-gap-reconcile",
             )
 
+    def _finish_runtime_gap(self, key: tuple[str, int], *, terminal: bool) -> None:
+        self._runtime_inflight.discard(key)
+        if len(self._runtime_finished) >= _RUNTIME_MAX_PENDING_GAPS:
+            del self._runtime_finished[next(iter(self._runtime_finished))]
+        self._runtime_finished[key] = terminal
+        self._runtime_terminal_count += int(terminal)
+
     async def _run_runtime_reconcile(self) -> None:
-        while self._pending_runtime_gaps:
-            # Debounce: wait for the other dropped groups and the storage flush.
-            await asyncio.sleep(_RUNTIME_RECONCILE_SETTLE_S)
-            gaps, self._pending_runtime_gaps = self._pending_runtime_gaps, []
+        deferred: list[_RuntimeRecoveryBatch] = []
+        loop = asyncio.get_running_loop()
+        while self._pending_runtime_gaps or deferred:
+            if deferred and deferred[0].ready_at <= loop.time():
+                batch = deferred.pop(0)
+            elif self._pending_runtime_gaps:
+                # Debounce: wait for the other dropped groups and the storage flush.
+                await asyncio.sleep(_RUNTIME_RECONCILE_SETTLE_S)
+                batch = _RuntimeRecoveryBatch(self._pending_runtime_gaps)
+                self._pending_runtime_gaps = []
+                self._runtime_inflight.update((gap.connection_id, gap.started_ms) for gap in batch.gaps)
+            else:
+                await asyncio.sleep(max(0, deferred[0].ready_at - loop.time()))
+                continue
+            batch.passes += 1
+            gaps = batch.gaps
             window_start = min(gap.started_ms for gap in gaps) // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS
             window_start = max(0, window_start - _CANDLE_INTERVAL_MS)
             end_ms = max(gap.ended_ms or gap.timestamp_ms for gap in gaps)
@@ -947,13 +1053,10 @@ class MarketService:
             symbols = [known_symbols[name] for name in sorted(selected & known_symbols.keys())]
             scope_known = bool(symbols) and not (known_names - known_symbols.keys())
             clean = scope_known
-            resume_key = (
-                tuple(sorted((gap.connection_id, gap.started_ms, gap.ended_ms or gap.timestamp_ms) for gap in gaps)),
-                tuple(symbol.name for symbol in symbols),
-            )
+            scope = tuple(symbol.name for symbol in symbols)
             result: dict[str, int] | None = None
             remaining_weight = max(_PRIORITY_RECOVERY_WEIGHT_CEILING, _MAX_STARTUP_RECOVERY_WEIGHT)
-            cursor = self._runtime_resume.pop(resume_key, window_start)
+            cursor = batch.cursor if batch.cursor is not None and batch.scope == scope and scope_known else window_start
             for _ in range(_RUNTIME_MAX_PAGES):
                 if cursor >= end_ms:
                     break
@@ -982,10 +1085,15 @@ class MarketService:
                     break
                 cursor = page_end
             clean = clean and cursor == end_ms
-            if scope_known and window_start < cursor < end_ms:
-                if len(self._runtime_resume) >= _RUNTIME_MAX_PENDING_GAPS:
-                    del self._runtime_resume[next(iter(self._runtime_resume))]
-                self._runtime_resume[resume_key] = cursor
+            terminal = not clean and batch.passes >= _RUNTIME_MAX_PASSES
+            if not clean and not terminal:
+                batch.cursor = cursor if scope_known else None
+                batch.scope = scope
+                batch.ready_at = loop.time() + _RUNTIME_CONTINUATION_COOLDOWN_S
+                deferred.append(batch)
+            else:
+                for gap in gaps:
+                    self._finish_runtime_gap((gap.connection_id, gap.started_ms), terminal=terminal)
             status = "RECOVERED" if clean else "PARTIAL"
             now_ms = int(time.time() * 1000)
             for gap in gaps:
@@ -1000,6 +1108,7 @@ class MarketService:
             log.info(
                 "market_service.runtime_gap_reconciled", gaps=len(gaps), status=status,
                 window_start_ms=window_start, verified_through_ms=cursor, window_end_ms=end_ms,
+                pass_number=batch.passes, terminal=terminal, coverage_timeframe="1m",
                 **(result or {}),
             )
 
@@ -1310,7 +1419,8 @@ class MarketService:
         if db is None or not symbols:
             return None
         counts = dict.fromkeys(
-            ("skipped_symbols", "failures", "missing_rows", "stale_symbols", "recovered_rows", "request_weight"), 0,
+            ("skipped_symbols", "failures", "missing_rows", "stale_symbols", "recovered_rows", "request_weight",
+             "aggregate_rows_rebuilt"), 0,
         )
         now_ms = int(time.time() * 1000)
         latest_boundary = now_ms // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS
@@ -1381,6 +1491,7 @@ class MarketService:
                 if not unverified:
                     self._record_verified_page(name, first, last)
                 counts["recovered_rows"] += len(fetched)
+                counts["aggregate_rows_rebuilt"] += len(rebuilt)
                 # Forming aggregates can still consume these minutes. Finalized
                 # aggregates were repaired in storage without a second live close.
                 for event in fetched:

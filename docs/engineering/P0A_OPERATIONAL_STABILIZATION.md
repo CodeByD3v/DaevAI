@@ -39,11 +39,12 @@ documentation only. The changes below are a local review diff.
   second live close. Forming aggregates still receive recovered minutes.
 - Runtime repair uses pages up to four hours, six pages per pass, no more than
   two attempts per page, a per-page deadline and a shared per-pass weight budget.
-  A repeated identical batch can resume an in-process checkpoint. The bounded
-  queue retains unresolved audit records when saturated. Coverage past the
-  automatic bounds or work with a depleted budget remains PARTIAL. The cursor
-  is process-local, so a later process must recheck stored coverage. Shutdown
-  cancels the in-flight worker and blocks new automatic work.
+  The worker automatically resumes a PARTIAL batch after a 60-second cooldown
+  for up to four passes total. The checkpoint is process-local and valid for
+  the same symbol scope. A later process must recheck stored coverage. Work
+  that exhausts those limits remains PARTIAL, with terminal counts and bounded
+  gap identifiers in diagnostics. The bounded queue retains unresolved audit
+  records when saturated. Shutdown cancels repair and cooldown waits.
 
 ## Verification
 
@@ -94,3 +95,40 @@ gates remain applicable.
 Changed files cover `core/health.py`, `main.py`, the market event, candle,
 WebSocket and recovery modules, the paper service and exchange, three test
 modules, this report and `tools/benchmark_phase41.py`.
+
+## PR #5 final review
+
+On reviewed head `95f962a`, the eligibility regression stayed unhealthy after
+the deficient symbol left the entry scope. The page-cap regression stopped
+after two pages when the test delivered the gap only once. Both failures were
+reproduced before the corrections.
+
+- **R14.** The existing scheduler now rechecks up to 20 symbols per minute
+  with reads bounded to eight hours per symbol per tick. It subtracts only
+  committed, aligned COMPLETE minutes from bounded startup deficiencies.
+  PostgreSQL coverage verifies that an external repair clears affected minutes
+  and UNKNOWN data and unbounded older deficiencies remain outstanding. The
+  operational priority scope reflects current paper eligibility. Held positions
+  keep recovery priority at startup and separate mark-based protection.
+- **R17.** One worker deduplicates gap keys while queued or in progress and
+  retains a bounded record of recently finished keys. A follow-up pass
+  preserves verified pages and refreshes the per-pass budget after cooldown.
+  Tests cover the page cap, temporary failures, depleted budgets, duplicate
+  delivery, terminal diagnostics, and cancellation during repair and cooldown.
+- **Aggregate readiness.** The original and corrected heads both pass the
+  real PostgreSQL regression in which recovering a minute leaves another
+  constituent missing from the same 1h candle. The minute gap is RECOVERED,
+  the 1h row remains INCOMPLETE, and paper defers an entry until two consecutive
+  verified strategy candles meet the test strategy's warmup requirement.
+  Runtime logs label gap coverage as `1m` and report aggregate rows rebuilt
+  separately.
+
+The changes are scoped to `main.py`, `market/market_service.py`,
+`paper/service.py`, `tests/test_recovery_priority.py`, and this report.
+The prior benchmark and deployment limits above still describe the workload.
+
+Final verification ran `python -m pytest tests -q --tb=short` with
+`DAEVAI_RUN_DB_TESTS=1` against a fresh disposable PostgreSQL 18.6 database
+migrated to `f4a1c9d2e730`. All **590 tests passed in 34.85 s**. Scoped Ruff
+and MyPy (`--explicit-package-bases`) passed for all four changed Python
+files, and `git diff --check` passed.

@@ -191,6 +191,25 @@ async def test_partial_recovery_without_a_priority_scope_is_unhealthy(market_ser
     assert (await _health(service, monkeypatch)).healthy is False
 
 
+async def test_priority_health_follows_current_eligibility_without_erasing_deficiencies(market_service, monkeypatch):
+    service = market_service
+    first, second = _seed_symbols(service, count=2)
+    eligible = [first]
+    service.set_priority_symbols_provider(lambda: [first, *eligible], health_scope=lambda: eligible)
+    service._recovery_stats = {"status": "PARTIAL", "missing_rows": 1}
+    service._startup_deficiencies_recorded = True
+    service._priority_scope_active = True
+    service._current_recovery_windows = {first: [(H, H + MIN)]}
+    service._recovery_priority_unrecovered = {first}
+    assert not (await _health(service, monkeypatch)).healthy
+    eligible[:] = [second]
+    assert (await _health(service, monkeypatch)).healthy
+    eligible[:] = [first]
+    assert not (await _health(service, monkeypatch)).healthy
+    assert service._current_recovery_windows == {first: [(H, H + MIN)]}
+    assert service._recovery_stats == {"status": "PARTIAL", "missing_rows": 1}
+
+
 class _Ledger:
     def __init__(self, positions: dict[str, object]) -> None:
         self.positions = positions
@@ -390,6 +409,7 @@ async def test_runtime_reconcile_marks_gap_rows_recovered_or_partial(market_serv
     service = market_service
     _seed_symbols(service, count=1)
     monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0.0)
+    monkeypatch.setattr(market_module, "_RUNTIME_MAX_PASSES", 1)
     published: list[StreamGapEvent] = []
 
     async def collect(event: StreamGapEvent) -> None:
@@ -430,6 +450,7 @@ async def test_runtime_reconcile_paginates_group_members_and_caps_long_outage(ma
     names = _seed_symbols(service, count=4)
     monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
     monkeypatch.setattr(market_module, "_RUNTIME_MAX_PAGES", 2)
+    monkeypatch.setattr(market_module, "_RUNTIME_CONTINUATION_COOLDOWN_S", 0, raising=False)
     gap = _gap(started=H + MIN).model_copy(update={
         "affected_symbols": (names[1],), "ended_ms": H + 10 * 3_600_000,
     })
@@ -446,43 +467,112 @@ async def test_runtime_reconcile_paginates_group_members_and_caps_long_outage(ma
     service._event_bus.subscribe(StreamGapEvent, collect)
     pages = []
     monkeypatch.setattr(service, "_recover_recent_candles", page)
-    service._pending_runtime_gaps = [gap]
-    await service._run_runtime_reconcile()
-    assert [(a, b) for a, b, _ in pages] == [(H, H + 240 * MIN), (H + 240 * MIN, H + 480 * MIN)]
+    service._entry_handoff_complete = True
+    await service._on_stream_gap(gap)
+    assert service._runtime_reconcile_task is not None
+    await service._runtime_reconcile_task
+    assert [(a, b) for a, b, _ in pages] == [
+        (H, H + 240 * MIN), (H + 240 * MIN, H + 480 * MIN), (H + 480 * MIN, H + 600 * MIN),
+    ]
     assert pages[1][2] == pages[0][2] - 1
-    assert states == ["PARTIAL"]
-    service._pending_runtime_gaps = [gap]
-    await service._run_runtime_reconcile()
-    assert [(a, b) for a, b, _ in pages[2:]] == [(H + 480 * MIN, H + 600 * MIN)]
     assert states == ["PARTIAL", "RECOVERED"]
 
 
-async def test_market_shutdown_cancels_inflight_runtime_repair(market_service, monkeypatch):
+@pytest.mark.parametrize("first_pass", ["budget", "temporary", "terminal"])
+async def test_runtime_continuation_retries_deduplicates_and_reports_terminal_gaps(
+    market_service, monkeypatch, first_pass,
+):
     import asyncio
+
+    from market.events import StreamGapEvent
 
     service = market_service
     _seed_symbols(service, count=1)
     service._entry_handoff_complete = True
     monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
+    monkeypatch.setattr(market_module, "_RUNTIME_CONTINUATION_COOLDOWN_S", 0.02)
+    monkeypatch.setattr(market_module, "_RUNTIME_MAX_PASSES", 2)
+    gap = _gap()
+    calls = 0
+    statuses = []
+    partial = asyncio.Event()
+    times = []
+
+    async def collect(event: StreamGapEvent) -> None:
+        statuses.append(event.recovery_status)
+        times.append(asyncio.get_running_loop().time())
+        if event.recovery_status == "PARTIAL":
+            partial.set()
+            await service._on_stream_gap(gap)  # duplicate during continuation must not extend its limit
+
+    async def page(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return {
+            "skipped_symbols": int(first_pass == "terminal" or (first_pass == "budget" and calls == 1)),
+            "failures": int(first_pass == "temporary" and calls <= 2),
+            "missing_rows": 0, "request_weight": 1,
+        }
+
+    service._event_bus.subscribe(StreamGapEvent, collect)
+    monkeypatch.setattr(service, "_recover_recent_candles", page)
+    await service._on_stream_gap(gap)
+    assert service._runtime_reconcile_task is not None
+    await asyncio.wait_for(service._runtime_reconcile_task, 4)
+    assert partial.is_set() and times[1] - times[0] >= 0.019
+    assert calls == (3 if first_pass == "temporary" else 2)
+    assert statuses == ["PARTIAL", "PARTIAL" if first_pass == "terminal" else "RECOVERED"]
+    await service._on_stream_gap(gap)
+    assert not service._pending_runtime_gaps
+    diagnostic = (await _health(service, monkeypatch)).diagnostics["runtime_recovery_terminal"]
+    assert diagnostic == {
+        "count": int(first_pass == "terminal"),
+        "gaps": [{"connection_id": gap.connection_id, "started_ms": gap.started_ms}] if first_pass == "terminal" else [],
+    }
+
+
+@pytest.mark.parametrize("during_cooldown", [False, True])
+async def test_market_shutdown_cancels_inflight_runtime_repair(market_service, monkeypatch, during_cooldown):
+    import asyncio
+
+    from market.events import StreamGapEvent
+
+    service = market_service
+    _seed_symbols(service, count=1)
+    service._entry_handoff_complete = True
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
+    monkeypatch.setattr(market_module, "_RUNTIME_CONTINUATION_COOLDOWN_S", 60)
     started, canceled = asyncio.Event(), asyncio.Event()
+    partial = asyncio.Event()
+    calls = 0
 
     async def hung_page(*args, **kwargs):
+        nonlocal calls
+        calls += 1
         started.set()
+        if during_cooldown:
+            return {"skipped_symbols": 1, "failures": 0, "missing_rows": 1, "request_weight": 1}
         try:
             await asyncio.Future()
         finally:
             canceled.set()
 
+    async def collect(event: StreamGapEvent) -> None:
+        if event.recovery_status == "PARTIAL":
+            partial.set()
+
+    service._event_bus.subscribe(StreamGapEvent, collect)
     monkeypatch.setattr(service, "_recover_recent_candles", hung_page)
     await service._on_stream_gap(_gap())
-    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for((partial if during_cooldown else started).wait(), 2)
     await asyncio.wait_for(service.stop(), 2)
-    assert canceled.is_set() and service._runtime_reconcile_task is None
+    assert calls == 1 and canceled.is_set() is not during_cooldown
+    assert service._runtime_reconcile_task is None and not service._runtime_inflight
     await service._on_stream_gap(_gap())
     assert not service._pending_runtime_gaps
 
 
-@pytest.mark.parametrize("mode", ["verified", "write_failure", "exhausted"])
+@pytest.mark.parametrize("mode", ["verified", "write_failure", "exhausted", "incomplete_aggregate"])
 async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_aggregate(
     market_service, monkeypatch, mode,
 ):
@@ -500,10 +590,12 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
         CandleProvenance,
         CandleQuality,
         StreamGapEvent,
+        SymbolEntryReadinessEvent,
     )
     from storage import repository
     from storage.models import CandleRecord
     from storage.partitions import ensure_partitions_covering
+    from tests.test_paper_service import World, candle_event, long_intent
 
     if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
         pytest.skip("opt-in PostgreSQL integration")
@@ -518,6 +610,7 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
     missing = H + 23 * MIN
     monkeypatch.setattr(market_module.time, "time", lambda: now / 1000)
     monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
+    monkeypatch.setattr(market_module, "_RUNTIME_MAX_PASSES", 1)
     monkeypatch.setattr(market_module, "_PRIORITY_RECOVERY_WEIGHT_CEILING", 0 if mode == "exhausted" else 3)
     monkeypatch.setattr(market_module, "_MAX_STARTUP_RECOVERY_WEIGHT", 0 if mode == "exhausted" else 3)
     service._recovery_stats = {"status": "PARTIAL", "missing_rows": 1}
@@ -540,13 +633,15 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
     service._event_bus.subscribe(CandleHistoryRepairedEvent, proof)
     service._event_bus.subscribe(StreamGapEvent, status)
     service._event_bus.subscribe(CandleClosedEvent, service._candle_aggregator.on_candle_closed)
+    outside_gap = H + 35 * MIN
+    omitted = {missing, outside_gap} if mode == "incomplete_aggregate" else {missing}
     minutes = [
         CandleClosedEvent(
             symbol=name, timeframe="1m", open_time_ms=t, open=Decimal(1), high=Decimal(2), low=Decimal(1),
             close=Decimal(2), volume=Decimal(3), quote_volume=Decimal(6), trade_count=4,
             quality=CandleQuality.COMPLETE, provenance=CandleProvenance.WEBSOCKET, timestamp_ms=t + MIN,
         )
-        for t in range(H, H + 60 * MIN, MIN) if t != missing
+        for t in range(H, H + 60 * MIN, MIN) if t not in omitted
     ]
     upsert = repository.upsert_candles
     requests = []
@@ -569,6 +664,18 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
 
     monkeypatch.setattr(service._rest_client, "get", rest_get)
     try:
+        if mode == "incomplete_aggregate":
+            world = World({(name, 0): long_intent(), (name, 1): long_intent()}, symbols=(name,))
+            world.strategy.warmup_bars = 2
+            world.service = PaperTradingService(
+                world.bus, world.exchange, world.strategy, world.service._risk, world.signals,
+                clock_ms=lambda: world.t, require_market_entry_readiness=True,
+            )
+            await world.start()
+            service._event_bus.subscribe(CandleClosedEvent, world.service.on_candle)
+            await world.bus.publish(SymbolEntryReadinessEvent(
+                symbol=name, ready=True, reason="verified_live_coverage", timestamp_ms=now,
+            ))
         for minute in minutes:
             service._candle_aggregator.seed(minute)
         await service._candle_aggregator.evict_stale(now)
@@ -595,11 +702,42 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
             assert stored[0].provenance == "REST_BACKFILL" and stored[0].close == Decimal(2)
             assert rows[0].quality == "COMPLETE" and rows[0].received_count == 60 and rows[0].recovered
             assert service._recovery_priority_unrecovered == set()
+            # Simulate committed operator repair independently of the runtime worker.
+            extra = H + 70 * MIN
+            service._current_recovery_windows[name] = [(extra, extra + 2 * MIN)]
+            service._older_recovery_deficiencies.add(name)
+            complete = minutes[0].model_copy(update={"open_time_ms": extra})
+            unknown = complete.model_copy(update={"open_time_ms": extra + MIN, "quality": CandleQuality.UNKNOWN})
+            async with db.session() as session:
+                await upsert(session, [complete, unknown])
+            await service._recheck_startup_coverage()
+            assert service._current_recovery_windows[name] == [(extra + MIN, extra + 2 * MIN)]
+            async with db.session() as session:
+                await upsert(session, [unknown.model_copy(update={"quality": CandleQuality.COMPLETE})])
+            await service._recheck_startup_coverage()
+            assert name not in service._current_recovery_windows and name in service._older_recovery_deficiencies
+            assert service._recovery_stats == {"status": "PARTIAL", "missing_rows": 1}
+        elif mode == "incomplete_aggregate":
+            assert statuses == ["RECOVERED"] and len(stored) == 1 and "1h" not in repaired
+            assert rows[0].quality == "INCOMPLETE"
+            # Ready at the market gate, but one subsequent COMPLETE strategy
+            # candle is below the strategy's required contiguous run.
+            world.t = H + 2 * 3_600_000
+            await world.price(name, 100, dt_ms=0)
+            await world.bus.publish(candle_event(name, H + 3_600_000, 100))
+            assert name in world.service._entry_ready_symbols
+            assert name in world.service._strategy_degraded
+            assert world.service.counts["strategy_warmup_intents_discarded"] == 1
+            assert not world.signals.signals and not world.exchange.pending_entry_count()
+            world.t = H + 3 * 3_600_000
+            await world.price(name, 100, dt_ms=0)
+            await world.bus.publish(candle_event(name, H + 2 * 3_600_000, 100))
+            assert world.exchange.pending_entry_count() == 1
         else:
             assert statuses == ["PARTIAL"] and not stored and not repaired
             assert rows[0].quality == "INCOMPLETE"
             assert service._recovery_priority_unrecovered == {name}
-        assert len(requests) == {"verified": 1, "write_failure": 2, "exhausted": 0}[mode]
+        assert len(requests) == {"verified": 1, "write_failure": 2, "exhausted": 0, "incomplete_aggregate": 1}[mode]
     finally:
         async with db.session() as session:
             await session.execute(delete(CandleRecord).where(CandleRecord.symbol == name))
