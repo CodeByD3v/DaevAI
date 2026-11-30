@@ -1,13 +1,53 @@
 # DaevAI project memory
 
-Last reviewed: **2026-11-30 (Asia/Calcutta)**. Source baseline: `main` at
-`9b8b92d4c1c70e4e9c4e900bc1644dc962a7f338`, before this documentation commit.
+Last updated: **2026-12-01 (Asia/Calcutta)**. Last verified implementation baseline:
+`9b8b92d4c1c70e4e9c4e900bc1644dc962a7f338`. The checkpoint below updates current
+direction and owner-reported observations; it does not advance implementation verification.
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
 tracked code, Git history and repository documentation; it does not reconstruct
 unavailable conversations or certify the current AWS runtime. Recheck the code
 and dated evidence before treating a historical statement as current.
+
+## Current development checkpoint
+
+Recorded: **2026-12-01 (Asia/Calcutta)**.
+
+**Last verified implementation baseline:** `9b8b92d`.
+
+**Current work:** P0-A operational stabilization.
+
+**Latest owner-reported production status:**
+
+- Market service is healthy.
+- Paper trading remains unhealthy.
+- Exact paper health degradation reasons require further verification.
+
+**Immediate engineering priorities:**
+
+- Structured per-service health diagnostics.
+- Active paper universe separation from historical research membership.
+- Automatic warmup reconciliation without restarting.
+- Durable runtime gap recovery verification.
+- Bounded recovery retries, pagination and handoff budgets.
+- Regression and PostgreSQL integration testing.
+
+**Next work package:** P0-B — shared trade-intent validation and fail-closed
+financial persistence.
+
+**Development boundaries:**
+
+- Local development and testing before deployment.
+- AWS operations remain under the owner's direct control.
+- Preserve existing historical data, paper balances and open positions.
+- No live trading, paid model inference or paid data dependencies.
+- No unnecessary architectural expansion.
+- Research model promotion requires independent validation and owner approval.
+
+This section records current direction and reported observations, not production
+qualification or authorization to deploy. The implementation descriptions below
+refer to the last verified baseline, not unverified work in progress.
 
 ## 1. Purpose and boundaries
 
@@ -192,12 +232,15 @@ the missing API. Desktop development/build uses `npm run desktop:dev` and
 
 ## 8. Remaining work, in the reconciled plan's order
 
-1. **Finish P0-A release qualification:** verified production backup and isolated
-   restore, complete rollback startup/protection qualification, representative
-   ARM/Linux capacity evidence, and current PostgreSQL-enabled release checks.
-   Recorded local passes do not close the host-specific gates. AWS deployment is
-   not verified by this memory update.
-2. **P0-B:** shared intent validation and fail-closed entry behavior when financial
+1. **Current: P0-A operational stabilization.** Follow the immediate priorities in
+   the checkpoint above, beginning with verification of the paper health degradation
+   reasons. Complete local regression and PostgreSQL integration testing before
+   deployment. Release qualification still requires verified production backup and
+   isolated restore, complete rollback startup/protection qualification,
+   representative ARM/Linux capacity evidence and current release checks.
+   Recorded local passes do not close host-specific gates; AWS operations remain
+   under the owner's direct control. This update does not qualify production.
+2. **Next: P0-B:** shared intent validation and fail-closed entry behavior when financial
    persistence degrades, while retaining protective exits. Settle the target/expiry
    contract; existing optional fields do not implement the stricter design intent.
 3. **P0-C:** settled funding history, bounded/resumable backfill and explicit actual
