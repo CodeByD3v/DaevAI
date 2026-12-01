@@ -313,7 +313,7 @@ class SignalRecord(Base):
 
     One row per signal, written BEFORE the risk check or any order (write-ahead), with the entry
     reference (``ref_price``, the closing price of the bar that produced it), the stop, the target
-    and the expiry. ``status`` then says what was done with it: NEW, ORDERED, REJECTED or SKIPPED
+    and the expiry. ``status`` records the decision, including INVALID for structurally invalid proposals
     (``reason`` says why). Created by migration d8b3f6a1c492. No foreign keys.
     """
 

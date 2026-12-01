@@ -8,16 +8,23 @@ from shared.models import Direction
 Price = float | Decimal
 
 
-def is_finite_price(value: Price | None) -> bool:
-    if value is None or isinstance(value, bool):
+def is_finite_price(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return False
-    return value.is_finite() if isinstance(value, Decimal) else isfinite(value)
+    if isinstance(value, Decimal) and not value.is_finite():
+        return False
+    try:
+        return isfinite(value)
+    except (OverflowError, ValueError):
+        return False
 
 
 def validate_entry_prices(
     direction: Direction, entry: Price, stop: Price | None, target: Price | None, *,
     require_stop: bool = True, require_target: bool = True,
 ) -> str | None:
+    if direction is not Direction.LONG and direction is not Direction.SHORT:
+        return "invalid_direction"
     if not is_finite_price(entry) or entry <= 0:
         return "invalid_entry"
     long = direction is Direction.LONG

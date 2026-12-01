@@ -1,7 +1,7 @@
 # DaevAI project memory
 
-Last updated: **2026-12-01 (Asia/Calcutta)**. Last locally verified implementation:
-`f0e9af2f1837cb1b55ff1189073fbbea3101de25` on `codex/phase-4-1-p0-a`.
+Last updated: **2026-12-02 (Asia/Calcutta)**. The current verified checkpoint is
+on `codex/phase-4-1-p0-b`.
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -11,19 +11,20 @@ and dated evidence before treating a historical statement as current.
 
 ## Current development checkpoint
 
-Recorded: **2026-12-01 (Asia/Calcutta)**.
+Recorded: **2026-12-02 (Asia/Calcutta)**.
 
-**Current work:** P0-A local stabilization is complete and ready for final
-review in [PR #5](https://github.com/CodeByD3v/DaevAI/pull/5). The reviewed
-implementation and evidence are in the [stabilization report](engineering/P0A_OPERATIONAL_STABILIZATION.md).
+**Current work:** P0-B financial safety is implemented and locally verified
+on `codex/phase-4-1-p0-b`, based on the reviewed `b5cb088` and synchronized
+with main at `479feb1`. See the [P0-B verification report](engineering/P0B_FINANCIAL_SAFETY.md).
 
-**Latest owner-reported production status:**
+**Last production status reported by the owner during P0-A:**
 
 - Market service is healthy.
 - Paper trading remains unhealthy.
 - Exact paper health degradation reasons require further verification.
 
-**Verified P0-A handoff:**
+**Verified P0-A handoff:** The stabilization and V3 recovery follow-up are
+merged to main through PRs #5 and #6. See the [stabilization report](engineering/P0A_OPERATIONAL_STABILIZATION.md).
 
 - Periodic health logs include bounded per-service diagnostics. Paper entry
   eligibility follows the active exchange universe and `PAPER_SYMBOLS`.
@@ -36,11 +37,19 @@ implementation and evidence are in the [stabilization report](engineering/P0A_OP
   current eligibility and historical recovery evidence is preserved.
 - R17 automatically continues partial runtime repair after cooldown and
   exposes gaps that exhaust the retry limit.
-- The final PostgreSQL-enabled suite passed **590 tests**. Scoped Ruff, MyPy
+- The final V3 PostgreSQL-enabled suite passed **595 tests**. Scoped Ruff, MyPy
   and `git diff --check` passed.
 
-**Next work package:** P0-B — shared trade-intent validation and fail-closed
-financial persistence.
+**P0-B contract:** New strategy entries require a valid direction, stop, target
+and expiry. A failed ledger save cancels unfilled exposure and leaves protective
+execution available. Entries reopen after the current ledger revision commits.
+Structurally invalid new intents are excluded from candle scoring. Legacy
+position protection and historical outcomes are preserved.
+The final PostgreSQL-enabled suite passed **635 tests**. Scoped Ruff, MyPy
+and `git diff --check` passed.
+
+**Next work package after P0-B acceptance:** P0-C for settled funding history,
+bounded and resumable backfill, and explicit actual versus assumed funding.
 
 **Development boundaries:**
 
@@ -108,6 +117,7 @@ separate runtime evidence.
 | November 26-27 | Phase 4.1 P0-A candle quality, continuity and recovery hardening; review fixes; migration/rollback compatibility; research protocol | `9a80a39`, `47294c0`, `123bdc3`, `c00c485`, `6ba1367`, `6418e00`, `8f78d01` |
 | November 28-29 | Recovery priority handling, expanded tests, and runtime kline reconnect reconciliation | `8d48f7d`, `9b8b92d` |
 | December 1 | P0-A operational stabilization and final-review corrections on PR #5 | `95f962a`, `f0e9af2` |
+| December 1–2 | V3 recovery integration and P0-B intent validation, ledger safety and research audit corrections | `2cf0053`, `b5cb088`, `479feb1` and the P0-B review branch |
 
 ## 4. What is implemented now
 
@@ -243,17 +253,17 @@ the missing API. Desktop development/build uses `npm run desktop:dev` and
 
 ## 8. Remaining work, in the reconciled plan's order
 
-1. **P0-A: final review and release qualification.** Local implementation and
-   verification are complete on PR #5. The owner-reported paper health reason
+1. **P0-A: release qualification.** The code is merged through PRs #5 and #6.
+   The owner-reported paper health reason
    still needs production evidence. Release qualification requires verified production backup and
    isolated restore, complete rollback startup/protection qualification,
    representative ARM/Linux capacity evidence and current release checks.
    Recorded local passes do not close host-specific gates; AWS operations remain
    under the owner's direct control. This update does not qualify production.
-2. **Next: P0-B:** shared intent validation and fail-closed entry behavior when financial
-   persistence degrades, while retaining protective exits. Settle the target/expiry
-   contract; existing optional fields do not implement the stricter design intent.
-3. **P0-C:** settled funding history, bounded/resumable backfill and explicit actual
+2. **P0-B: acceptance review.** The mandatory protection contract and local
+   ledger failure handling are verified. Full ledger/outcome atomicity remains
+   P2-A.
+3. **Next after acceptance: P0-C.** Settled funding history, bounded/resumable backfill and explicit actual
    versus assumed funding accounting; rerun the corrected baseline.
 4. **P0-D:** deployment version fallback, reproducible run manifests and housekeeping,
    including the outdated README startup command and `fix_lint_types.py`.

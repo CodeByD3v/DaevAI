@@ -28,7 +28,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, DecimalException
 from typing import Any
 
 from core.events import EventBus
@@ -47,6 +47,7 @@ from market.events import (
 )
 from paper.exchange import PaperExchange
 from paper.store import (
+    SIGNAL_INVALID,
     SIGNAL_LOST,
     SIGNAL_NEW,
     SIGNAL_ORDERED,
@@ -625,23 +626,39 @@ class PaperTradingService:
     async def _act_on_intent(self, symbol: str, bar: Bar, intent: TradeIntent) -> None:
         signal_id = self._new_id()
         created_ms = bar.open_time_ms + self._bar_ms
-        ref = Decimal(str(bar.close))
         spec = self._specs.get(symbol)
         tick = spec.tick_size if spec else Decimal(0)
         reason = validate_trade_intent(intent.direction, bar.close, intent.stop_loss, intent.take_profit, intent.max_bars)
-        if (
-            not is_finite_price(ref) or not is_finite_price(intent.stop_loss)
-            or (intent.take_profit is not None and not is_finite_price(intent.take_profit))
-            or (intent.max_bars is not None and (
-                type(intent.max_bars) is not int or not -2_147_483_648 <= intent.max_bars <= 2_147_483_647
-            ))
-        ):
-            # These values cannot be safely rounded or written to the signal table.
-            self._count(f"rejected_{reason}")
-            log.warning("paper_trading.invalid_intent", symbol=symbol, signal_id=signal_id, reason=reason)
+
+        def log_invalid(rejection: str | None) -> None:
+            self._count(f"rejected_{rejection}")
+            log.warning("paper_trading.invalid_intent", symbol=symbol, signal_id=signal_id, reason=rejection)
+
+        if reason == "invalid_direction" or not is_finite_price(bar.close) or not is_finite_price(intent.stop_loss):
+            log_invalid(reason)
             return
-        stop = _round_to_tick(Decimal(str(intent.stop_loss)), tick)
-        target = None if intent.take_profit is None else _round_to_tick(Decimal(str(intent.take_profit)), tick)
+        if (intent.take_profit is not None and not is_finite_price(intent.take_profit)) or (
+            intent.max_bars is not None and (
+                type(intent.max_bars) is not int or not -2_147_483_648 <= intent.max_bars <= 2_147_483_647
+            )
+        ):
+            log_invalid(reason)
+            return
+        try:
+            ref = Decimal(str(bar.close))
+        except (DecimalException, ValueError):
+            log_invalid(reason or "invalid_entry")
+            return
+        try:
+            stop = _round_to_tick(Decimal(str(intent.stop_loss)), tick)
+        except (DecimalException, ValueError):
+            log_invalid(reason or "invalid_stop")
+            return
+        try:
+            target = None if intent.take_profit is None else _round_to_tick(Decimal(str(intent.take_profit)), tick)
+        except (DecimalException, ValueError):
+            log_invalid(reason or "invalid_target")
+            return
         reason = reason or validate_trade_intent(intent.direction, ref, stop, target, intent.max_bars)
         row = SignalRow(
             signal_id=signal_id, symbol=symbol, timeframe=self._timeframe, strategy_name=self._strategy.name,
@@ -649,7 +666,7 @@ class PaperTradingService:
             take_profit=target, max_bars=intent.max_bars,
             expiry_ms=None if intent.max_bars is None else created_ms + intent.max_bars * self._bar_ms,
             confidence=float(intent.confidence), rationale=intent.rationale[:400],
-            status=SIGNAL_REJECTED if reason else SIGNAL_NEW, reason=reason or "",
+            status=SIGNAL_INVALID if reason else SIGNAL_NEW, reason=reason or "",
         )
         await self._store.insert_signal(row)                      # write first, act second
         self._count("signals")

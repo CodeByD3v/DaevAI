@@ -19,6 +19,7 @@ from typing import Any, Protocol
 SIGNAL_NEW = "NEW"            # recorded, not yet decided
 SIGNAL_ORDERED = "ORDERED"    # an order was sent to the exchange
 SIGNAL_REJECTED = "REJECTED"  # risk or the exchange refused it (reason says why)
+SIGNAL_INVALID = "INVALID"    # new strategy intent failed protection validation, audit only
 SIGNAL_LOST = "LOST"          # was ORDERED but its pending order vanished in a restart (scored from candles)
 SIGNAL_SKIPPED = "SKIPPED"    # not acted on (e.g. a position in that symbol was already open)
 
@@ -102,7 +103,8 @@ class InMemorySignalStore:
 
     async def unresolved_signals(self, limit: int = 1000) -> list[SignalRow]:
         pending = [
-            s for sid, s in self.signals.items() if sid not in self.outcomes and s.status != SIGNAL_ORDERED
+            s for sid, s in self.signals.items()
+            if sid not in self.outcomes and s.status not in (SIGNAL_ORDERED, SIGNAL_INVALID)
         ]
         return sorted(pending, key=lambda s: s.created_ms)[:limit]
 

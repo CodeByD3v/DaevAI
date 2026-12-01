@@ -247,18 +247,22 @@ class Backtester:
 
     def _open(self, sym: str, bar: Bar, intent: TradeIntent, t: int, bar_end: int) -> _Position | None:
         cfg = self.config
-        sign = 1 if intent.direction is Direction.LONG else -1
         if len(self._positions) + self._held_slots >= cfg.max_positions:
             self._skipped["max_positions"] += 1
             return None
-        entry = self._slipped(bar.open, sign)
         reason = validate_trade_intent(intent.direction, bar.open, intent.stop_loss, intent.take_profit, intent.max_bars)
-        if reason is None and entry != bar.open:
-            reason = validate_entry_prices(intent.direction, entry, intent.stop_loss, intent.take_profit)
         if reason is not None:
             self._skipped[reason] += 1
             return None
-        stop_distance = sign * (entry - intent.stop_loss)
+        sign = 1 if intent.direction is Direction.LONG else -1
+        entry = self._slipped(float(bar.open), sign)
+        stop = float(intent.stop_loss)
+        target = None if intent.take_profit is None else float(intent.take_profit)
+        reason = validate_entry_prices(intent.direction, entry, stop, target)
+        if reason is not None:
+            self._skipped[reason] += 1
+            return None
+        stop_distance = sign * (entry - stop)
 
         sized = size_position(
             self._equity(), self._used_margin() + self._held_margin, entry, stop_distance, self._limits,
@@ -274,7 +278,7 @@ class Backtester:
         self._balance -= fee
         pos = _Position(
             symbol=sym, sign=sign, quantity=quantity, entry_price=entry, entry_time_ms=t,
-            stop=intent.stop_loss, target=intent.take_profit, max_bars=intent.max_bars,
+            stop=stop, target=target, max_bars=intent.max_bars,
             margin=margin, liq_price=liq, entry_fee=fee, risk_amount=risk_amount,
             rationale=intent.rationale, last_funding_ms=t, last_close=entry,
         )

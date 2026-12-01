@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 from typing import Any
 
@@ -102,6 +103,64 @@ async def test_order_is_idempotent_on_order_id():
     await px(ex, "100", clock.t + 1)
     assert ex.ledger.positions["AAAUSDT"].quantity == D("1")      # filled once, not twice
     assert len(bus.of(OrderPlacedEvent)) == 1
+
+
+async def test_saves_serialize_and_stale_success_cannot_reopen_entry():
+    class Store(InMemoryStateStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = [asyncio.Event() for _ in range(4)]
+            self.release = [asyncio.Event() for _ in range(4)]
+            self.snapshots: list[dict[str, Any]] = []
+
+        async def save(self, data):
+            idx = len(self.snapshots)
+            self.snapshots.append(data)
+            self.started[idx].set()
+            await self.release[idx].wait()
+            if idx == 1:
+                raise OSError("second write fails")
+            await super().save(data)
+
+    store = Store()
+    ex, _, clock = make(store=store)
+    await px(ex, "100", clock.t)
+    tasks = []
+
+    async def request(balance):
+        ex.ledger.balance = D(balance)
+        await ex.persist()
+
+    try:
+        tasks.append(asyncio.create_task(request("9999")))
+        await asyncio.wait_for(store.started[0].wait(), 2)
+        tasks.append(asyncio.create_task(request("9998")))
+        await asyncio.sleep(0)
+        assert not store.started[1].is_set()
+        store.release[0].set()
+        await asyncio.wait_for(store.started[1].wait(), 2)
+        assert (await ex.place_order(order("dirty"))).status == REJECTED
+        store.release[1].set()
+        await tasks[-1]
+        assert not ex.persist_ok
+
+        tasks.append(asyncio.create_task(request("9997")))
+        await asyncio.wait_for(store.started[2].wait(), 2)
+        tasks.append(asyncio.create_task(request("9996")))
+        await asyncio.sleep(0)
+        store.release[2].set()
+        await asyncio.wait_for(store.started[3].wait(), 2)
+        assert not ex.persist_ok
+        assert (await ex.place_order(order("still-degraded"))).status == REJECTED
+        store.release[3].set()
+        await asyncio.gather(*tasks)
+        assert ex.persist_ok
+        assert await store.load() == ex.ledger.to_dict()
+        assert (await ex.place_order(order("recovered"))).status == NEW
+    finally:
+        for signal in store.release:
+            signal.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.parametrize("exit_reason", [STOP, TARGET, EXPIRED])
@@ -223,6 +282,19 @@ async def test_liquidation_loses_at_most_the_margin():
     assert closed.reason == "LIQUIDATED" and closed.exit_price == D("100") * (1 - (D("0.1") - D("0.005")))
     assert closed.net_pnl >= -margin
     assert ex.ledger.balance == D("10000") + closed.net_pnl
+
+
+async def test_liquidation_remains_operational_when_state_saves_keep_failing():
+    class Store(InMemoryStateStore):
+        async def save(self, data):
+            raise OSError("store unavailable")
+
+    ex, bus, clock = make(store=Store())
+    await open_long(ex, clock, stop="50", lev=10)
+    assert not ex.persist_ok
+    await px(ex, "80", clock.t + 2)
+    assert not ex.ledger.positions and not ex.persist_ok
+    assert [e.reason for e in bus.of(PositionClosedEvent)] == ["LIQUIDATED"]
 
 
 async def test_partial_fills_across_price_updates():
