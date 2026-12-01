@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,15 +13,17 @@ import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import paper.service as paper_module
 from core.config import get_config
 from core.database import Database
-from execution.base import NEW, REJECTED
+from execution.base import NEW, REJECTED, STOP
 from execution.events import OrderFailedEvent, PositionClosedEvent
 from paper.store import SIGNAL_INVALID, SIGNAL_REJECTED
 from storage.models import PaperStateRecord, SignalRecord
 from storage.paper_store import PostgresSignalStore, PostgresStateStore
 from tests.test_paper_exchange import make, open_long, order, px, spec
 from tests.test_paper_resolver import sig
+from tests.test_paper_service import World, long_intent
 
 pytestmark = pytest.mark.skipif(
     os.getenv("DAEVAI_RUN_DB_TESTS") != "1",
@@ -34,6 +37,51 @@ class _ShortLockTimeout(Database):
         async with super().session() as session:
             await session.execute(text("SET LOCAL lock_timeout = '100ms'"))
             yield session
+
+
+async def test_last_position_save_recovers_automatically_after_postgres_unlock(monkeypatch):
+    db = _ShortLockTimeout(get_config().resolved_database_url)
+    await db.start()
+    key = uuid4().hex
+    store = PostgresStateStore(db, key)
+    monkeypatch.setattr(paper_module, "_PERSIST_RETRY_INTERVAL_S", 0.02, raising=False)
+    world = World({("AAAUSDT", 0): long_intent()}, symbols=("AAAUSDT", "BBBUSDT"), store=store)
+    try:
+        await world.start()
+        await world.price("AAAUSDT", 100)
+        await world.candle("AAAUSDT", 0, 100)
+        await world.price("AAAUSDT", 100)
+        before = await store.load()
+        assert before is not None and len(before["positions"]) == 1
+        await world.price("BBBUSDT", 100)
+        pending = order("pending", symbol="BBBUSDT")
+        assert (await world.exchange.place_order(pending)).status == NEW
+
+        async with db.session() as locker:
+            await locker.execute(
+                select(PaperStateRecord.key).where(PaperStateRecord.key == key).with_for_update()
+            )
+            await world.price("AAAUSDT", 94)
+            assert [e.reason for e in world.closed] == [STOP]
+            assert not world.exchange.ledger.positions and not world.exchange.persist_ok
+            assert not world.exchange.pending_entry_count() and await store.load() == before
+            assert (await world.exchange.place_order(order("blocked", symbol="BBBUSDT"))).status == REJECTED
+            revision = world.exchange._ledger_revision
+
+        # No further candle, price, order, or manual persistence call drives recovery.
+        async with asyncio.timeout(2):
+            while not world.exchange.persist_ok:
+                await asyncio.sleep(0.01)
+        assert await store.load() == world.exchange.ledger.to_dict()
+        assert world.exchange._saved_revision == world.exchange._ledger_revision == revision
+        assert (await world.exchange.place_order(pending)).status == REJECTED
+        assert not world.exchange.pending_entry_count()
+        assert (await world.exchange.place_order(order("healthy", symbol="BBBUSDT"))).status == NEW
+    finally:
+        await world.service.stop()
+        async with db.session() as session:
+            await session.execute(delete(PaperStateRecord).where(PaperStateRecord.key == key))
+        await db.stop()
 
 
 async def test_postgres_save_lock_failure_preserves_liquidation_and_requires_current_save():

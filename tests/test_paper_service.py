@@ -699,6 +699,62 @@ async def test_health_goes_red_when_state_saving_fails():
     assert not (await w.service.health()).healthy
 
 
+async def test_persistence_retry_times_out_and_shutdown_cancels_active_attempt(monkeypatch):
+    import paper.service as paper_module
+
+    monkeypatch.setattr(paper_module, "_PERSIST_RETRY_INTERVAL_S", 0.02)
+    monkeypatch.setattr(paper_module, "_PERSIST_RETRY_MAX_INTERVAL_S", 0.04)
+    monkeypatch.setattr(paper_module, "_PERSIST_RETRY_TIMEOUT_S", 0.05)
+
+    class Store(InMemoryStateStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_next = False
+            self.stall = False
+            self.writes = 0
+            self.attempts = 0
+            self.canceled = 0
+            self.second_attempt = asyncio.Event()
+
+        async def save(self, data):
+            self.writes += 1
+            if self.fail_next:
+                self.fail_next, self.stall = False, True
+                raise OSError("close snapshot failed")
+            if self.stall:
+                self.attempts += 1
+                if self.attempts == 2:
+                    self.second_attempt.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    self.canceled += 1
+            await super().save(data)
+
+    store = Store()
+    w = World({("AAAUSDT", 0): long_intent()}, store=store)
+    try:
+        await w.start()
+        await w.price("AAAUSDT", 100)
+        await w.candle("AAAUSDT", 0, 100)
+        await w.price("AAAUSDT", 100)
+        writes = store.writes
+        await asyncio.sleep(0.06)
+        assert store.writes == writes  # healthy ticks never write
+        store.fail_next = True
+        await w.price("AAAUSDT", 94)
+        revision = w.exchange._ledger_revision
+        await asyncio.wait_for(store.second_attempt.wait(), 2)
+        assert store.canceled == 1 and not w.exchange.persist_ok
+        assert w.exchange.stats["persistence_failures"] == 2
+        task = w.service._persistence_retry_task
+        await asyncio.wait_for(w.service.stop(), 2)
+        assert task is not None and task.cancelled() and store.canceled == 2
+        assert w.exchange._ledger_revision == revision
+    finally:
+        await w.service.stop()
+
+
 async def test_a_burst_of_signals_from_one_candle_close_respects_the_position_cap():
     syms = tuple(f"S{i:02d}USDT" for i in range(12))
     w = World({(s, 0): long_intent() for s in syms}, symbols=syms, limits=RiskLimits(leverage=5, max_positions=3))

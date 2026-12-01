@@ -564,11 +564,20 @@ class PaperExchange:
         self._mark_ledger_dirty()
         await self._persist()
 
+    async def retry_persistence(self, *, timeout: float) -> bool:
+        """Retry unchanged state when needed. Return whether work is still outstanding."""
+        if self._store is None or (self.persist_ok and self._saved_revision == self._ledger_revision):
+            return False
+        if self._save_lock.locked():
+            return True  # Let the active writer finish before trying again.
+        await self._persist(timeout=timeout)
+        return not self.persist_ok or self._saved_revision != self._ledger_revision
+
     def _mark_ledger_dirty(self) -> None:
         if self._store is not None:
             self._ledger_revision += 1
 
-    async def _persist(self) -> None:
+    async def _persist(self, *, timeout: float | None = None) -> None:
         if self._store is None:
             return
         canceled: list[_PaperOrder] = []
@@ -579,7 +588,8 @@ class PaperExchange:
             try:
                 # Ledger metadata is mutable. Take a detached current snapshot
                 # inside the lock so a queued writer cannot regress storage.
-                await self._store.save(deepcopy(self.ledger.to_dict()))
+                async with asyncio.timeout(timeout):
+                    await self._store.save(deepcopy(self.ledger.to_dict()))
             except Exception:
                 self.persist_ok = False
                 self.stats["persistence_failures"] += 1

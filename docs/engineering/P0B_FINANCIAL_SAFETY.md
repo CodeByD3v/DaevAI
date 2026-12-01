@@ -67,6 +67,32 @@ ordinary and legacy candidates. Both checks use isolated disposable data.
 - Scoped Ruff and MyPy (`--explicit-package-bases`): **passed** for all 13
   changed Python files. `git diff --check` passed.
 
+## B-R05 automatic persistence retry
+
+Review head `b25c896f55c58a4869e4492012fe20c77257ea67` was accepted for
+B-R01 through B-R04. The new PostgreSQL regression reproduced the remaining
+stall on that head. A row lock caused the final STOP exit's ledger save to
+time out. After the lock was released, the portfolio was empty and persistence
+stayed degraded until the regression's two-second observation timeout.
+
+The paper service now owns one retry task. Its poll starts at 15 seconds,
+doubles while a save still needs attention, and caps at 120 seconds. Healthy
+polls do not write. A retry defers to an active writer and bounds its own store
+call to 10 seconds. It uses the existing serialized snapshot writer without
+incrementing the ledger revision. The service cancels and awaits the task on
+shutdown.
+
+With the correction, releasing the PostgreSQL lock is enough to commit the
+unchanged empty snapshot and reopen entries. The test verifies that the old
+entry remains canceled and recovery requires no new mark, trade, manual save,
+or restart. A second regression covers a stalled retry, its timeout, and
+shutdown during the next attempt.
+
+The full PostgreSQL-enabled suite passed **637 tests in 35.35 s** against
+the existing disposable PostgreSQL 18.6 database at `f4a1c9d2e730`.
+Scoped Ruff and MyPy passed for all four changed Python files, and
+`git diff --check` passed.
+
 ## Remaining limits
 
 The lock and revisions coordinate writers in one paper exchange process. They

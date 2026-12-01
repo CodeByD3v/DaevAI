@@ -66,6 +66,9 @@ from strategy.validate import is_finite_price, validate_trade_intent
 log = get_logger(__name__)
 
 _BAR_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
+_PERSIST_RETRY_INTERVAL_S = 15.0
+_PERSIST_RETRY_MAX_INTERVAL_S = 120.0
+_PERSIST_RETRY_TIMEOUT_S = 10.0
 
 
 @dataclass(slots=True)
@@ -138,6 +141,7 @@ class PaperTradingService:
         self._warmup_reload = warmup_reload
         self._reload_task: asyncio.Task[None] | None = None
         self._reload_poll_task: asyncio.Task[None] | None = None
+        self._persistence_retry_task: asyncio.Task[None] | None = None
         self._reload_pending: set[str] = set()
         self._reload_after: dict[str, int] = {}
         self._strategy_revision: dict[str, object] = {}
@@ -192,19 +196,31 @@ class PaperTradingService:
         self._bus.subscribe(OrderFailedEvent, self.on_order_failed)
         self._bus.subscribe(PositionClosedEvent, self.on_position_closed)
         self._started = True
+        self._persistence_retry_task = asyncio.create_task(self._poll_persistence(), name="paper-persistence-retry")
         if self._warmup_reload is not None and self._active_universe is not None:
             self._reload_poll_task = asyncio.create_task(self._poll_warmup(), name="paper-warmup-poll")
         log.info("paper_trading.started", timeframe=self._timeframe, restored_positions=len(self._tracked))
 
     async def stop(self) -> None:
         self._started = False
-        tasks = [task for task in (self._reload_task, self._reload_poll_task) if task is not None]
+        tasks = [
+            task for task in (self._reload_task, self._reload_poll_task, self._persistence_retry_task)
+            if task is not None
+        ]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._reload_task = self._reload_poll_task = None
+        self._persistence_retry_task = None
         self._reload_pending.clear()
+
+    async def _poll_persistence(self) -> None:
+        delay = _PERSIST_RETRY_INTERVAL_S
+        while True:
+            await asyncio.sleep(delay)
+            pending = await self._exchange.retry_persistence(timeout=_PERSIST_RETRY_TIMEOUT_S)
+            delay = min(2 * delay, _PERSIST_RETRY_MAX_INTERVAL_S) if pending else _PERSIST_RETRY_INTERVAL_S
 
     async def health(self) -> HealthStatus:
         now_ms = self._clock()
