@@ -426,7 +426,7 @@ async def test_runtime_reconcile_marks_gap_rows_recovered_or_partial(market_serv
 
     async def fake_recover(*args, **kwargs):  # type: ignore[no-untyped-def]
         windows.append(kwargs.get("window_start_ms"))
-        return next(results)
+        return {**next(results), "verified_end_ms": kwargs["window_end_ms"]}
 
     monkeypatch.setattr(service, "_recover_recent_candles", fake_recover)
 
@@ -462,7 +462,8 @@ async def test_runtime_reconcile_paginates_group_members_and_caps_long_outage(ma
     async def page(symbols, **kwargs):
         assert [s.name for s in symbols] == [names[1]]
         pages.append((kwargs["window_start_ms"], kwargs["window_end_ms"], kwargs["runtime_budget"]))
-        return {"skipped_symbols": 0, "failures": 0, "missing_rows": 0, "request_weight": 1}
+        return {"skipped_symbols": 0, "failures": 0, "missing_rows": 0, "request_weight": 1,
+                "verified_end_ms": kwargs["window_end_ms"]}
 
     service._event_bus.subscribe(StreamGapEvent, collect)
     pages = []
@@ -472,7 +473,7 @@ async def test_runtime_reconcile_paginates_group_members_and_caps_long_outage(ma
     assert service._runtime_reconcile_task is not None
     await service._runtime_reconcile_task
     assert [(a, b) for a, b, _ in pages] == [
-        (H, H + 240 * MIN), (H + 240 * MIN, H + 480 * MIN), (H + 480 * MIN, H + 600 * MIN),
+        (H, H + 240 * MIN), (H + 240 * MIN, H + 480 * MIN), (H + 480 * MIN, H + 601 * MIN),
     ]
     assert pages[1][2] == pages[0][2] - 1
     assert states == ["PARTIAL", "RECOVERED"]
@@ -511,7 +512,7 @@ async def test_runtime_continuation_retries_deduplicates_and_reports_terminal_ga
         return {
             "skipped_symbols": int(first_pass == "terminal" or (first_pass == "budget" and calls == 1)),
             "failures": int(first_pass == "temporary" and calls <= 2),
-            "missing_rows": 0, "request_weight": 1,
+            "missing_rows": 0, "request_weight": 1, "verified_end_ms": kwargs["window_end_ms"],
         }
 
     service._event_bus.subscribe(StreamGapEvent, collect)
@@ -529,6 +530,80 @@ async def test_runtime_continuation_retries_deduplicates_and_reports_terminal_ga
         "count": int(first_pass == "terminal"),
         "gaps": [{"connection_id": gap.connection_id, "started_ms": gap.started_ms}] if first_pass == "terminal" else [],
     }
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+async def test_runtime_requires_verified_coverage_of_reconnect_minute(market_service, monkeypatch, terminal):
+    from market.events import StreamGapEvent
+
+    service = market_service
+    _seed_symbols(service, count=1)
+    service._entry_handoff_complete = True
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
+    monkeypatch.setattr(market_module, "_RUNTIME_CONTINUATION_COOLDOWN_S", 0)
+    gap = _gap(started=H + 31 * MIN + 40_000)
+    reconnect_minute = H + 32 * MIN
+    calls = []
+    states = []
+
+    async def collect(event: StreamGapEvent) -> None:
+        states.append(event.recovery_status)
+
+    async def page(*args, **kwargs):
+        calls.append((kwargs["window_start_ms"], kwargs["window_end_ms"]))
+        verified_end = reconnect_minute if terminal or len(calls) == 1 else reconnect_minute + MIN
+        return {"skipped_symbols": 0, "failures": 0, "missing_rows": 0, "request_weight": 0,
+                "verified_end_ms": verified_end}
+
+    service._event_bus.subscribe(StreamGapEvent, collect)
+    monkeypatch.setattr(service, "_recover_recent_candles", page)
+    await service._on_stream_gap(gap)
+    assert service._runtime_reconcile_task is not None
+    await service._runtime_reconcile_task
+    assert states == (["PARTIAL"] * 4 if terminal else ["PARTIAL", "RECOVERED"])
+    assert calls == [(H + 30 * MIN, reconnect_minute + MIN)] + [
+        (reconnect_minute, reconnect_minute + MIN)
+    ] * (3 if terminal else 1)
+
+
+@pytest.mark.parametrize("capped", [False, True])
+async def test_later_reconnect_slides_same_batch_with_bounded_wait(market_service, monkeypatch, capped):
+    import asyncio
+
+    from market.events import StreamGapEvent
+
+    service = market_service
+    _seed_symbols(service, count=1)
+    service._entry_handoff_complete = True
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0.30)
+    monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_MAX_DEBOUNCE_S", 0.35 if capped else 1, raising=False)
+    calls = []
+    states = []
+
+    async def collect(event: StreamGapEvent) -> None:
+        states.append(event.recovery_status)
+
+    async def page(*args, **kwargs):
+        calls.append(loop.time())
+        return {"skipped_symbols": 0, "failures": 0, "missing_rows": 0, "request_weight": 0,
+                "verified_end_ms": kwargs["window_end_ms"]}
+
+    service._event_bus.subscribe(StreamGapEvent, collect)
+    monkeypatch.setattr(service, "_recover_recent_candles", page)
+    first = loop.time()
+    await service._on_stream_gap(_gap("group-1"))
+    await asyncio.sleep(0.18)
+    later = loop.time()
+    await service._on_stream_gap(_gap("group-2", started=H + 25 * MIN))
+    assert service._runtime_reconcile_task is not None
+    await asyncio.wait_for(service._runtime_reconcile_task, 2)
+    assert len(calls) == 1 and states == ["RECOVERED", "RECOVERED"]
+    if capped:
+        assert calls[0] - first >= 0.34
+        assert calls[0] - later < 0.29
+    else:
+        assert calls[0] - later >= 0.29
 
 
 @pytest.mark.parametrize("during_cooldown", [False, True])
@@ -572,7 +647,7 @@ async def test_market_shutdown_cancels_inflight_runtime_repair(market_service, m
     assert not service._pending_runtime_gaps
 
 
-@pytest.mark.parametrize("mode", ["verified", "write_failure", "exhausted", "incomplete_aggregate"])
+@pytest.mark.parametrize("mode", ["verified", "write_failure", "exhausted", "incomplete_aggregate", "settlement"])
 async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_aggregate(
     market_service, monkeypatch, mode,
 ):
@@ -610,7 +685,8 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
     missing = H + 23 * MIN
     monkeypatch.setattr(market_module.time, "time", lambda: now / 1000)
     monkeypatch.setattr(market_module, "_RUNTIME_RECONCILE_SETTLE_S", 0)
-    monkeypatch.setattr(market_module, "_RUNTIME_MAX_PASSES", 1)
+    monkeypatch.setattr(market_module, "_RUNTIME_MAX_PASSES", 2 if mode == "settlement" else 1)
+    monkeypatch.setattr(market_module, "_RUNTIME_CONTINUATION_COOLDOWN_S", 0)
     monkeypatch.setattr(market_module, "_PRIORITY_RECOVERY_WEIGHT_CEILING", 0 if mode == "exhausted" else 3)
     monkeypatch.setattr(market_module, "_MAX_STARTUP_RECOVERY_WEIGHT", 0 if mode == "exhausted" else 3)
     service._recovery_stats = {"status": "PARTIAL", "missing_rows": 1}
@@ -619,6 +695,7 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
     published = []
     statuses = []
     repaired = []
+    requests = []
 
     async def candle(event: CandleClosedEvent) -> None:
         published.append(event)
@@ -627,7 +704,11 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
         repaired.append(event.timeframe)
 
     async def status(event: StreamGapEvent) -> None:
+        nonlocal now
         statuses.append(event.recovery_status)
+        if mode == "settlement" and event.recovery_status == "PARTIAL":
+            assert not requests  # the reconnect-ending minute was not yet settled
+            now = H + 65 * MIN
 
     service._event_bus.subscribe(CandleClosedEvent, candle)
     service._event_bus.subscribe(CandleHistoryRepairedEvent, proof)
@@ -644,11 +725,11 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
         for t in range(H, H + 60 * MIN, MIN) if t not in omitted
     ]
     upsert = repository.upsert_candles
-    requests = []
 
     async def rest_get(path, params=None, weight=1):
         requests.append(weight)
-        assert params["startTime"] == params["endTime"] == missing
+        assert params["startTime"] == missing
+        assert params["endTime"] == (missing if mode == "settlement" else missing + MIN)
         if mode == "verified":
             # The live socket can commit this minute after the gap read but
             # before REST returns. Authoritative precedence still applies.
@@ -686,8 +767,11 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
             await upsert(session, [*minutes, *initial])
         if mode == "write_failure":
             monkeypatch.setattr(repository, "upsert_candles", fail_write)
+        if mode == "settlement":
+            now = missing + MIN + 30_000  # closed only 30 seconds ago
+        ended = missing + 30_000 if mode == "settlement" else missing + MIN
         service._pending_runtime_gaps = [_gap().model_copy(update={
-            "affected_symbols": (name,), "ended_ms": missing + MIN,
+            "affected_symbols": (name,), "ended_ms": ended,
         })]
         await service._run_runtime_reconcile()
         async with db.session() as session:
@@ -697,8 +781,9 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
             )
         assert len([e for e in published if e.timeframe == "1h"]) == 1
         assert service._recovery_stats == {"status": "PARTIAL", "missing_rows": 1}
-        if mode == "verified":
-            assert statuses == ["RECOVERED"] and len(stored) == 1 and "1h" in repaired
+        if mode in {"verified", "settlement"}:
+            assert statuses == (["PARTIAL", "RECOVERED"] if mode == "settlement" else ["RECOVERED"])
+            assert len(stored) == 1 and "1h" in repaired
             assert stored[0].provenance == "REST_BACKFILL" and stored[0].close == Decimal(2)
             assert rows[0].quality == "COMPLETE" and rows[0].received_count == 60 and rows[0].recovered
             assert service._recovery_priority_unrecovered == set()
@@ -737,7 +822,9 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
             assert statuses == ["PARTIAL"] and not stored and not repaired
             assert rows[0].quality == "INCOMPLETE"
             assert service._recovery_priority_unrecovered == {name}
-        assert len(requests) == {"verified": 1, "write_failure": 2, "exhausted": 0, "incomplete_aggregate": 1}[mode]
+        assert len(requests) == {
+            "verified": 1, "write_failure": 2, "exhausted": 0, "incomplete_aggregate": 1, "settlement": 1,
+        }[mode]
     finally:
         async with db.session() as session:
             await session.execute(delete(CandleRecord).where(CandleRecord.symbol == name))

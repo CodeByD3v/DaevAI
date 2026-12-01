@@ -96,10 +96,10 @@ _STARTUP_HANDOFF_RESERVE_WEIGHT = 250
 # risking an IP ban. Every other symbol stays inside the smaller budget above.
 _PRIORITY_RECOVERY_WEIGHT_CEILING = 2_500
 # A runtime kline reconnect loses the minutes closed while the socket was down, and
-# nothing replays them. Wait this long after the last reconnect (so every dropped group
-# is back and the storage flush has caught up), then REST-fill the missing minutes
-# before the aggregator's stale-bar grace (5 min) expires.
+# nothing replays them. Settle after the latest reconnect, with a cap for busy batches.
 _RUNTIME_RECONCILE_SETTLE_S = 150.0
+_RUNTIME_RECONCILE_MAX_DEBOUNCE_S = 300.0
+_RUNTIME_CLOSED_MINUTE_SETTLE_MS = 60_000
 # The newest closed minutes may still be waiting in the storage batch; treating them as
 # missing would re-publish minutes the live stream already delivered.
 _RUNTIME_RECONCILE_FLUSH_LAG_MINUTES = 2
@@ -175,6 +175,9 @@ class MarketService:
         self._startup_deficiencies_recorded = False
         self._pending_runtime_gaps: list[StreamGapEvent] = []
         self._runtime_reconcile_task: asyncio.Task[None] | None = None
+        self._runtime_pending_since: float | None = None
+        self._runtime_latest_reconnect = 0.0
+        self._runtime_reconnect_arrived = asyncio.Event()
         self._startup_recheck_offset = 0
         self._startup_recheck_next: dict[str, int] = {}
         self._runtime_inflight: set[tuple[str, int]] = set()
@@ -384,6 +387,8 @@ class MarketService:
             await asyncio.gather(task, return_exceptions=True)
         self._runtime_reconcile_task = None
         self._pending_runtime_gaps.clear()
+        self._runtime_pending_since = None
+        self._runtime_reconnect_arrived.clear()
         self._runtime_inflight.clear()
         self._runtime_finished.clear()
         self._runtime_terminal_count = 0
@@ -1010,7 +1015,12 @@ class MarketService:
             log.warning("market_service.runtime_gap_queue_full", connection_id=event.connection_id,
                         started_ms=event.started_ms)
             return  # StorageService retains the original UNRESOLVED record.
+        now = asyncio.get_running_loop().time()
+        if not self._pending_runtime_gaps:
+            self._runtime_pending_since = now
+        self._runtime_latest_reconnect = now
         self._pending_runtime_gaps.append(event)
+        self._runtime_reconnect_arrived.set()
         task = self._runtime_reconcile_task
         if task is None or task.done():
             self._runtime_reconcile_task = asyncio.create_task(
@@ -1028,23 +1038,38 @@ class MarketService:
         deferred: list[_RuntimeRecoveryBatch] = []
         loop = asyncio.get_running_loop()
         while self._pending_runtime_gaps or deferred:
-            if deferred and deferred[0].ready_at <= loop.time():
+            now = loop.time()
+            if deferred and deferred[0].ready_at <= now:
                 batch = deferred.pop(0)
-            elif self._pending_runtime_gaps:
-                # Debounce: wait for the other dropped groups and the storage flush.
-                await asyncio.sleep(_RUNTIME_RECONCILE_SETTLE_S)
+            else:
+                pending_ready = float("inf")
+                if self._pending_runtime_gaps:
+                    if self._runtime_pending_since is None:
+                        self._runtime_pending_since = self._runtime_latest_reconnect = now
+                    pending_ready = min(
+                        self._runtime_latest_reconnect + _RUNTIME_RECONCILE_SETTLE_S,
+                        self._runtime_pending_since + _RUNTIME_RECONCILE_MAX_DEBOUNCE_S,
+                    )
+                ready = min(pending_ready, deferred[0].ready_at if deferred else float("inf"))
+                if ready > now:
+                    # Wake on a newly accepted reconnect and recompute the deadline.
+                    self._runtime_reconnect_arrived.clear()
+                    try:
+                        await asyncio.wait_for(self._runtime_reconnect_arrived.wait(), timeout=ready - now)
+                    except TimeoutError:
+                        pass
+                    continue
                 batch = _RuntimeRecoveryBatch(self._pending_runtime_gaps)
                 self._pending_runtime_gaps = []
+                self._runtime_pending_since = None
                 self._runtime_inflight.update((gap.connection_id, gap.started_ms) for gap in batch.gaps)
-            else:
-                await asyncio.sleep(max(0, deferred[0].ready_at - loop.time()))
-                continue
             batch.passes += 1
             gaps = batch.gaps
             window_start = min(gap.started_ms for gap in gaps) // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS
             window_start = max(0, window_start - _CANDLE_INTERVAL_MS)
-            end_ms = max(gap.ended_ms or gap.timestamp_ms for gap in gaps)
-            end_ms = end_ms // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS
+            reconnect_ms = max(gap.ended_ms if gap.ended_ms is not None else gap.timestamp_ms for gap in gaps)
+            # The minute containing the reconnect is required even at an exact minute boundary.
+            end_ms = (reconnect_ms // _CANDLE_INTERVAL_MS + 1) * _CANDLE_INTERVAL_MS
             end_ms = max(window_start + _CANDLE_INTERVAL_MS, end_ms)
             known_names = {name for gap in gaps for name in gap.affected_symbols}
             known_symbols = {symbol.name: symbol for symbol in self._symbol_registry.all()}
@@ -1083,7 +1108,12 @@ class MarketService:
                 if result is None or result["skipped_symbols"] or result["failures"] or result["missing_rows"]:
                     clean = False
                     break
-                cursor = page_end
+                verified_end = result.get("verified_end_ms", cursor)
+                if cursor < verified_end <= page_end and verified_end % _CANDLE_INTERVAL_MS == 0:
+                    cursor = verified_end
+                if cursor < page_end:
+                    clean = False
+                    break  # The remaining minutes still need to close or settle in storage.
             clean = clean and cursor == end_ms
             terminal = not clean and batch.passes >= _RUNTIME_MAX_PASSES
             if not clean and not terminal:
@@ -1107,7 +1137,7 @@ class MarketService:
                     log.warning("market_service.runtime_gap_status_failed", error=str(exc)[:200])
             log.info(
                 "market_service.runtime_gap_reconciled", gaps=len(gaps), status=status,
-                window_start_ms=window_start, verified_through_ms=cursor, window_end_ms=end_ms,
+                window_start_ms=window_start, verified_prefix_end_ms=cursor, window_end_ms=end_ms,
                 pass_number=batch.passes, terminal=terminal, coverage_timeframe="1m",
                 **(result or {}),
             )
@@ -1424,7 +1454,14 @@ class MarketService:
         )
         now_ms = int(time.time() * 1000)
         latest_boundary = now_ms // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS
-        if end_ms > latest_boundary or end_ms - start_ms > _FOUR_HOURS_MS:
+        if end_ms - start_ms > _FOUR_HOURS_MS:
+            return None
+        # At the debounce cap a late reconnect's final candle may still be
+        # forming or buffered. Verify the settled prefix and let the same
+        # batch's continuation check the rest later.
+        settled_boundary = (now_ms - _RUNTIME_CLOSED_MINUTE_SETTLE_MS) // _CANDLE_INTERVAL_MS * _CANDLE_INTERVAL_MS
+        end_ms = min(end_ms, settled_boundary)
+        if end_ms <= start_ms:
             return None
         by_name = {symbol.name: symbol for symbol in symbols}
         priority = [name for name in self._priority_recovery_order() if name in by_name]
@@ -1504,6 +1541,8 @@ class MarketService:
                 counts["failures"] += 1
                 log.warning("market_service.runtime_recovery_symbol_failed", symbol=name, error=str(exc)[:200])
             await asyncio.sleep(0)
+        if not (counts["skipped_symbols"] or counts["failures"] or counts["missing_rows"]):
+            counts["verified_end_ms"] = end_ms
         return counts
 
     @staticmethod

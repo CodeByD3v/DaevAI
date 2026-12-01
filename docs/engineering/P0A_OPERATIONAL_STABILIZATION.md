@@ -132,3 +132,37 @@ Final verification ran `python -m pytest tests -q --tb=short` with
 migrated to `f4a1c9d2e730`. All **590 tests passed in 34.85 s**. Scoped Ruff
 and MyPy (`--explicit-package-bases`) passed for all four changed Python
 files, and `git diff --check` passed.
+
+## V3 recovery integration
+
+Compared the supplied `market_service.py`, `test_recovery_priority.py` and
+`RECOVERY_FIXES_v3.diff` with the PR #5 implementation at `f0e9af2`
+(`ab1b357` adds only the memory update). On that baseline, both short-coverage
+regressions reported RECOVERED on the first pass and both debounce regressions
+ran on the first reconnect's timer. The tightened tests reproduced all four
+failures before changing the worker.
+
+The existing worker now waits 150 seconds after the latest accepted reconnect,
+up to 300 seconds from the first pending reconnect. It uses a monotonic clock
+for those deadlines. At the cap, a late reconnect's closing candle may still
+be buffered. The page reader only uses required minute opens whose closes
+have had at least 60 seconds to settle. Its exclusive committed coverage
+endpoint advances the cursor. The required exclusive endpoint is one minute
+after the open of the reconnect-ending minute, including when reconnect lands
+exactly on a minute boundary. A short verified prefix remains PARTIAL and uses
+the existing four-pass continuation with a 60-second cooldown.
+
+The V3 scenarios cover eventual proof after a short pass, terminal PARTIAL
+without proof, and a later reconnect extending the same batch. The additional
+cap variant checks that the sliding timer cannot extend the wait indefinitely.
+A PostgreSQL case observes a recently closed reconnect minute, verifies that
+REST is skipped until it settles, and then checks committed repair and
+finalized aggregate reconstruction. The first integration run exposed two
+fixture assertions that still expected the old REST end boundary. They were
+updated to check the reconnect minute explicitly.
+
+The final `python -m pytest tests -q --tb=short` run passed **595 tests in
+34.36 s** with PostgreSQL integration enabled. It reused the existing
+disposable localhost database at `f4a1c9d2e730`. Scoped Ruff and MyPy passed
+for `market/market_service.py` and `tests/test_recovery_priority.py`, and
+`git diff --check` passed.
