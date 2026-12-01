@@ -497,11 +497,10 @@ async def test_runtime_continuation_retries_deduplicates_and_reports_terminal_ga
     calls = 0
     statuses = []
     partial = asyncio.Event()
-    times = []
+    page_started_at = []
 
     async def collect(event: StreamGapEvent) -> None:
         statuses.append(event.recovery_status)
-        times.append(asyncio.get_running_loop().time())
         if event.recovery_status == "PARTIAL":
             partial.set()
             await service._on_stream_gap(gap)  # duplicate during continuation must not extend its limit
@@ -509,6 +508,7 @@ async def test_runtime_continuation_retries_deduplicates_and_reports_terminal_ga
     async def page(*args, **kwargs):
         nonlocal calls
         calls += 1
+        page_started_at.append(asyncio.get_running_loop().time())
         return {
             "skipped_symbols": int(first_pass == "terminal" or (first_pass == "budget" and calls == 1)),
             "failures": int(first_pass == "temporary" and calls <= 2),
@@ -520,7 +520,7 @@ async def test_runtime_continuation_retries_deduplicates_and_reports_terminal_ga
     await service._on_stream_gap(gap)
     assert service._runtime_reconcile_task is not None
     await asyncio.wait_for(service._runtime_reconcile_task, 4)
-    assert partial.is_set() and times[1] - times[0] >= 0.019
+    assert partial.is_set() and page_started_at[-1] - page_started_at[-2] >= 0.019
     assert calls == (3 if first_pass == "temporary" else 2)
     assert statuses == ["PARTIAL", "PARTIAL" if first_pass == "terminal" else "RECOVERED"]
     await service._on_stream_gap(gap)

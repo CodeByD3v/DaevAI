@@ -162,7 +162,9 @@ fixture assertions that still expected the old REST end boundary. They were
 updated to check the reconnect minute explicitly.
 
 The final `python -m pytest tests -q --tb=short` run passed **595 tests in
-34.36 s** with PostgreSQL integration enabled. It reused the existing
+37.83 s** with PostgreSQL integration enabled. A follow-up removed a timing
+assumption from the cooldown regression by measuring from the prior repair
+attempt instead of the later status event. The run reused the existing
 disposable localhost database at `f4a1c9d2e730`. Scoped Ruff and MyPy passed
 for `market/market_service.py` and `tests/test_recovery_priority.py`, and
 `git diff --check` passed.
