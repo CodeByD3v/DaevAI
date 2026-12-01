@@ -6,7 +6,7 @@ See docs/ARCHITECTURE.md §2.2.
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, JsonValue
 
 
 class HealthStatus(BaseModel):
@@ -14,6 +14,7 @@ class HealthStatus(BaseModel):
     name: str
     healthy: bool
     detail: str = ""
+    diagnostics: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class SystemHealth(BaseModel):

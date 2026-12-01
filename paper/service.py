@@ -23,6 +23,7 @@ Strategy indicator state is rebuilt by ``warm_up`` from stored candles.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -33,10 +34,11 @@ from typing import Any
 from core.events import EventBus
 from core.health import HealthStatus
 from core.logging import get_logger
-from execution.base import EXPIRED, REJECTED
+from execution.base import CANCELED, EXPIRED, REJECTED
 from execution.events import OrderFailedEvent, OrderFilledEvent, PositionClosedEvent
 from market.events import (
     CandleClosedEvent,
+    CandleHistoryRepairedEvent,
     CandleProvenance,
     CandleQuality,
     MarkPriceUpdateEvent,
@@ -98,6 +100,8 @@ class PaperTradingService:
         max_entry_age_ms: int = 120_000,
         expiry_mark_max_age_ms: int = 15_000,
         require_market_entry_readiness: bool = False,
+        active_universe: Callable[[Sequence[Symbol]], Collection[str]] | None = None,
+        warmup_reload: Callable[[list[str]], Awaitable[Mapping[str, Sequence[Bar]]]] | None = None,
     ) -> None:
         if timeframe not in _BAR_MS:
             raise ValueError(f"unsupported timeframe {timeframe!r}")
@@ -109,6 +113,10 @@ class PaperTradingService:
         self._timeframe = timeframe
         self._bar_ms = _BAR_MS[timeframe]
         self._allowed: frozenset[str] | None = None if symbols is None else frozenset(symbols)
+        self._configured_symbols = self._allowed
+        self._active_universe = active_universe
+        if active_universe is not None:
+            self._allowed = frozenset()
         self._new_id = id_factory or (lambda: uuid.uuid4().hex)
         self._clock = clock_ms or (lambda: int(time.time() * 1000))
         self._max_entry_age_ms = max(1, max_entry_age_ms)
@@ -124,6 +132,13 @@ class PaperTradingService:
         self._entry_readiness_blocked: dict[str, str] = {}
         self._entry_ready_symbols: set[str] = set()
         self._warmup_loader = warmup_loader
+        self._warmup_reload = warmup_reload
+        self._reload_task: asyncio.Task[None] | None = None
+        self._reload_poll_task: asyncio.Task[None] | None = None
+        self._reload_pending: set[str] = set()
+        self._reload_after: dict[str, int] = {}
+        self._strategy_revision: dict[str, object] = {}
+        self._candle_locks: dict[str, asyncio.Lock] = {}
         self._started = False
         self.counts: dict[str, int] = {}
 
@@ -167,16 +182,26 @@ class PaperTradingService:
         self._exchange.attach(self._bus)
         self._bus.subscribe(SymbolsRefreshedEvent, self.on_symbols)
         self._bus.subscribe(CandleClosedEvent, self.on_candle)
+        self._bus.subscribe(CandleHistoryRepairedEvent, self.on_history_repaired)
         self._bus.subscribe(MarkPriceUpdateEvent, self.on_mark_price)
         self._bus.subscribe(SymbolEntryReadinessEvent, self.on_entry_readiness)
         self._bus.subscribe(OrderFilledEvent, self.on_fill)
         self._bus.subscribe(OrderFailedEvent, self.on_order_failed)
         self._bus.subscribe(PositionClosedEvent, self.on_position_closed)
         self._started = True
+        if self._warmup_reload is not None and self._active_universe is not None:
+            self._reload_poll_task = asyncio.create_task(self._poll_warmup(), name="paper-warmup-poll")
         log.info("paper_trading.started", timeframe=self._timeframe, restored_positions=len(self._tracked))
 
     async def stop(self) -> None:
         self._started = False
+        tasks = [task for task in (self._reload_task, self._reload_poll_task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._reload_task = self._reload_poll_task = None
+        self._reload_pending.clear()
 
     async def health(self) -> HealthStatus:
         now_ms = self._clock()
@@ -197,6 +222,8 @@ class PaperTradingService:
                 mark_ms is None or mark_ms < due_ms or now_ms - mark_ms > self._expiry_mark_max_age_ms
             ):
                 self._expiry_degraded.add(symbol)
+            else:
+                self._expiry_degraded.discard(symbol)
         ok = (
             self._started
             and self._exchange.persist_ok
@@ -224,7 +251,24 @@ class PaperTradingService:
                 + ",".join(f"{symbol} ({reason})" for symbol, reason in blocked)
             )
         detail = "; ".join(details)
-        return HealthStatus(name=self.name, healthy=ok, detail=detail)
+        def sample(symbols: Collection[str]) -> dict[str, Any]:
+            return {"count": len(symbols), "symbols": sorted(symbols)[:5]}
+
+        return HealthStatus(name=self.name, healthy=ok, detail=detail, diagnostics={
+            "strategy_degradation": sample(self._strategy_degraded),
+            "market_readiness": {
+                **sample(self._entry_readiness_blocked),
+                "reasons": dict(sorted(self._entry_readiness_blocked.items())[:5]),
+            },
+            "missing_or_stale_marks": sample(unprotected),
+            "expiry_degradation": sample(self._expiry_degraded),
+            "metadata_dependency": sample(awaiting_metadata),
+            "persistence": {
+                "failing": not self._exchange.persist_ok,
+                "failures": self._exchange.stats.get("persistence_failures", 0),
+                **sample(set(self._exchange.ledger.positions) if not self._exchange.persist_ok else set()),
+            },
+        })
 
     async def ready(self) -> bool:
         return self._started
@@ -234,12 +278,7 @@ class PaperTradingService:
         for symbol, bars in bars_by_symbol.items():
             if not bars:
                 continue
-            ordered = sorted(bars, key=lambda bar: bar.open_time_ms)
-            trailing = [ordered[-1]]
-            for bar in reversed(ordered[:-1]):
-                if trailing[0].open_time_ms - bar.open_time_ms != self._bar_ms:
-                    break
-                trailing.insert(0, bar)
+            trailing = self._trailing_bars(bars)
             for bar in trailing:
                 self._strategy.on_bar(symbol, bar)
             self._last_strategy_bar_open_ms[symbol] = trailing[-1].open_time_ms
@@ -251,6 +290,13 @@ class PaperTradingService:
         if self._allowed is not None:
             for symbol in self._allowed - bars_by_symbol.keys():
                 self._strategy_degraded.add(symbol)
+
+    def _trailing_bars(self, bars: Sequence[Bar]) -> list[Bar]:
+        ordered = sorted(bars, key=lambda bar: bar.open_time_ms)
+        start = len(ordered) - 1
+        while start > 0 and ordered[start].open_time_ms - ordered[start - 1].open_time_ms == self._bar_ms:
+            start -= 1
+        return ordered[max(0, start):]
 
     # ── event handlers ──────────────────────────────────────────────────────
 
@@ -264,6 +310,10 @@ class PaperTradingService:
         held = sorted(self._exchange.ledger.positions)
         return tuple(dict.fromkeys([*held, *sorted(self._allowed)]))
 
+    def entry_symbols(self) -> tuple[str, ...] | None:
+        """Active entry scope for recovery health, independent of held positions."""
+        return None if self._allowed is None else tuple(self._allowed)
+
     def restrict_to(self, names: frozenset[str]) -> None:
         """Trade only these symbols, on top of any symbols given at construction."""
         self._allowed = names if self._allowed is None else self._allowed & names
@@ -273,10 +323,42 @@ class PaperTradingService:
         for s in event.symbols:
             if s.is_active:
                 self._specs[s.name] = s
+        if self._active_universe is None:
+            return
+        active = {s.name for s in event.symbols if s.is_active}
+        eligible = active.intersection(self._active_universe(event.symbols))
+        if self._configured_symbols is not None:
+            eligible.intersection_update(self._configured_symbols)
+        previous = self._allowed or frozenset()
+        self._allowed = frozenset(eligible)
+        reset = getattr(self._strategy, "reset", None)
+        for symbol in previous - eligible:
+            self._entry_ready_symbols.discard(symbol)
+            self._entry_readiness_blocked.pop(symbol, None)
+            if callable(reset):
+                reset(symbol)
+                self._strategy_unrebuildable.discard(symbol)
+            elif symbol in self._last_strategy_bar_open_ms:
+                self._strategy_unrebuildable.add(symbol)
+            self._strategy_degraded.discard(symbol)
+            self._strategy_contiguous_bars.pop(symbol, None)
+            self._last_strategy_bar_open_ms.pop(symbol, None)
+            self._strategy_revision.pop(symbol, None)
+            self._reload_pending.discard(symbol)
+            self._reload_after.pop(symbol, None)
+        self._specs = {s.name: s for s in event.symbols if s.name in eligible}
+        for symbol in eligible - previous:
+            self._strategy_degraded.add(symbol)
+            if self._require_market_entry_readiness:
+                self._entry_readiness_blocked[symbol] = "market_readiness_unknown"
+            self._queue_reload(symbol, verified=True)
+        await self._exchange.cancel_entries_for_removed_symbols(previous - eligible)
 
     async def on_entry_readiness(self, event: SymbolEntryReadinessEvent) -> None:
         """Apply MarketService's per-symbol startup gate to new entries only."""
         symbol = event.symbol.strip().upper()
+        if not self._is_allowed(symbol):
+            return
         if event.ready:
             self._entry_ready_symbols.add(symbol)
             self._entry_readiness_blocked.pop(symbol, None)
@@ -295,7 +377,16 @@ class PaperTradingService:
         if event.timeframe != self._timeframe:
             return
         symbol = event.symbol.strip().upper()
+        if not self._is_allowed(symbol) and symbol not in self._tracked:
+            return
+        lock = self._candle_locks.setdefault(symbol, asyncio.Lock())
+        async with lock:
+            await self._process_candle(symbol, event)
+
+    async def _process_candle(self, symbol: str, event: CandleClosedEvent) -> None:
         await self._count_bar(symbol, event.open_time_ms)
+        if self._is_allowed(symbol):
+            self._strategy_revision[symbol] = object()
         if event.quality is not CandleQuality.COMPLETE:
             self._count("rejected_data_quality")
             log.warning("paper_trading.candle_rejected", symbol=event.symbol, timeframe=event.timeframe,
@@ -305,6 +396,7 @@ class PaperTradingService:
                 previous = self._last_strategy_bar_open_ms.get(symbol)
                 if previous is None or event.open_time_ms > previous:
                     self._invalidate_strategy(symbol, "non_complete_candle")
+                    self._queue_reload(symbol)
             return
         if not self._is_allowed(symbol):
             return
@@ -340,6 +432,7 @@ class PaperTradingService:
                 self._count("strategy_continuity_restored")
         else:
             self._strategy_degraded.add(symbol)
+            self._queue_reload(symbol)
         if recovered:
             if intent is not None:
                 self._count("recovered_intents_discarded")
@@ -376,6 +469,70 @@ class PaperTradingService:
             )
             return
         await self._act_on_intent(symbol, bar, intent)
+
+    async def on_history_repaired(self, event: CandleHistoryRepairedEvent) -> None:
+        if event.timeframe == self._timeframe and event.symbol in self._strategy_degraded:
+            self._queue_reload(event.symbol, verified=True)
+
+    async def _poll_warmup(self) -> None:
+        # Storage batches and operator repairs can commit after the candle
+        # handler's first query. Recheck a bounded, least-recently-tried batch.
+        while True:
+            await asyncio.sleep(60)
+            ready = sorted(self._strategy_degraded - self._reload_pending,
+                           key=lambda symbol: (self._reload_after.get(symbol, 0), symbol))
+            for symbol in ready[:20]:
+                self._queue_reload(symbol)
+
+    def _queue_reload(self, symbol: str, *, verified: bool = False) -> None:
+        if not self._started or self._warmup_reload is None or not self._is_allowed(symbol):
+            return
+        if not verified and self._reload_after.get(symbol, 0) > self._clock():
+            return
+        self._reload_pending.add(symbol)
+        if self._reload_task is None or self._reload_task.done():
+            self._reload_task = asyncio.create_task(self._reload_history(), name="paper-warmup-reload")
+
+    async def _reload_history(self) -> None:
+        loader = self._warmup_reload
+        reset = getattr(self._strategy, "reset", None)
+        if loader is None or not callable(reset):
+            self._reload_pending.clear()
+            return
+        while self._reload_pending:
+            symbols = sorted(self._reload_pending)[:20]
+            self._reload_pending.difference_update(symbols)
+            revisions = {s: self._strategy_revision.setdefault(s, object()) for s in symbols}
+            for symbol in symbols:
+                self._reload_after[symbol] = self._clock() + 60_000
+            try:
+                bars = await asyncio.wait_for(loader(symbols), timeout=10)
+            except Exception as exc:  # noqa: BLE001  # a failed read leaves the symbol degraded
+                log.warning("paper_trading.warmup_reload_failed", count=len(symbols), error=str(exc)[:200])
+                continue
+            latest_open = self._clock() // self._bar_ms * self._bar_ms - self._bar_ms
+            for symbol in symbols:
+                async with self._candle_locks.setdefault(symbol, asyncio.Lock()):
+                    if (
+                        not self._is_allowed(symbol) or symbol not in self._strategy_degraded
+                        or self._strategy_revision.get(symbol) is not revisions[symbol]
+                    ):
+                        continue
+                    trailing = self._trailing_bars(bars.get(symbol, ()))
+                    if (
+                        len(trailing) < self._strategy_warmup_bars or trailing[-1].open_time_ms != latest_open
+                        or self._last_strategy_bar_open_ms.get(symbol, -1) > latest_open
+                    ):
+                        continue
+                    reset(symbol)
+                    self._strategy_unrebuildable.discard(symbol)
+                    for bar in trailing:
+                        self._strategy.on_bar(symbol, bar)
+                    self._last_strategy_bar_open_ms[symbol] = latest_open
+                    self._strategy_contiguous_bars[symbol] = len(trailing)
+                    self._strategy_degraded.discard(symbol)
+                    self._count("strategy_warmup_reloaded")
+            await asyncio.sleep(0)
 
     @property
     def _strategy_warmup_bars(self) -> int:
@@ -502,12 +659,21 @@ class PaperTradingService:
             self._count(f"rejected_{verdict.reason}")
             return
 
+        if not self._is_allowed(symbol) or (
+            self._require_market_entry_readiness and symbol not in self._entry_ready_symbols
+        ):
+            await self._store.update_signal_status(signal_id, SIGNAL_SKIPPED, "entry_eligibility_changed")
+            return
         self._tracked[symbol] = _Tracked(signal_id=signal_id, max_bars=intent.max_bars)
         ack = await self._exchange.place_order(Order(
             order_id=signal_id, symbol=symbol, direction=intent.direction, quantity=verdict.quantity,
             order_type="MARKET", leverage=verdict.leverage, stop_loss=stop, take_profit=target,
         ))
-        if ack.status == REJECTED:
+        if ack.status in (CANCELED, REJECTED):
+            # Canceling the remainder of a partially filled entry retains its position.
+            if ack.filled_quantity > 0:
+                await self._store.update_signal_status(signal_id, SIGNAL_ORDERED)
+                return
             self._tracked.pop(symbol, None)                       # on_order_failed already recorded why
             return
         await self._store.update_signal_status(signal_id, SIGNAL_ORDERED)

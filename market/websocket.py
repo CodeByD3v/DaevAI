@@ -111,8 +111,11 @@ class _StreamGapTracker:
         self.started_ms: int | None = None
         self.reason = ""
         self.recorded = 0
+        self.kline_symbols: tuple[str, ...] = ()
+        self.affected_symbols: set[str] = set()
 
     def open(self, reason: str) -> None:
+        self.affected_symbols.update(self.kline_symbols)
         if self.started_ms is None:
             self.started_ms = int(time.time() * 1000)
             self.reason = reason[:200]
@@ -122,6 +125,8 @@ class _StreamGapTracker:
             return
         ended_ms = int(time.time() * 1000)
         started_ms, reason = self.started_ms, self.reason
+        affected_symbols = tuple(sorted(self.affected_symbols))
+        self.affected_symbols.clear()
         self.started_ms = None
         self.reason = ""
         for stream in self.streams:
@@ -139,6 +144,7 @@ class _StreamGapTracker:
                     reason=reason,
                     recoverable=recoverable,
                     recovery_status=status,
+                    affected_symbols=affected_symbols if recoverable else (),
                     timestamp_ms=ended_ms,
                 ))
                 self.recorded += 1
@@ -232,6 +238,9 @@ class _ConnectionGroup:
         if any("@kline_1m" in name for name in streams):
             categories.append("kline_1m")
         self._gap_tracker = _StreamGapTracker(event_bus, f"group-{group_id}", tuple(categories))
+        self._gap_tracker.kline_symbols = tuple(
+            name.split("@", 1)[0].upper() for name in streams if name.endswith("@kline_1m")
+        )
         self._task: asyncio.Task[None] | None = None
         self._connected = False
         self._connected_at: float = 0.0
@@ -322,6 +331,9 @@ class _ConnectionGroup:
             return set()
 
         self._streams = [s for s in self._streams if s not in stream_names]
+        self._gap_tracker.kline_symbols = tuple(
+            name.split("@", 1)[0].upper() for name in self._streams if name.endswith("@kline_1m")
+        )
 
         if self._streams:
             await self.force_reconnect(reason="streams_unsubscribed")

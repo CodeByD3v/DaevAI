@@ -1,8 +1,7 @@
 # DaevAI project memory
 
-Last updated: **2026-12-01 (Asia/Calcutta)**. Last verified implementation baseline:
-`9b8b92d4c1c70e4e9c4e900bc1644dc962a7f338`. The checkpoint below updates current
-direction and owner-reported observations; it does not advance implementation verification.
+Last updated: **2026-12-01 (Asia/Calcutta)**. Last locally verified implementation:
+`f0e9af2f1837cb1b55ff1189073fbbea3101de25` on `codex/phase-4-1-p0-a`.
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -14,9 +13,9 @@ and dated evidence before treating a historical statement as current.
 
 Recorded: **2026-12-01 (Asia/Calcutta)**.
 
-**Last verified implementation baseline:** `9b8b92d`.
-
-**Current work:** P0-A operational stabilization.
+**Current work:** P0-A local stabilization is complete and ready for final
+review in [PR #5](https://github.com/CodeByD3v/DaevAI/pull/5). The reviewed
+implementation and evidence are in the [stabilization report](engineering/P0A_OPERATIONAL_STABILIZATION.md).
 
 **Latest owner-reported production status:**
 
@@ -24,14 +23,21 @@ Recorded: **2026-12-01 (Asia/Calcutta)**.
 - Paper trading remains unhealthy.
 - Exact paper health degradation reasons require further verification.
 
-**Immediate engineering priorities:**
+**Verified P0-A handoff:**
 
-- Structured per-service health diagnostics.
-- Active paper universe separation from historical research membership.
-- Automatic warmup reconciliation without restarting.
-- Durable runtime gap recovery verification.
-- Bounded recovery retries, pagination and handoff budgets.
-- Regression and PostgreSQL integration testing.
+- Periodic health logs include bounded per-service diagnostics. Paper entry
+  eligibility follows the active exchange universe and `PAPER_SYMBOLS`.
+  Existing positions retain independent protection.
+- Degraded paper strategies can reload verified contiguous history. Committed
+  minute recovery does not grant entry readiness while the strategy timeframe
+  is incomplete or still warming up.
+- R14 periodically verifies bounded startup deficiencies against committed
+  PostgreSQL coverage, including external repairs. Priority health reflects
+  current eligibility and historical recovery evidence is preserved.
+- R17 automatically continues partial runtime repair after cooldown and
+  exposes gaps that exhaust the retry limit.
+- The final PostgreSQL-enabled suite passed **590 tests**. Scoped Ruff, MyPy
+  and `git diff --check` passed.
 
 **Next work package:** P0-B — shared trade-intent validation and fail-closed
 financial persistence.
@@ -101,6 +107,7 @@ separate runtime evidence.
 | November 17-24 | Frontend specification and React starter, terminal UI, Tauri desktop foundation, position-cap corrections, corrected baselines and engineering reviews | `d8c1dc9`, `d4a2dd1`, `d522802`, `46b1cd6` |
 | November 26-27 | Phase 4.1 P0-A candle quality, continuity and recovery hardening; review fixes; migration/rollback compatibility; research protocol | `9a80a39`, `47294c0`, `123bdc3`, `c00c485`, `6ba1367`, `6418e00`, `8f78d01` |
 | November 28-29 | Recovery priority handling, expanded tests, and runtime kline reconnect reconciliation | `8d48f7d`, `9b8b92d` |
+| December 1 | P0-A operational stabilization and final-review corrections on PR #5 | `95f962a`, `f0e9af2` |
 
 ## 4. What is implemented now
 
@@ -139,14 +146,18 @@ every collected instrument. Historical universe counts are not fixed constants.
 - **Existing positions:** retain protection across recovery and restarts. Persist
   held-bar accounting independently; expiry waits for fresh eligible mark data
   and usable symbol metadata rather than fabricating a historical fill.
-- **Priority recovery:** current code prioritizes relevant paper symbols and
-  distinguishes their readiness from aggregate market recovery health.
-- **Runtime reconnects:** `9b8b92d` queues eligible unresolved `kline_1m` group gaps
-  after startup handoff, waits 150 seconds before a reconciliation batch, excludes
-  the newest two closed minutes for storage flush lag, and publishes recovered
-  missing observations. It reports `RECOVERED` or `PARTIAL` and cancels the task
-  during shutdown. Older statements that all such gaps remain unresolved until
-  manual repair no longer fully describe the code. Partial repair still needs review.
+- **Priority recovery:** held positions and eligible paper symbols get startup
+  recovery priority, with a reserve for the post-socket handoff. Periodic
+  committed-coverage checks reconcile current bounded deficiencies without
+  rewriting the startup report. Current entry eligibility determines the
+  operational priority health scope.
+- **Runtime reconnects:** the worker batches unresolved `kline_1m` gaps after
+  handoff, scopes them to known WebSocket group members, and checks committed
+  COMPLETE minute coverage before reporting `RECOVERED`. A finalized aggregate
+  can be repaired in storage when every constituent is verified. Separate
+  strategy warmup still governs entries. Partial repair resumes after a
+  60-second cooldown for up to four passes total. Checkpoints are process-local,
+  terminal gaps appear in health diagnostics, and shutdown cancels pending work.
 - **Irrecoverable streams:** historical REST candles do not reconstruct missed raw
   trades, liquidation snapshots, mark ticks or open-interest observations.
 - **Migration safety:** P0-A head is `f4a1c9d2e730`. The guarded downgrade refuses
@@ -168,10 +179,10 @@ Corrected November 24 backtests recorded in [BACKTESTING.md](BACKTESTING.md):
 The earlier +506% result was invalidated by position-cap defects. Do not cite it
 as an edge. The corrected results still have documented replay/funding limitations.
 
-The reconciled plan records an **owner-reported** November 27 run of 559 tests
-passing, with no failures/skips, on isolated PostgreSQL 18.6 at the P0-A head.
-Other counts in the runbook refer to different revisions or environments. None
-is a new test result for `9b8b92d` or a production qualification.
+The [stabilization report](engineering/P0A_OPERATIONAL_STABILIZATION.md) records
+**590 passing tests** for `f0e9af2` on disposable PostgreSQL 18.6 at migration
+`f4a1c9d2e730`. Earlier counts belong to their recorded revisions and environments.
+Production qualification remains separate.
 
 The documented post-cap-fix paper evidence epoch starts at
 `1795453200000` (2026-11-23 17:00 UTC). Later paper-affecting deployments require
@@ -232,10 +243,9 @@ the missing API. Desktop development/build uses `npm run desktop:dev` and
 
 ## 8. Remaining work, in the reconciled plan's order
 
-1. **Current: P0-A operational stabilization.** Follow the immediate priorities in
-   the checkpoint above, beginning with verification of the paper health degradation
-   reasons. Complete local regression and PostgreSQL integration testing before
-   deployment. Release qualification still requires verified production backup and
+1. **P0-A: final review and release qualification.** Local implementation and
+   verification are complete on PR #5. The owner-reported paper health reason
+   still needs production evidence. Release qualification requires verified production backup and
    isolated restore, complete rollback startup/protection qualification,
    representative ARM/Linux capacity evidence and current release checks.
    Recorded local passes do not close host-specific gates; AWS operations remain
