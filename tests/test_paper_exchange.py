@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from execution.base import KILL_SWITCH, NEW, REJECTED, STOP, TARGET
+from execution.base import EXPIRED, KILL_SWITCH, NEW, REJECTED, STOP, TARGET
 from execution.events import (
     OrderFailedEvent,
     OrderFilledEvent,
@@ -102,6 +102,44 @@ async def test_order_is_idempotent_on_order_id():
     await px(ex, "100", clock.t + 1)
     assert ex.ledger.positions["AAAUSDT"].quantity == D("1")      # filled once, not twice
     assert len(bus.of(OrderPlacedEvent)) == 1
+
+
+@pytest.mark.parametrize("exit_reason", [STOP, TARGET, EXPIRED])
+async def test_failed_ledger_save_blocks_queued_and_new_entries_but_keeps_exits_operational(exit_reason):
+    class Store(InMemoryStateStore):
+        failing = False
+
+        async def save(self, data):
+            if self.failing:
+                raise OSError("injected save failure")
+            await super().save(data)
+
+    store = Store()
+    ex, bus, clock = make(store=store)
+    ex.set_symbols([spec(name) for name in ("BBBUSDT", "CCCUSDT")])
+    await px(ex, "100", clock.t, "BBBUSDT")
+    await px(ex, "100", clock.t, "CCCUSDT")
+    assert (await ex.place_order(order("queued", symbol="BBBUSDT"))).status == NEW
+    store.failing = True
+    await open_long(ex, clock)
+    assert not ex.persist_ok
+
+    ack = await ex.place_order(order("fresh", symbol="CCCUSDT"))
+    assert ack.status == REJECTED
+    await px(ex, "100", clock.t + 2, "BBBUSDT")
+    assert list(ex.ledger.positions) == ["AAAUSDT"]
+    assert {e.order_id: e.reason for e in bus.of(OrderFailedEvent)} == {
+        "fresh": "persistence_degraded", "queued": "persistence_degraded",
+    }
+    if exit_reason == EXPIRED:
+        assert (await ex.close_position("AAAUSDT", "expiry", EXPIRED)).status == NEW
+    await px(ex, {STOP: "94", TARGET: "111", EXPIRED: "100"}[exit_reason], clock.t + 3)
+    assert not ex.ledger.positions and bus.of(PositionClosedEvent)[0].reason == exit_reason
+    assert not ex.persist_ok
+    store.failing = False
+    await ex.persist()
+    assert ex.persist_ok
+    assert (await ex.place_order(order("after-recovery", symbol="CCCUSDT"))).status == NEW
 
 
 @pytest.mark.parametrize(

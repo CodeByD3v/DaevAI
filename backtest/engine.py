@@ -52,6 +52,7 @@ from backtest.models import BacktestConfig, BacktestResult, TradeRecord
 from risk.engine import RiskLimits, size_position
 from shared.models import Direction
 from strategy.base import Bar, Strategy, TradeIntent, validate_contiguous_bars
+from strategy.validate import validate_entry_prices, validate_trade_intent
 
 _MIN_NOTIONAL = 5.0  # Binance's minimum order value, USDT
 
@@ -178,7 +179,13 @@ class Backtester:
                 if sym in self._positions or sym in self._pending:
                     self._skipped["position_open"] += 1
                 else:
-                    self._pending[sym] = intent
+                    reason = validate_trade_intent(
+                        intent.direction, bar.close, intent.stop_loss, intent.take_profit, intent.max_bars,
+                    )
+                    if reason is not None:
+                        self._skipped[reason] += 1
+                    else:
+                        self._pending[sym] = intent
             equity_curve.append((bar_end, self._equity()))
 
         # End of data: close what is left at the last close; drop unfilled intents.
@@ -245,13 +252,13 @@ class Backtester:
             self._skipped["max_positions"] += 1
             return None
         entry = self._slipped(bar.open, sign)
+        reason = validate_trade_intent(intent.direction, bar.open, intent.stop_loss, intent.take_profit, intent.max_bars)
+        if reason is None and entry != bar.open:
+            reason = validate_entry_prices(intent.direction, entry, intent.stop_loss, intent.take_profit)
+        if reason is not None:
+            self._skipped[reason] += 1
+            return None
         stop_distance = sign * (entry - intent.stop_loss)
-        if stop_distance <= 0:
-            self._skipped["invalid_stop"] += 1
-            return None
-        if intent.take_profit is not None and sign * (intent.take_profit - entry) <= 0:
-            self._skipped["invalid_target"] += 1
-            return None
 
         sized = size_position(
             self._equity(), self._used_margin() + self._held_margin, entry, stop_distance, self._limits,

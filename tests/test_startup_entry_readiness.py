@@ -48,7 +48,7 @@ class _ImmediateLong:
 
     def on_bar(self, symbol: str, bar) -> TradeIntent | None:
         if symbol == "BBBUSDT":
-            return TradeIntent(Direction.LONG, bar.close - 5, bar.close + 10, None, 1.0, "startup test")
+            return TradeIntent(Direction.LONG, bar.close - 5, bar.close + 10, 120, 1.0, "startup test")
         return None
 
 

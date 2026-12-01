@@ -21,6 +21,7 @@ printf 'ws disconnects:      %s\n' "$(grep -c '"ws.disconnected"' <<<"$LOG")"
 printf 'incomplete bars:     %s\n' "$(grep -c 'candle_aggregator.incomplete_bar' <<<"$LOG")"
 printf 'quality rejections:  %s\n' "$(grep -c 'paper_trading.candle_rejected' <<<"$LOG")"
 printf 'recovered intents:   %s\n' "$(grep -c 'paper_trading.recovered_intent_discarded' <<<"$LOG")"
+printf 'paper save failures: %s\n' "$(grep -c 'paper_exchange.persist_failed' <<<"$LOG")"
 echo "last health check:"; grep 'daevai.health_check' <<<"$LOG" | tail -1
 echo "last liquidation stats:"; grep 'liquidation_stats' <<<"$LOG" | tail -1
 

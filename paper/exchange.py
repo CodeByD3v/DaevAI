@@ -64,6 +64,7 @@ from market.events import FundingRateEvent, MarkPriceUpdateEvent, SymbolsRefresh
 from paper.store import StateStore
 from portfolio.ledger import ClosedTrade, Ledger, LedgerPosition
 from shared.models import Direction, Execution, Order, Portfolio, Position, Symbol
+from strategy.validate import validate_entry_prices
 
 log = get_logger(__name__)
 
@@ -329,6 +330,9 @@ class PaperExchange:
     # ── fills ───────────────────────────────────────────────────────────────
 
     async def _fill_order(self, order: _PaperOrder, price: Decimal, ts_ms: int) -> None:
+        if not order.reduce_only and not self.persist_ok:
+            await self._cancel_remainder(order, "persistence_degraded", ts_ms)
+            return
         spec = self._specs.get(order.symbol)
         if spec is None:
             # Restored expiry can queue before exchangeInfo arrives. Keep the
@@ -357,6 +361,18 @@ class PaperExchange:
                 symbol=order.symbol, quantity=qty, price=fill_price, fee=fee, ts_ms=ts_ms, reason=order.exit_reason,
             )
         else:
+            reason = validate_entry_prices(
+                order.direction, price, order.stop_loss, order.take_profit,
+                require_stop=self.config.require_stop, require_target=False,
+            )
+            if reason is None and fill_price != price:
+                reason = validate_entry_prices(
+                    order.direction, fill_price, order.stop_loss, order.take_profit,
+                    require_stop=self.config.require_stop, require_target=False,
+                )
+            if reason is not None:
+                await self._cancel_remainder(order, reason, ts_ms)
+                return
             needed = qty * fill_price / order.leverage
             if needed > self.ledger.free_margin(self._marks):
                 await self._cancel_remainder(order, "insufficient_margin", ts_ms)
@@ -439,6 +455,8 @@ class PaperExchange:
     # ── helpers ─────────────────────────────────────────────────────────────
 
     def _validate_entry(self, order: Order) -> str | None:
+        if not self.persist_ok:
+            return "persistence_degraded"
         cfg = self.config
         spec = self._specs.get(order.symbol)
         mark = self._marks.get(order.symbol)
@@ -452,14 +470,14 @@ class PaperExchange:
             return "invalid_leverage"
         if order.symbol in self.ledger.positions or any(not o.reduce_only for o in self._pending.get(order.symbol, [])):
             return "position_open"
-        sign = 1 if order.direction is Direction.LONG else -1
-        if order.stop_loss is None:
-            if cfg.require_stop:
-                return "stop_required"
-        elif sign * (mark - order.stop_loss) <= 0:
-            return "invalid_stop"
-        if order.take_profit is not None and sign * (order.take_profit - mark) <= 0:
-            return "invalid_target"
+        if cfg.require_stop and order.stop_loss is None:
+            return "stop_required"
+        reason = validate_entry_prices(
+            order.direction, mark, order.stop_loss, order.take_profit, require_stop=cfg.require_stop,
+            require_target=False,
+        )
+        if reason is not None:
+            return reason
         if order.quantity * mark / order.leverage > self.ledger.free_margin(self._marks):
             return "insufficient_margin"
         return None
@@ -539,6 +557,6 @@ class PaperExchange:
             await self._store.save(self.ledger.to_dict())
             self.persist_ok = True
         except Exception:
-            self.persist_ok = False        # surfaced by the service's health(); trading continues
+            self.persist_ok = False        # fail closed for entries; protective exits remain enabled
             self.stats["persistence_failures"] += 1
             log.exception("paper_exchange.persist_failed")

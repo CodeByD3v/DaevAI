@@ -40,11 +40,11 @@ def cfg(**kw: float) -> BacktestConfig:
     return BacktestConfig(**base)  # type: ignore[arg-type]
 
 
-def long_intent(stop: float = 95.0, target: float | None = 110.0, max_bars: int | None = None, conf: float = 1.0):
+def long_intent(stop: float = 95.0, target: float | None = 110.0, max_bars: int | None = 120, conf: float = 1.0):
     return TradeIntent(Direction.LONG, stop, target, max_bars, conf)
 
 
-def short_intent(stop: float = 105.0, target: float | None = 90.0, max_bars: int | None = None):
+def short_intent(stop: float = 105.0, target: float | None = 90.0, max_bars: int | None = 120):
     return TradeIntent(Direction.SHORT, stop, target, max_bars)
 
 
@@ -54,7 +54,7 @@ def run(bars, script, config=None, funding=None):
 
 def test_entry_fills_at_next_open_not_signal_bar():
     bars = [bar(0, 100, 100, 100, 100), bar(1, 101, 101, 101, 101), flat(2, 101), flat(3, 101)]
-    r = run(bars, {("AAAUSDT", 0): long_intent(stop=90, target=None)})
+    r = run(bars, {("AAAUSDT", 0): long_intent(stop=90, target=1_000.0)})
     t = r.trades[0]
     assert t.entry_price == 101.0 and t.entry_time_ms == T0 + H
     assert t.exit_reason == "END"
@@ -76,7 +76,7 @@ def test_slippage_and_fees_arithmetic():
 
 def test_position_sized_to_risk():
     bars = [flat(0), flat(1), flat(2)]
-    r = run(bars, {("AAAUSDT", 0): long_intent(stop=95, target=None)}, cfg(leverage=20.0))
+    r = run(bars, {("AAAUSDT", 0): long_intent(stop=95, target=1_000.0)}, cfg(leverage=20.0))
     t = r.trades[0]
     assert t.risk_amount == pytest.approx(100.0)  # 1% of 10 000
     assert t.quantity == pytest.approx(100.0 / 5.0)
@@ -146,7 +146,7 @@ def test_intent_on_last_bar_has_no_next_bar():
 
 def test_one_position_per_symbol():
     bars = [flat(i) for i in range(6)]
-    script = {("AAAUSDT", 0): long_intent(stop=90, target=None), ("AAAUSDT", 2): long_intent(stop=90, target=None)}
+    script = {("AAAUSDT", 0): long_intent(stop=90, target=1_000.0), ("AAAUSDT", 2): long_intent(stop=90, target=1_000.0)}
     r = run(bars, script)
     assert len(r.trades) == 1 and r.skipped == {"position_open": 1}
 
@@ -162,7 +162,7 @@ def test_max_positions_and_confidence_ranking():
             if b.open_time_ms != T0:
                 return None
             conf = {"AAAUSDT": 0.1, "BBBUSDT": 0.9, "CCCUSDT": 0.5}[symbol]
-            return long_intent(stop=90, target=None, conf=conf)
+            return long_intent(stop=90, target=1_000.0, conf=conf)
 
     r = Backtester(cfg(max_positions=2), Strat()).run(bars)  # type: ignore[arg-type]
     assert sorted(t.symbol for t in r.trades) == ["BBBUSDT", "CCCUSDT"]
@@ -171,7 +171,7 @@ def test_max_positions_and_confidence_ranking():
 
 def test_margin_limit_scales_position_down():
     bars = [flat(0), flat(1), flat(2)]
-    r = run(bars, {("AAAUSDT", 0): long_intent(stop=99.9, target=None)}, cfg(leverage=1.0))
+    r = run(bars, {("AAAUSDT", 0): long_intent(stop=99.9, target=1_000.0)}, cfg(leverage=1.0))
     t = r.trades[0]
     assert t.quantity * t.entry_price <= 10_000  # cannot exceed equity at 1x
     assert t.risk_amount < 100.0
@@ -180,7 +180,7 @@ def test_margin_limit_scales_position_down():
 def test_liquidation_caps_loss_at_margin():
     c = cfg(leverage=10.0, liquidation_fee=0.005, risk_per_trade=0.5)
     bars = [flat(0), flat(1), bar(2, 100, 100, 89, 90), flat(3, 90)]
-    r = run(bars, {("AAAUSDT", 0): long_intent(stop=50, target=None)}, c)
+    r = run(bars, {("AAAUSDT", 0): long_intent(stop=50, target=1_000.0)}, c)
     t = r.trades[0]
     margin = t.quantity * t.entry_price / 10.0
     assert t.exit_reason == "LIQUIDATED"
@@ -192,7 +192,7 @@ def test_liquidation_caps_loss_at_margin():
 def test_funding_assumed_and_stored_are_counted_and_charged():
     start = 7 * H + 1  # settlement at 8 h falls inside the bar that starts at 7 h
     bars = [Bar(start - 2 * H + i * H, 100, 100, 100, 100, 1.0) for i in range(5)]
-    script = {("AAAUSDT", 0): long_intent(stop=90, target=None)}
+    script = {("AAAUSDT", 0): long_intent(stop=90, target=1_000.0)}
 
     class S(Scripted):
         def on_bar(self, symbol: str, b: Bar) -> TradeIntent | None:
@@ -215,7 +215,7 @@ def test_short_receives_positive_funding():
 
     class S(Scripted):
         def on_bar(self, symbol: str, b: Bar) -> TradeIntent | None:
-            return short_intent(stop=110, target=None) if b is bars[0] else None
+            return short_intent(stop=110, target=1.0) if b is bars[0] else None
 
     r = Backtester(cfg(assumed_funding_8h=0.0001), S({})).run({"AAAUSDT": bars})
     assert r.trades[0].funding < 0 and r.trades[0].net_pnl > 0
@@ -259,7 +259,7 @@ def test_funding_charged_per_symbol_with_own_stored_rates():
         name = "both"
 
         def on_bar(self, symbol: str, b: Bar) -> TradeIntent | None:
-            return long_intent(stop=90, target=None) if b.open_time_ms == first else None
+            return long_intent(stop=90, target=1_000.0) if b.open_time_ms == first else None
 
     stored = {"AAAUSDT": [(8 * H, 0.001)], "BBBUSDT": [(8 * H, 0.003)]}
     r = Backtester(cfg(assumed_funding_8h=0.0), Both(), FundingSchedule(0.0, 8 * H, stored)).run(bars)  # type: ignore[arg-type]
@@ -290,10 +290,10 @@ def test_engine_refuses_a_discontinuous_verified_series():
     # bars 0,1 then a hole (2 and 3 missing) then 4,5 are not a verified series.
     bars = [flat(0), flat(1), flat(4), flat(5)]
     with pytest.raises(BarContinuityError, match="non-contiguous"):
-        run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=None)})
+        run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=1_000.0)})
 
 
 def test_intent_still_fills_when_the_data_is_contiguous():
     bars = [flat(0), flat(1), flat(2), flat(3)]
-    r = run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=None)})
+    r = run(bars, {("AAAUSDT", 1): long_intent(stop=90, target=1_000.0)})
     assert len(r.trades) == 1 and r.trades[0].entry_time_ms == T0 + 2 * H

@@ -48,6 +48,7 @@ from market.events import (
 from paper.exchange import PaperExchange
 from paper.store import (
     SIGNAL_LOST,
+    SIGNAL_NEW,
     SIGNAL_ORDERED,
     SIGNAL_REJECTED,
     SIGNAL_SKIPPED,
@@ -58,7 +59,8 @@ from paper.store import (
 )
 from risk.engine import RiskEngine
 from shared.models import Order, Symbol
-from strategy.base import Bar, Strategy
+from strategy.base import Bar, Strategy, TradeIntent
+from strategy.validate import is_finite_price, validate_trade_intent
 
 log = get_logger(__name__)
 
@@ -620,23 +622,40 @@ class PaperTradingService:
         tr.bars_held += 1
         await self._remember(symbol)
 
-    async def _act_on_intent(self, symbol: str, bar: Bar, intent: Any) -> None:
+    async def _act_on_intent(self, symbol: str, bar: Bar, intent: TradeIntent) -> None:
         signal_id = self._new_id()
         created_ms = bar.open_time_ms + self._bar_ms
         ref = Decimal(str(bar.close))
         spec = self._specs.get(symbol)
         tick = spec.tick_size if spec else Decimal(0)
+        reason = validate_trade_intent(intent.direction, bar.close, intent.stop_loss, intent.take_profit, intent.max_bars)
+        if (
+            not is_finite_price(ref) or not is_finite_price(intent.stop_loss)
+            or (intent.take_profit is not None and not is_finite_price(intent.take_profit))
+            or (intent.max_bars is not None and (
+                type(intent.max_bars) is not int or not -2_147_483_648 <= intent.max_bars <= 2_147_483_647
+            ))
+        ):
+            # These values cannot be safely rounded or written to the signal table.
+            self._count(f"rejected_{reason}")
+            log.warning("paper_trading.invalid_intent", symbol=symbol, signal_id=signal_id, reason=reason)
+            return
         stop = _round_to_tick(Decimal(str(intent.stop_loss)), tick)
         target = None if intent.take_profit is None else _round_to_tick(Decimal(str(intent.take_profit)), tick)
+        reason = reason or validate_trade_intent(intent.direction, ref, stop, target, intent.max_bars)
         row = SignalRow(
             signal_id=signal_id, symbol=symbol, timeframe=self._timeframe, strategy_name=self._strategy.name,
             direction=intent.direction.value, created_ms=created_ms, ref_price=ref, stop_loss=stop,
             take_profit=target, max_bars=intent.max_bars,
             expiry_ms=None if intent.max_bars is None else created_ms + intent.max_bars * self._bar_ms,
             confidence=float(intent.confidence), rationale=intent.rationale[:400],
+            status=SIGNAL_REJECTED if reason else SIGNAL_NEW, reason=reason or "",
         )
         await self._store.insert_signal(row)                      # write first, act second
         self._count("signals")
+        if reason:
+            self._count(f"rejected_{reason}")
+            return
 
         if symbol in self._tracked or symbol in self._exchange.ledger.positions:
             await self._store.update_signal_status(signal_id, SIGNAL_SKIPPED, "position_open")

@@ -56,7 +56,7 @@ def config(max_positions: int) -> BacktestConfig:
 
 
 def long_intent() -> TradeIntent:
-    return TradeIntent(Direction.LONG, 95.0, 110.0, None, 1.0)
+    return TradeIntent(Direction.LONG, 95.0, 110.0, 120, 1.0)
 
 
 def names(n: int) -> list[str]:
@@ -104,7 +104,12 @@ def test_slot_is_free_again_on_the_next_bar():
         ("CCCUSDT", 2): long_intent(), ("DDDUSDT", 2): long_intent(),
     }
     bars = [flat(0), flat(1), target_hit(2), target_hit(3), flat(4)]
-    r = Backtester(config(2), Scripted(script)).run({s: bars for s in syms})
+    # C and D signal off an actual close below their targets, while A and B
+    # reach their targets during the same bar on their own symbols.
+    late_bars = [flat(0), flat(1), flat(2), target_hit(3), flat(4)]
+    r = Backtester(config(2), Scripted(script)).run({
+        s: bars if s in {"AAAUSDT", "BBBUSDT"} else late_bars for s in syms
+    })
     assert len(r.trades) == 4
 
 

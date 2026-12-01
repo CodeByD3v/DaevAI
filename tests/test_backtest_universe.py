@@ -67,7 +67,7 @@ class Recorder:
     def on_bar(self, symbol: str, b: Bar) -> TradeIntent | None:
         self.seen.append(b.open_time_ms)
         if b.open_time_ms == self.enter_at:
-            return TradeIntent(Direction.LONG, 90.0, None)
+            return TradeIntent(Direction.LONG, 90.0, 1_000.0, 120)
         return None
 
 
