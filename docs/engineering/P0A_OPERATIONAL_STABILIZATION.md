@@ -209,3 +209,15 @@ disconnect diagnostics remain open. Correlate group and connection IDs,
 close reasons and reconnect timing with persisted gaps before drawing
 conclusions about the production disconnects. P0-C is the next implementation
 package after this follow-up is accepted.
+
+## Recheck scheduling (historical vs operational)
+
+`_recheck_startup_coverage` serves current operational windows first, paper-eligible symbols before
+others, and reserves up to four of its twenty reads per cycle for historical windows so they are not
+starved. Each read covers at most eight hours, so the per-cycle bound is unchanged: twenty symbols,
+eight hours each. Operational and historical windows keep separate cursors. A large unresolved
+historical interval therefore does not delay operational health recovery.
+
+Limits: the 48-hour operational horizon is a fixed policy. Historical tracking is process-local and
+is lost on restart. Deficiencies with unknown boundaries stay conservative and are never cleared by
+recent data. None of this certifies historical candle integrity.
