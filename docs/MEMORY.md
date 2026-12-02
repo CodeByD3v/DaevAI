@@ -1,7 +1,7 @@
 # DaevAI project memory
 
 Last updated: **2026-12-02 (Asia/Calcutta)**. The current verified checkpoint is
-on `codex/phase-4-1-p0-b`.
+on `codex/p0-a-historical-recovery`, based on main at `bb7b535`.
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -13,9 +13,10 @@ and dated evidence before treating a historical statement as current.
 
 Recorded: **2026-12-02 (Asia/Calcutta)**.
 
-**Current work:** P0-B financial safety is implemented and locally verified
-on `codex/phase-4-1-p0-b`, based on the reviewed `b5cb088` and synchronized
-with main at `479feb1`. See the [P0-B verification report](engineering/P0B_FINANCIAL_SAFETY.md).
+**Current work:** The historical recovery follow-up is on
+`codex/p0-a-historical-recovery` for review. PR #7 merged P0-B financial
+safety, including the B-R05 automatic ledger retry, into main at `bb7b535`.
+See the [P0-B verification report](engineering/P0B_FINANCIAL_SAFETY.md).
 
 **Last production status reported by the owner during P0-A:**
 
@@ -40,16 +41,27 @@ merged to main through PRs #5 and #6. See the [stabilization report](engineering
 - The final V3 PostgreSQL-enabled suite passed **595 tests**. Scoped Ruff, MyPy
   and `git diff --check` passed.
 
+**Historical recovery follow-up:** Keep full known gap bounds and split older
+gaps at the fixed 48-hour horizon immediately before the startup recovery
+window. Known historical ranges have separate diagnostics and do not drive
+operational health. The bounded recheck subtracts committed COMPLETE coverage
+from both interval sets as repairs arrive. Unknown boundaries remain unresolved.
+The intervals and cursors are process-local. Further chronological scheduling
+optimization is deferred. All **640 tests passed** with disposable PostgreSQL
+enabled, up from 637 on merged P0-B. Scoped Ruff, MyPy, and
+`git diff --check` passed. See the [stabilization report](engineering/P0A_OPERATIONAL_STABILIZATION.md#historical-recovery-follow-up).
+
 **P0-B contract:** New strategy entries require a valid direction, stop, target
 and expiry. A failed ledger save cancels unfilled exposure and leaves protective
 execution available. Entries reopen after the current ledger revision commits.
 Structurally invalid new intents are excluded from candle scoring. Legacy
 position protection and historical outcomes are preserved.
-The final PostgreSQL-enabled suite passed **635 tests**. Scoped Ruff, MyPy
-and `git diff --check` passed.
+The final B-R05 PostgreSQL-enabled suite passed **637 tests**. Scoped Ruff,
+MyPy and `git diff --check` passed.
 
-**Next work package after P0-B acceptance:** P0-C for settled funding history,
-bounded and resumable backfill, and explicit actual versus assumed funding.
+**Next work package after acceptance of the historical recovery follow-up:**
+P0-C for settled funding history, bounded and resumable backfill, and explicit
+actual versus assumed funding.
 
 **Development boundaries:**
 
@@ -118,6 +130,7 @@ separate runtime evidence.
 | November 28-29 | Recovery priority handling, expanded tests, and runtime kline reconnect reconciliation | `8d48f7d`, `9b8b92d` |
 | December 1 | P0-A operational stabilization and final-review corrections on PR #5 | `95f962a`, `f0e9af2` |
 | December 1–2 | V3 recovery integration and P0-B intent validation, ledger safety and research audit corrections | `2cf0053`, `b5cb088`, `479feb1` and the P0-B review branch |
+| December 2 | P0-B merged through PR #7, followed by local historical recovery integration and verification | `bb7b535` and the historical recovery review branch |
 
 ## 4. What is implemented now
 
@@ -253,17 +266,17 @@ the missing API. Desktop development/build uses `npm run desktop:dev` and
 
 ## 8. Remaining work, in the reconciled plan's order
 
-1. **P0-A: release qualification.** The code is merged through PRs #5 and #6.
-   The owner-reported paper health reason
-   still needs production evidence. Release qualification requires verified production backup and
+1. **P0-A: historical recovery review and release qualification.** The earlier
+   P0-A code is merged through PRs #5 and #6. WebSocket disconnect diagnostics
+   and the owner-reported paper health reason still need production evidence.
+   Release qualification requires verified production backup and
    isolated restore, complete rollback startup/protection qualification,
    representative ARM/Linux capacity evidence and current release checks.
    Recorded local passes do not close host-specific gates; AWS operations remain
    under the owner's direct control. This update does not qualify production.
-2. **P0-B: acceptance review.** The mandatory protection contract and local
-   ledger failure handling are verified. Full ledger/outcome atomicity remains
-   P2-A.
-3. **Next after acceptance: P0-C.** Settled funding history, bounded/resumable backfill and explicit actual
+2. **P0-B: merged in PR #7.** The mandatory protection contract and local
+   ledger failure handling are verified. Full ledger/outcome atomicity remains P2-A.
+3. **Next after historical recovery acceptance: P0-C.** Settled funding history, bounded/resumable backfill and explicit actual
    versus assumed funding accounting; rerun the corrected baseline.
 4. **P0-D:** deployment version fallback, reproducible run manifests and housekeeping,
    including the outdated README startup command and `fix_lint_types.py`.
