@@ -111,10 +111,13 @@ _RUNTIME_MAX_PENDING_GAPS = 128
 _RUNTIME_MAX_PASSES = 4
 _RUNTIME_CONTINUATION_COOLDOWN_S = 60.0
 # Known older gaps are split here: the recent part is operational (it drives health), the part
-# before it stays recorded as unresolved historical evidence and never blocks operation.
+# before it stays recorded as unresolved historical evidence and never blocks operation. The horizon
+# is a fixed operational policy; historical tracking is process-local (lost on restart); unknown-boundary
+# deficiencies stay conservative. None of this certifies historical integrity.
 _OPERATIONAL_HORIZON_MS = 48 * 60 * 60_000
 _STARTUP_RECHECK_INTERVAL_S = 60
 _STARTUP_RECHECK_SYMBOLS = 20
+_STARTUP_RECHECK_HISTORICAL_RESERVE = 4
 _KLINES_PATH = "/fapi/v1/klines"
 
 
@@ -184,6 +187,9 @@ class MarketService:
         self._runtime_reconnect_arrived = asyncio.Event()
         self._startup_recheck_offset = 0
         self._startup_recheck_next: dict[str, int] = {}
+        self._startup_recheck_rest_offset = 0
+        self._startup_recheck_historical_offset = 0
+        self._historical_recheck_next: dict[str, int] = {}
         self._runtime_inflight: set[tuple[str, int]] = set()
         self._runtime_finished: dict[tuple[str, int], bool] = {}
         self._runtime_terminal_count = 0
@@ -613,50 +619,87 @@ class MarketService:
     # ── periodic job callbacks ───────────────────────────────────────────
 
     async def _recheck_startup_coverage(self) -> None:
-        """Reconcile bounded startup deficiencies from committed data, including operator repairs."""
+        """Reconcile bounded startup deficiencies from committed data, including operator repairs.
+
+        Workload bound per cycle: at most ``_STARTUP_RECHECK_SYMBOLS`` reads of at most eight hours
+        each. Current operational deficiencies are served first (paper-eligible symbols before
+        others); up to ``_STARTUP_RECHECK_HISTORICAL_RESERVE`` of those reads are reserved for
+        historical windows so a large historical gap neither delays operational recovery nor starves.
+        The 48-hour horizon is a fixed operational policy and historical tracking is process-local:
+        this is not a certification of historical integrity.
+        """
+        db = self._database
+        operational = sorted(self._current_recovery_windows)
+        historical = sorted(self._historical_recovery_windows)
+        if db is None or not (operational or historical):
+            return
+        reserve = min(len(historical), _STARTUP_RECHECK_HISTORICAL_RESERVE)
+        operational_slots = min(len(operational), _STARTUP_RECHECK_SYMBOLS - reserve)
+        historical_slots = min(len(historical), _STARTUP_RECHECK_SYMBOLS - operational_slots)
+        scope = self._read_priority_scope(self._priority_health_provider)
+        eligible = set(scope) if scope is not None else set(operational)
+        first = [name for name in operational if name in eligible]
+        rest = [name for name in operational if name not in eligible]
+        selected_operational = self._rotate(first, "_startup_recheck_offset", operational_slots)
+        selected_operational += self._rotate(rest, "_startup_recheck_rest_offset", operational_slots - len(selected_operational))
+        selected_historical = self._rotate(historical, "_startup_recheck_historical_offset", historical_slots)
+        for symbol in selected_operational:
+            await self._recheck_symbol(
+                symbol, self._current_recovery_windows.get(symbol, ()), self._startup_recheck_next,
+            )
+        for symbol in selected_historical:
+            await self._recheck_symbol(
+                symbol, self._historical_recovery_windows.get(symbol, ()), self._historical_recheck_next,
+            )
+
+    def _rotate(self, names: list[str], offset_attr: str, count: int) -> list[str]:
+        if count <= 0 or not names:
+            return []
+        offset = getattr(self, offset_attr) % len(names)
+        picked = (names[offset:] + names[:offset])[:count]
+        setattr(self, offset_attr, offset + len(picked))
+        return picked
+
+    async def _recheck_symbol(
+        self, symbol: str, windows: Sequence[tuple[int, int]], cursors: dict[str, int],
+    ) -> None:
         from storage import repository
 
         db = self._database
-        names = sorted(set(self._current_recovery_windows) | set(self._historical_recovery_windows))
-        if db is None or not names:
+        ranges = sorted(windows)
+        if db is None or not ranges:
+            cursors.pop(symbol, None)
             return
-        offset = self._startup_recheck_offset % len(names)
-        selected = (names[offset:] + names[:offset])[:_STARTUP_RECHECK_SYMBOLS]
-        self._startup_recheck_offset = offset + len(selected)
-        for symbol in selected:
-            ranges = sorted([
-                *self._current_recovery_windows.get(symbol, ()), *self._historical_recovery_windows.get(symbol, ()),
-            ])
-            if not ranges:
-                continue
-            cursor = self._startup_recheck_next.get(symbol, ranges[0][0])
-            left, right = next(((a, b) for a, b in ranges if b > cursor), ranges[0])
-            start = max(left, cursor) if cursor < right else left
-            end = min(right, start + 2 * _FOUR_HOURS_MS)
-            self._startup_recheck_next[symbol] = end
-            try:
-                async with db.session() as session:
-                    records = await repository.get_candles(
-                        session, symbol=symbol, timeframe="1m", start_ms=start, end_ms=end,
-                    )
-            except Exception as exc:  # noqa: BLE001  # keep unverified deficiencies for the next pass
-                log.warning("market_service.startup_coverage_recheck_failed", symbol=symbol, error=str(exc)[:200])
-                continue
-            verified = sorted({
-                row.open_time_ms for row in records
-                if row.quality == CandleQuality.COMPLETE.value and start <= row.open_time_ms < end
-                and row.open_time_ms % _CANDLE_INTERVAL_MS == 0
-            })
-            if verified:
-                run_start = previous = verified[0]
-                for minute in verified[1:]:
-                    if minute != previous + _CANDLE_INTERVAL_MS:
-                        self._record_verified_page(symbol, run_start, previous + _CANDLE_INTERVAL_MS)
-                        run_start = minute
-                    previous = minute
-                self._record_verified_page(symbol, run_start, previous + _CANDLE_INTERVAL_MS)
-            if symbol not in self._current_recovery_windows and symbol not in self._historical_recovery_windows:
-                self._startup_recheck_next.pop(symbol, None)
+        cursor = cursors.get(symbol, ranges[0][0])
+        left, right = next(((a, b) for a, b in ranges if b > cursor), ranges[0])
+        start = max(left, cursor) if cursor < right else left
+        end = min(right, start + 2 * _FOUR_HOURS_MS)
+        cursors[symbol] = end
+        try:
+            async with db.session() as session:
+                records = await repository.get_candles(
+                    session, symbol=symbol, timeframe="1m", start_ms=start, end_ms=end,
+                )
+        except Exception as exc:  # noqa: BLE001  # keep unverified deficiencies for the next pass
+            log.warning("market_service.startup_coverage_recheck_failed", symbol=symbol, error=str(exc)[:200])
+            return
+        verified = sorted({
+            row.open_time_ms for row in records
+            if row.quality == CandleQuality.COMPLETE.value and start <= row.open_time_ms < end
+            and row.open_time_ms % _CANDLE_INTERVAL_MS == 0
+        })
+        if verified:
+            run_start = previous = verified[0]
+            for minute in verified[1:]:
+                if minute != previous + _CANDLE_INTERVAL_MS:
+                    self._record_verified_page(symbol, run_start, previous + _CANDLE_INTERVAL_MS)
+                    run_start = minute
+                previous = minute
+            self._record_verified_page(symbol, run_start, previous + _CANDLE_INTERVAL_MS)
+        if symbol not in self._current_recovery_windows:
+            self._startup_recheck_next.pop(symbol, None)
+        if symbol not in self._historical_recovery_windows:
+            self._historical_recheck_next.pop(symbol, None)
 
     async def _publish_symbol_universe(self) -> None:
         """Publish the full symbol list (all statuses, not just active) so

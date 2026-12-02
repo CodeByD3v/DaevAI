@@ -988,3 +988,107 @@ async def test_postgres_recheck_reconciles_known_gaps_by_committed_coverage(mark
         async with db.session() as session:
             await session.execute(delete(CandleRecord).where(CandleRecord.symbol.in_([long_name, short_name])))
         await db.stop()
+
+
+@pytest.mark.asyncio
+async def test_recheck_serves_paper_eligible_operational_symbols_first_and_reserves_historical_capacity(
+    market_service, monkeypatch,
+):
+    service = market_service
+    service._database = object()  # type: ignore[assignment]
+    names = [f"SYM{i:03d}USDT" for i in range(30)]
+    eligible = ["SYM027USDT", "SYM028USDT"]
+    historical = ["SYM001USDT", "SYM002USDT", "SYM003USDT", "SYM004USDT", "SYM005USDT", "SYM006USDT"]
+    service.set_priority_symbols_provider(lambda: eligible, health_scope=lambda: eligible)
+    service._current_recovery_windows = {name: [(H, H + MIN)] for name in names}
+    service._historical_recovery_windows = {name: [(H - 9 * MIN, H - 8 * MIN)] for name in historical}
+    reads: list[tuple[str, str]] = []
+
+    async def spy(symbol, windows, cursors):  # type: ignore[no-untyped-def]
+        reads.append((symbol, "historical" if cursors is service._historical_recheck_next else "operational"))
+
+    monkeypatch.setattr(service, "_recheck_symbol", spy)
+    await service._recheck_startup_coverage()
+
+    assert len(reads) <= market_module._STARTUP_RECHECK_SYMBOLS
+    operational = [symbol for symbol, kind in reads if kind == "operational"]
+    assert operational[:2] == eligible  # paper-eligible symbols are read first
+    historical_reads = [symbol for symbol, kind in reads if kind == "historical"]
+    assert len(historical_reads) == market_module._STARTUP_RECHECK_HISTORICAL_RESERVE  # reserved, not starved
+    assert len(operational) == market_module._STARTUP_RECHECK_SYMBOLS - len(historical_reads)
+
+
+@pytest.mark.asyncio
+async def test_postgres_large_historical_gap_does_not_delay_operational_recovery(market_service, monkeypatch):
+    import os
+    from decimal import Decimal
+    from uuid import uuid4
+
+    from sqlalchemy import delete
+
+    from core.config import get_config
+    from core.database import Database
+    from market.events import CandleClosedEvent, CandleProvenance, CandleQuality
+    from storage import repository
+    from storage.models import CandleRecord
+    from storage.partitions import ensure_partitions_covering
+
+    if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
+        pytest.skip("opt-in PostgreSQL integration")
+    service = market_service
+    name = "HISTBIG" + uuid4().hex[:10].upper()
+    service._symbol_registry._symbols = {name: _make_symbol(name)}
+    service.set_priority_symbols_provider(lambda: [name], health_scope=lambda: [name])
+    db = Database(get_config().resolved_database_url)
+    await db.start()
+    service._database = db
+    day = 24 * 3_600_000
+    start = H
+    horizon = start - market_module._OPERATIONAL_HORIZON_MS
+    latest = start - 30 * day - MIN  # a 30-day gap: 28 days historical (84 eight-hour reads to scan)
+
+    reads: list[int] = []
+    real_get = repository.get_candles
+
+    async def counting_get(session, **kwargs):  # type: ignore[no-untyped-def]
+        reads.append(kwargs["end_ms"] - kwargs["start_ms"])
+        return await real_get(session, **kwargs)
+
+    monkeypatch.setattr(repository, "get_candles", counting_get)
+    events = [
+        CandleClosedEvent(
+            symbol=name, timeframe="1m", open_time_ms=t, open=Decimal(1), high=Decimal(2), low=Decimal(1),
+            close=Decimal(2), volume=Decimal(3), quote_volume=Decimal(6), trade_count=4,
+            quality=CandleQuality.COMPLETE, provenance=CandleProvenance.REST_BACKFILL, timestamp_ms=t + MIN,
+        )
+        for t in range(horizon, start, MIN)
+    ]
+    try:
+        async with db.session() as session:
+            await ensure_partitions_covering(session, table="candles", start_ms=horizon, end_ms=start)
+            for i in range(0, len(events), 1000):
+                await repository.upsert_candles(session, events[i:i + 1000])
+        service._current_recovery_windows.clear()
+        service._historical_recovery_windows.clear()
+        service._older_recovery_deficiencies.clear()
+        service._record_older_gap(name, latest, start)
+        historical_before = list(service._historical_recovery_windows[name])
+        assert historical_before[0][1] - historical_before[0][0] > 27 * day
+
+        # 48 operational hours need 6 eight-hour reads; allow one cycle per read plus slack.
+        cycles = 0
+        while name in service._current_recovery_windows and cycles < 8:
+            await service._recheck_startup_coverage()
+            cycles += 1
+
+        assert name not in service._current_recovery_windows and cycles <= 7
+        assert name not in service._recovery_priority_unrecovered
+        assert (await _health(service, monkeypatch)).healthy is True
+        # The historical interval is still unresolved, scanned only on its reserved share of the work.
+        assert service._historical_recovery_windows[name] == historical_before
+        assert max(reads) <= 2 * market_module._FOUR_HOURS_MS
+        assert len(reads) <= 2 * cycles
+    finally:
+        async with db.session() as session:
+            await session.execute(delete(CandleRecord).where(CandleRecord.symbol == name))
+        await db.stop()
