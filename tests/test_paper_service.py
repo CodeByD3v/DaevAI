@@ -22,6 +22,7 @@ from market.events import (
 from paper.exchange import PaperConfig, PaperExchange
 from paper.service import PaperTradingService
 from paper.store import (
+    SIGNAL_INVALID,
     SIGNAL_ORDERED,
     SIGNAL_REJECTED,
     SIGNAL_SKIPPED,
@@ -59,7 +60,7 @@ def spec(name: str) -> Symbol:
                   max_leverage=20)
 
 
-def long_intent(stop=95.0, target=110.0, max_bars=None, direction=Direction.LONG) -> TradeIntent:
+def long_intent(stop=95.0, target=110.0, max_bars=120, direction=Direction.LONG) -> TradeIntent:
     return TradeIntent(direction, stop, target, max_bars, 1.0, "test")
 
 
@@ -130,7 +131,8 @@ async def test_signal_flows_to_a_filled_trade_and_a_recorded_outcome():
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)                     # strategy signals on the closed bar
     sig = w.signals.signals["sig1"]
-    assert sig.status == SIGNAL_ORDERED and sig.stop_loss == D("95.00") and sig.expiry_ms is None
+    assert sig.status == SIGNAL_ORDERED and sig.stop_loss == D("95.00")
+    assert sig.expiry_ms == sig.created_ms + 120 * H
     assert sig.created_ms == T0 + H and sig.ref_price == D("100")
     await w.price("AAAUSDT", 100)                         # the order fills on the next price
     assert w.exchange.ledger.positions["AAAUSDT"].quantity == D("20")     # 1% of 10 000 / 5 stop distance
@@ -154,7 +156,7 @@ async def test_stop_outcome_scores_minus_one_r():
 
 
 async def test_expiry_closes_at_the_close_of_the_nth_bar_after_entry():
-    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=2)})
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0, max_bars=2)})
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -170,7 +172,7 @@ async def test_expiry_closes_at_the_close_of_the_nth_bar_after_entry():
 
 
 async def test_a_second_signal_in_an_open_symbol_is_recorded_as_skipped():
-    w = World({("AAAUSDT", 0): long_intent(target=None), ("AAAUSDT", 1): long_intent(target=None)})
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0), ("AAAUSDT", 1): long_intent(target=1_000.0)})
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -182,18 +184,180 @@ async def test_a_second_signal_in_an_open_symbol_is_recorded_as_skipped():
     assert [s.signal_id for s in await w.signals.unresolved_signals()] == ["sig2"]
 
 
-async def test_risk_rejection_is_recorded_with_its_reason():
+async def test_invalid_intent_is_recorded_with_its_reason():
     w = World({("AAAUSDT", 0): long_intent(stop=101.0)})  # stop on the wrong side of the price
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
     sig = w.signals.signals["sig1"]
-    assert sig.status == SIGNAL_REJECTED and sig.reason == "invalid_stop"
+    assert sig.status == SIGNAL_INVALID and sig.reason == "invalid_stop"
     assert not w.exchange.ledger.positions
 
 
+@pytest.mark.parametrize(("direction", "stop", "target", "expiry", "reason"), [
+    ("SIDEWAYS", 105.0, 90.0, 3, "invalid_direction"),
+    ("SHORT", 105.0, 90.0, 3, "invalid_direction"),
+    (Direction.LONG, "95", 110.0, 3, "invalid_stop"),
+    (Direction.LONG, 95.0, object(), 3, "invalid_target"),
+    (Direction.LONG, float("-inf"), 110.0, 3, "invalid_stop"),
+    (Direction.LONG, None, 110.0, 3, "invalid_stop"),
+    (Direction.LONG, float("nan"), 110.0, 3, "invalid_stop"),
+    (Direction.LONG, 0.0, 110.0, 3, "invalid_stop"),
+    (Direction.LONG, 101.0, 110.0, 3, "invalid_stop"),
+    (Direction.SHORT, 95.0, 90.0, 3, "invalid_stop"),
+    (Direction.LONG, 95.0, None, 3, "invalid_target"),
+    (Direction.LONG, 95.0, float("inf"), 3, "invalid_target"),
+    (Direction.SHORT, 105.0, 110.0, 3, "invalid_target"),
+    (Direction.LONG, 95.0, 110.0, None, "invalid_expiry"),
+    (Direction.LONG, 95.0, 110.0, 0, "invalid_expiry"),
+    (Direction.LONG, 95.0, 110.0, -1, "invalid_expiry"),
+    (Direction.LONG, 95.0, 110.0, True, "invalid_expiry"),
+    (Direction.LONG, 95.0, 110.0, 1.5, "invalid_expiry"),
+])
+async def test_backtest_and_paper_reject_the_same_invalid_intent(direction, stop, target, expiry, reason):
+    from unittest.mock import AsyncMock
+
+    from backtest.engine import Backtester
+    from backtest.models import BacktestConfig
+
+    symbol = "AAAUSDT"
+    script = {(symbol, 0): TradeIntent(direction, stop, target, expiry)}
+    w = World(script)
+    submit = AsyncMock()
+    w.exchange.place_order = submit
+    await w.start()
+    await w.price(symbol, 100)
+    await w.candle(symbol, 0, 100)
+    submit.assert_not_awaited()
+    assert w.service.counts[f"rejected_{reason}"] == 1
+    # A wrong-side stop cannot become valid because the next bar gaps higher.
+    bars = [Bar(T0, 100, 100, 100, 100, 1), Bar(T0 + H, 102, 102, 102, 102, 1)]
+    result = Backtester(BacktestConfig(slippage=0), Scripted(script)).run({symbol: bars})
+    assert not result.trades and result.skipped == {reason: 1}
+
+
+async def test_rounded_stop_at_entry_is_rejected_before_order_submission():
+    from unittest.mock import AsyncMock
+
+    w = World({("AAAUSDT", 0): long_intent(stop=99.999)})
+    submit = AsyncMock()
+    w.exchange.place_order = submit
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    submit.assert_not_awaited()
+    assert w.signals.signals["sig1"].reason == "invalid_stop"
+
+
+async def test_rounded_target_at_entry_is_rejected_before_order_submission():
+    w = World({("AAAUSDT", 0): long_intent(target=100.001)})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    assert w.signals.signals["sig1"].reason == "invalid_target"
+    assert not w.exchange.pending_entry_count()
+
+
+async def test_malformed_entry_price_rejects_before_decimal_conversion_or_slippage():
+    from backtest.engine import Backtester
+    from backtest.models import BacktestConfig
+
+    w = World({})
+    await w.start()
+    await w.service._act_on_intent("AAAUSDT", Bar(T0, 100, 100, 100, "bad", 1), long_intent())
+    assert w.service.counts["rejected_invalid_entry"] == 1 and not w.signals.signals
+    script = {("AAAUSDT", 0): long_intent()}
+    bars = [Bar(T0, 100, 100, 100, 100, 1), Bar(T0 + H, "bad", 100, 100, 100, 1)]
+    result = Backtester(BacktestConfig(), Scripted(script)).run({"AAAUSDT": bars})
+    assert not result.trades and result.skipped == {"invalid_entry": 1}
+
+
+async def test_partial_fill_save_failure_cancels_remainder_even_if_nested_retry_succeeds():
+    class Store(InMemoryStateStore):
+        writes = 0
+
+        async def save(self, data):
+            self.writes += 1
+            if self.writes == 1:
+                raise OSError("first fill bookkeeping save fails")
+            await super().save(data)
+
+    store = Store()
+    w = World({("AAAUSDT", 0): long_intent(max_bars=2)}, store=store,
+              config=PaperConfig(latency_ms=0, fill_chunk_notional=D(250)))
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    assert w.exchange.persist_ok  # the latest snapshot was successfully retried
+    assert w.exchange.pending_entry_count() == 0
+    assert w.service._tracked["AAAUSDT"].filled
+    assert w.signals.signals["sig1"].status == SIGNAL_ORDERED
+    await w.price("AAAUSDT", 100)
+    assert w.exchange.ledger.positions["AAAUSDT"].quantity == D("2.5")
+    assert store.data is not None and store.data["positions"][0]["meta"]["max_bars"] == 2
+    await w.price("AAAUSDT", 94)
+    assert w.signals.outcomes["sig1"].outcome == STOP
+
+
+@pytest.mark.parametrize(("direction", "stop", "target", "price", "reason"), [
+    (Direction.LONG, 95.0, 110.0, 94.99, "invalid_stop"),
+    (Direction.SHORT, 105.0, 90.0, 105.01, "invalid_stop"),
+    (Direction.LONG, 95.0, 110.0, 111.0, "invalid_target"),
+    (Direction.SHORT, 105.0, 90.0, 89.0, "invalid_target"),
+])
+async def test_gap_across_protection_rejects_paper_fill_and_backtest_open(direction, stop, target, price, reason):
+    from backtest.engine import Backtester
+    from backtest.models import BacktestConfig
+
+    symbol = "AAAUSDT"
+    script = {(symbol, 0): long_intent(direction=direction, stop=stop, target=target)}
+    w = World(script, config=PaperConfig(slippage=D("0.0005"), latency_ms=0))
+    await w.start()
+    await w.price(symbol, 100)
+    await w.candle(symbol, 0, 100)
+    assert w.exchange.pending_entry_count() == 1
+    # For the stop cases slippage alone would hide the breach.
+    await w.price(symbol, price)
+    assert not w.exchange.ledger.positions and not w.closed
+    assert w.signals.signals["sig1"].reason == reason
+    # These are valid strategy candidates rejected at execution, not malformed intents.
+    assert [s.signal_id for s in await w.signals.unresolved_signals()] == ["sig1"]
+    bars = [Bar(T0, 100, 100, 100, 100, 1), Bar(T0 + H, price, price, price, price, 1)]
+    result = Backtester(BacktestConfig(slippage=0.0005), Scripted(script)).run({symbol: bars})
+    assert not result.trades and result.skipped == {reason: 1}
+
+
+async def test_valid_short_intent_can_open_and_take_profit():
+    w = World({("AAAUSDT", 0): long_intent(direction=Direction.SHORT, stop=105.0, target=90.0)})
+    await w.start()
+    await w.price("AAAUSDT", 100)
+    await w.candle("AAAUSDT", 0, 100)
+    await w.price("AAAUSDT", 100)
+    assert w.exchange.ledger.positions["AAAUSDT"].direction is Direction.SHORT
+    await w.price("AAAUSDT", 89)
+    assert w.signals.outcomes["sig1"].outcome == TARGET
+
+
+@pytest.mark.parametrize(("target", "max_bars"), [(None, None), (D(110), None), (None, 2)])
+async def test_legacy_position_restores_and_remains_protected_with_optional_fields(target, max_bars):
+    store = InMemoryStateStore()
+    seed = World({}, store=store)
+    seed.exchange.ledger.apply_entry_fill(
+        symbol="AAAUSDT", direction=Direction.LONG, quantity=D(1), price=D(100), fee=D(0), leverage=5,
+        ts_ms=seed.t - 1, stop_loss=D(95), take_profit=target, tag="legacy", meta={"max_bars": max_bars},
+    )
+    await seed.exchange.persist()
+    boot = World({}, store=store)
+    await boot.start()
+    assert boot.exchange.ledger.positions["AAAUSDT"].take_profit == target
+    assert boot.service._tracked["AAAUSDT"].max_bars == max_bars
+    await boot.price("AAAUSDT", 94)
+    assert boot.signals.outcomes["legacy"].outcome == STOP
+
+
 async def test_max_positions_limit_is_enforced():
-    script = {(s, 0): long_intent(target=None) for s in ("AAAUSDT", "BBBUSDT")}
+    script = {(s, 0): long_intent(target=1_000.0) for s in ("AAAUSDT", "BBBUSDT")}
     w = World(script, ("AAAUSDT", "BBBUSDT"), limits=RiskLimits(leverage=5, max_positions=1))
     await w.start()
     for s in ("AAAUSDT", "BBBUSDT"):
@@ -228,7 +392,7 @@ async def test_only_the_configured_timeframe_and_symbols_reach_the_strategy():
 
 async def test_restart_restores_positions_and_keeps_counting_bars():
     store = InMemoryStateStore()
-    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=3)}, store=store)
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0, max_bars=3)}, store=store)
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -356,7 +520,7 @@ async def test_strategy_stays_degraded_until_contiguous_post_gap_warmup():
 
 
 async def test_open_position_expiry_is_counted_after_symbol_leaves_entry_universe():
-    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)}, allowed={"AAAUSDT"})
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0, max_bars=1)}, allowed={"AAAUSDT"})
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -373,7 +537,7 @@ async def test_open_position_expiry_is_counted_after_symbol_leaves_entry_univers
 
 @pytest.mark.parametrize("quality", [CandleQuality.UNKNOWN, CandleQuality.INCOMPLETE])
 async def test_bad_quality_bar_counts_existing_position_but_expiry_waits_for_a_valid_mark(quality):
-    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)}, allowed={"AAAUSDT"})
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0, max_bars=1)}, allowed={"AAAUSDT"})
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -393,7 +557,7 @@ async def test_bad_quality_bar_counts_existing_position_but_expiry_waits_for_a_v
 
 
 async def test_position_expiry_uses_mark_clock_when_no_candles_arrive():
-    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)})
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0, max_bars=1)})
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -409,7 +573,7 @@ async def test_position_expiry_uses_mark_clock_when_no_candles_arrive():
 
 
 async def test_expiry_health_degrades_until_a_fresh_post_deadline_mark_arrives():
-    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=1)})
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0, max_bars=1)})
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -428,7 +592,7 @@ async def test_expiry_health_degrades_until_a_fresh_post_deadline_mark_arrives()
 
 async def test_legacy_restored_position_uses_a_conservative_non_replaying_cursor():
     store = InMemoryStateStore()
-    w = World({("AAAUSDT", 0): long_intent(target=None, max_bars=3)}, store=store)
+    w = World({("AAAUSDT", 0): long_intent(target=1_000.0, max_bars=3)}, store=store)
     await w.start()
     await w.price("AAAUSDT", 100)
     await w.candle("AAAUSDT", 0, 100)
@@ -533,6 +697,62 @@ async def test_health_goes_red_when_state_saving_fails():
     assert (await w.service.health()).healthy
     w.exchange.persist_ok = False
     assert not (await w.service.health()).healthy
+
+
+async def test_persistence_retry_times_out_and_shutdown_cancels_active_attempt(monkeypatch):
+    import paper.service as paper_module
+
+    monkeypatch.setattr(paper_module, "_PERSIST_RETRY_INTERVAL_S", 0.02)
+    monkeypatch.setattr(paper_module, "_PERSIST_RETRY_MAX_INTERVAL_S", 0.04)
+    monkeypatch.setattr(paper_module, "_PERSIST_RETRY_TIMEOUT_S", 0.05)
+
+    class Store(InMemoryStateStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_next = False
+            self.stall = False
+            self.writes = 0
+            self.attempts = 0
+            self.canceled = 0
+            self.second_attempt = asyncio.Event()
+
+        async def save(self, data):
+            self.writes += 1
+            if self.fail_next:
+                self.fail_next, self.stall = False, True
+                raise OSError("close snapshot failed")
+            if self.stall:
+                self.attempts += 1
+                if self.attempts == 2:
+                    self.second_attempt.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    self.canceled += 1
+            await super().save(data)
+
+    store = Store()
+    w = World({("AAAUSDT", 0): long_intent()}, store=store)
+    try:
+        await w.start()
+        await w.price("AAAUSDT", 100)
+        await w.candle("AAAUSDT", 0, 100)
+        await w.price("AAAUSDT", 100)
+        writes = store.writes
+        await asyncio.sleep(0.06)
+        assert store.writes == writes  # healthy ticks never write
+        store.fail_next = True
+        await w.price("AAAUSDT", 94)
+        revision = w.exchange._ledger_revision
+        await asyncio.wait_for(store.second_attempt.wait(), 2)
+        assert store.canceled == 1 and not w.exchange.persist_ok
+        assert w.exchange.stats["persistence_failures"] == 2
+        task = w.service._persistence_retry_task
+        await asyncio.wait_for(w.service.stop(), 2)
+        assert task is not None and task.cancelled() and store.canceled == 2
+        assert w.exchange._ledger_revision == revision
+    finally:
+        await w.service.stop()
 
 
 async def test_a_burst_of_signals_from_one_candle_close_respects_the_position_cap():

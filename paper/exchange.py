@@ -34,9 +34,11 @@ pending orders are lost on a restart (positions are restored; the service marks 
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import defaultdict
 from collections.abc import Callable, Collection
+from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal
 from typing import Any
@@ -64,6 +66,7 @@ from market.events import FundingRateEvent, MarkPriceUpdateEvent, SymbolsRefresh
 from paper.store import StateStore
 from portfolio.ledger import ClosedTrade, Ledger, LedgerPosition
 from shared.models import Direction, Execution, Order, Portfolio, Position, Symbol
+from strategy.validate import validate_entry_prices
 
 log = get_logger(__name__)
 
@@ -151,6 +154,9 @@ class PaperExchange:
         self._funding_done: set[tuple[str, int]] = set()
         self._seq = 0
         self.persist_ok = True
+        self._save_lock = asyncio.Lock()
+        self._ledger_revision = 0
+        self._saved_revision = 0
         self.stats: dict[str, int] = defaultdict(int)
 
     # ── wiring ──────────────────────────────────────────────────────────────
@@ -201,6 +207,7 @@ class PaperExchange:
             return
         mark = self._marks.get(sym, pos.entry_price)
         self.ledger.apply_funding(sym, pos.sign * event.funding_rate * pos.quantity * mark)
+        self._mark_ledger_dirty()
         self._funding_done.add(key)
         self.stats["funding_charges"] += 1
         await self._persist()
@@ -329,6 +336,11 @@ class PaperExchange:
     # ── fills ───────────────────────────────────────────────────────────────
 
     async def _fill_order(self, order: _PaperOrder, price: Decimal, ts_ms: int) -> None:
+        if not order.reduce_only and not self.persist_ok:
+            await self._cancel_remainder(order, "persistence_degraded", ts_ms)
+            return
+        if not order.reduce_only and self._saved_revision != self._ledger_revision:
+            return  # Wait for the outstanding financial state to commit.
         spec = self._specs.get(order.symbol)
         if spec is None:
             # Restored expiry can queue before exchangeInfo arrives. Keep the
@@ -357,6 +369,18 @@ class PaperExchange:
                 symbol=order.symbol, quantity=qty, price=fill_price, fee=fee, ts_ms=ts_ms, reason=order.exit_reason,
             )
         else:
+            reason = validate_entry_prices(
+                order.direction, price, order.stop_loss, order.take_profit,
+                require_stop=self.config.require_stop, require_target=False,
+            )
+            if reason is None and fill_price != price:
+                reason = validate_entry_prices(
+                    order.direction, fill_price, order.stop_loss, order.take_profit,
+                    require_stop=self.config.require_stop, require_target=False,
+                )
+            if reason is not None:
+                await self._cancel_remainder(order, reason, ts_ms)
+                return
             needed = qty * fill_price / order.leverage
             if needed > self.ledger.free_margin(self._marks):
                 await self._cancel_remainder(order, "insufficient_margin", ts_ms)
@@ -366,6 +390,7 @@ class PaperExchange:
                 leverage=order.leverage, ts_ms=ts_ms, stop_loss=order.stop_loss, take_profit=order.take_profit,
                 tag=order.tag,
             )
+        self._mark_ledger_dirty()
         order.filled += qty
         order.filled_notional += qty * fill_price
         order.last_ms = ts_ms
@@ -391,6 +416,7 @@ class PaperExchange:
         if liq_first:
             if s * (price - liq) <= 0:
                 trade = self.ledger.liquidate(pos.symbol, liq, ts_ms)
+                self._mark_ledger_dirty()
                 self._cancel_pending(pos.symbol, ts_ms)
                 await self._publish_closed(trade, ts_ms)
                 await self._persist()
@@ -425,6 +451,7 @@ class PaperExchange:
         trade = self.ledger.apply_exit_fill(
             symbol=pos.symbol, quantity=qty, price=price, fee=fee, ts_ms=ts_ms, reason=reason,
         )
+        self._mark_ledger_dirty()
         self._cancel_pending(pos.symbol, ts_ms)
         self.stats["fills"] += 1
         await self._publish(OrderFilledEvent(
@@ -439,6 +466,10 @@ class PaperExchange:
     # ── helpers ─────────────────────────────────────────────────────────────
 
     def _validate_entry(self, order: Order) -> str | None:
+        if not self.persist_ok:
+            return "persistence_degraded"
+        if self._saved_revision != self._ledger_revision:
+            return "persistence_pending"
         cfg = self.config
         spec = self._specs.get(order.symbol)
         mark = self._marks.get(order.symbol)
@@ -452,14 +483,14 @@ class PaperExchange:
             return "invalid_leverage"
         if order.symbol in self.ledger.positions or any(not o.reduce_only for o in self._pending.get(order.symbol, [])):
             return "position_open"
-        sign = 1 if order.direction is Direction.LONG else -1
-        if order.stop_loss is None:
-            if cfg.require_stop:
-                return "stop_required"
-        elif sign * (mark - order.stop_loss) <= 0:
-            return "invalid_stop"
-        if order.take_profit is not None and sign * (order.take_profit - mark) <= 0:
-            return "invalid_target"
+        if cfg.require_stop and order.stop_loss is None:
+            return "stop_required"
+        reason = validate_entry_prices(
+            order.direction, mark, order.stop_loss, order.take_profit, require_stop=cfg.require_stop,
+            require_target=False,
+        )
+        if reason is not None:
+            return reason
         if order.quantity * mark / order.leverage > self.ledger.free_margin(self._marks):
             return "insufficient_margin"
         return None
@@ -530,15 +561,53 @@ class PaperExchange:
 
     async def persist(self) -> None:
         """Save the ledger now (the service calls this after it changes a position's bookkeeping)."""
+        self._mark_ledger_dirty()
         await self._persist()
 
-    async def _persist(self) -> None:
+    async def retry_persistence(self, *, timeout: float) -> bool:
+        """Retry unchanged state when needed. Return whether work is still outstanding."""
+        if self._store is None or (self.persist_ok and self._saved_revision == self._ledger_revision):
+            return False
+        if self._save_lock.locked():
+            return True  # Let the active writer finish before trying again.
+        await self._persist(timeout=timeout)
+        return not self.persist_ok or self._saved_revision != self._ledger_revision
+
+    def _mark_ledger_dirty(self) -> None:
+        if self._store is not None:
+            self._ledger_revision += 1
+
+    async def _persist(self, *, timeout: float | None = None) -> None:
         if self._store is None:
             return
-        try:
-            await self._store.save(self.ledger.to_dict())
-            self.persist_ok = True
-        except Exception:
-            self.persist_ok = False        # surfaced by the service's health(); trading continues
-            self.stats["persistence_failures"] += 1
-            log.exception("paper_exchange.persist_failed")
+        canceled: list[_PaperOrder] = []
+        async with self._save_lock:
+            revision = self._ledger_revision
+            if self.persist_ok and self._saved_revision == revision:
+                return
+            try:
+                # Ledger metadata is mutable. Take a detached current snapshot
+                # inside the lock so a queued writer cannot regress storage.
+                async with asyncio.timeout(timeout):
+                    await self._store.save(deepcopy(self.ledger.to_dict()))
+            except Exception:
+                self.persist_ok = False
+                self.stats["persistence_failures"] += 1
+                log.exception("paper_exchange.persist_failed", revision=revision)
+                # Cancel exposure synchronously, even if another save succeeds
+                # before its failure notifications finish. Keep all exits.
+                canceled = [order for orders in self._pending.values() for order in orders if not order.reduce_only]
+                for order in canceled:
+                    self._drop(order, CANCELED if order.filled > 0 else REJECTED, self._clock())
+            else:
+                self._saved_revision = revision
+                if revision == self._ledger_revision:
+                    self.persist_ok = True
+        # Publishing can call back into persist() via the paper service.
+        # Never await a subscriber while holding the save lock.
+        for order in canceled:
+            self.stats["orders_failed"] += 1
+            await self._publish(OrderFailedEvent(
+                timestamp_ms=order.last_ms, correlation_id=order.tag or order.order_id,
+                order_id=order.order_id, symbol=order.symbol, reason="persistence_degraded",
+            ))

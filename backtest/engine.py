@@ -52,6 +52,7 @@ from backtest.models import BacktestConfig, BacktestResult, TradeRecord
 from risk.engine import RiskLimits, size_position
 from shared.models import Direction
 from strategy.base import Bar, Strategy, TradeIntent, validate_contiguous_bars
+from strategy.validate import validate_entry_prices, validate_trade_intent
 
 _MIN_NOTIONAL = 5.0  # Binance's minimum order value, USDT
 
@@ -178,7 +179,13 @@ class Backtester:
                 if sym in self._positions or sym in self._pending:
                     self._skipped["position_open"] += 1
                 else:
-                    self._pending[sym] = intent
+                    reason = validate_trade_intent(
+                        intent.direction, bar.close, intent.stop_loss, intent.take_profit, intent.max_bars,
+                    )
+                    if reason is not None:
+                        self._skipped[reason] += 1
+                    else:
+                        self._pending[sym] = intent
             equity_curve.append((bar_end, self._equity()))
 
         # End of data: close what is left at the last close; drop unfilled intents.
@@ -240,18 +247,22 @@ class Backtester:
 
     def _open(self, sym: str, bar: Bar, intent: TradeIntent, t: int, bar_end: int) -> _Position | None:
         cfg = self.config
-        sign = 1 if intent.direction is Direction.LONG else -1
         if len(self._positions) + self._held_slots >= cfg.max_positions:
             self._skipped["max_positions"] += 1
             return None
-        entry = self._slipped(bar.open, sign)
-        stop_distance = sign * (entry - intent.stop_loss)
-        if stop_distance <= 0:
-            self._skipped["invalid_stop"] += 1
+        reason = validate_trade_intent(intent.direction, bar.open, intent.stop_loss, intent.take_profit, intent.max_bars)
+        if reason is not None:
+            self._skipped[reason] += 1
             return None
-        if intent.take_profit is not None and sign * (intent.take_profit - entry) <= 0:
-            self._skipped["invalid_target"] += 1
+        sign = 1 if intent.direction is Direction.LONG else -1
+        entry = self._slipped(float(bar.open), sign)
+        stop = float(intent.stop_loss)
+        target = None if intent.take_profit is None else float(intent.take_profit)
+        reason = validate_entry_prices(intent.direction, entry, stop, target)
+        if reason is not None:
+            self._skipped[reason] += 1
             return None
+        stop_distance = sign * (entry - stop)
 
         sized = size_position(
             self._equity(), self._used_margin() + self._held_margin, entry, stop_distance, self._limits,
@@ -267,7 +278,7 @@ class Backtester:
         self._balance -= fee
         pos = _Position(
             symbol=sym, sign=sign, quantity=quantity, entry_price=entry, entry_time_ms=t,
-            stop=intent.stop_loss, target=intent.take_profit, max_bars=intent.max_bars,
+            stop=stop, target=target, max_bars=intent.max_bars,
             margin=margin, liq_price=liq, entry_fee=fee, risk_amount=risk_amount,
             rationale=intent.rationale, last_funding_ms=t, last_close=entry,
         )

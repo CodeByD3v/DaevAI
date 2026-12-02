@@ -28,7 +28,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, DecimalException
 from typing import Any
 
 from core.events import EventBus
@@ -47,7 +47,9 @@ from market.events import (
 )
 from paper.exchange import PaperExchange
 from paper.store import (
+    SIGNAL_INVALID,
     SIGNAL_LOST,
+    SIGNAL_NEW,
     SIGNAL_ORDERED,
     SIGNAL_REJECTED,
     SIGNAL_SKIPPED,
@@ -58,11 +60,15 @@ from paper.store import (
 )
 from risk.engine import RiskEngine
 from shared.models import Order, Symbol
-from strategy.base import Bar, Strategy
+from strategy.base import Bar, Strategy, TradeIntent
+from strategy.validate import is_finite_price, validate_trade_intent
 
 log = get_logger(__name__)
 
 _BAR_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
+_PERSIST_RETRY_INTERVAL_S = 15.0
+_PERSIST_RETRY_MAX_INTERVAL_S = 120.0
+_PERSIST_RETRY_TIMEOUT_S = 10.0
 
 
 @dataclass(slots=True)
@@ -135,6 +141,7 @@ class PaperTradingService:
         self._warmup_reload = warmup_reload
         self._reload_task: asyncio.Task[None] | None = None
         self._reload_poll_task: asyncio.Task[None] | None = None
+        self._persistence_retry_task: asyncio.Task[None] | None = None
         self._reload_pending: set[str] = set()
         self._reload_after: dict[str, int] = {}
         self._strategy_revision: dict[str, object] = {}
@@ -189,19 +196,31 @@ class PaperTradingService:
         self._bus.subscribe(OrderFailedEvent, self.on_order_failed)
         self._bus.subscribe(PositionClosedEvent, self.on_position_closed)
         self._started = True
+        self._persistence_retry_task = asyncio.create_task(self._poll_persistence(), name="paper-persistence-retry")
         if self._warmup_reload is not None and self._active_universe is not None:
             self._reload_poll_task = asyncio.create_task(self._poll_warmup(), name="paper-warmup-poll")
         log.info("paper_trading.started", timeframe=self._timeframe, restored_positions=len(self._tracked))
 
     async def stop(self) -> None:
         self._started = False
-        tasks = [task for task in (self._reload_task, self._reload_poll_task) if task is not None]
+        tasks = [
+            task for task in (self._reload_task, self._reload_poll_task, self._persistence_retry_task)
+            if task is not None
+        ]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._reload_task = self._reload_poll_task = None
+        self._persistence_retry_task = None
         self._reload_pending.clear()
+
+    async def _poll_persistence(self) -> None:
+        delay = _PERSIST_RETRY_INTERVAL_S
+        while True:
+            await asyncio.sleep(delay)
+            pending = await self._exchange.retry_persistence(timeout=_PERSIST_RETRY_TIMEOUT_S)
+            delay = min(2 * delay, _PERSIST_RETRY_MAX_INTERVAL_S) if pending else _PERSIST_RETRY_INTERVAL_S
 
     async def health(self) -> HealthStatus:
         now_ms = self._clock()
@@ -620,23 +639,56 @@ class PaperTradingService:
         tr.bars_held += 1
         await self._remember(symbol)
 
-    async def _act_on_intent(self, symbol: str, bar: Bar, intent: Any) -> None:
+    async def _act_on_intent(self, symbol: str, bar: Bar, intent: TradeIntent) -> None:
         signal_id = self._new_id()
         created_ms = bar.open_time_ms + self._bar_ms
-        ref = Decimal(str(bar.close))
         spec = self._specs.get(symbol)
         tick = spec.tick_size if spec else Decimal(0)
-        stop = _round_to_tick(Decimal(str(intent.stop_loss)), tick)
-        target = None if intent.take_profit is None else _round_to_tick(Decimal(str(intent.take_profit)), tick)
+        reason = validate_trade_intent(intent.direction, bar.close, intent.stop_loss, intent.take_profit, intent.max_bars)
+
+        def log_invalid(rejection: str | None) -> None:
+            self._count(f"rejected_{rejection}")
+            log.warning("paper_trading.invalid_intent", symbol=symbol, signal_id=signal_id, reason=rejection)
+
+        if reason == "invalid_direction" or not is_finite_price(bar.close) or not is_finite_price(intent.stop_loss):
+            log_invalid(reason)
+            return
+        if (intent.take_profit is not None and not is_finite_price(intent.take_profit)) or (
+            intent.max_bars is not None and (
+                type(intent.max_bars) is not int or not -2_147_483_648 <= intent.max_bars <= 2_147_483_647
+            )
+        ):
+            log_invalid(reason)
+            return
+        try:
+            ref = Decimal(str(bar.close))
+        except (DecimalException, ValueError):
+            log_invalid(reason or "invalid_entry")
+            return
+        try:
+            stop = _round_to_tick(Decimal(str(intent.stop_loss)), tick)
+        except (DecimalException, ValueError):
+            log_invalid(reason or "invalid_stop")
+            return
+        try:
+            target = None if intent.take_profit is None else _round_to_tick(Decimal(str(intent.take_profit)), tick)
+        except (DecimalException, ValueError):
+            log_invalid(reason or "invalid_target")
+            return
+        reason = reason or validate_trade_intent(intent.direction, ref, stop, target, intent.max_bars)
         row = SignalRow(
             signal_id=signal_id, symbol=symbol, timeframe=self._timeframe, strategy_name=self._strategy.name,
             direction=intent.direction.value, created_ms=created_ms, ref_price=ref, stop_loss=stop,
             take_profit=target, max_bars=intent.max_bars,
             expiry_ms=None if intent.max_bars is None else created_ms + intent.max_bars * self._bar_ms,
             confidence=float(intent.confidence), rationale=intent.rationale[:400],
+            status=SIGNAL_INVALID if reason else SIGNAL_NEW, reason=reason or "",
         )
         await self._store.insert_signal(row)                      # write first, act second
         self._count("signals")
+        if reason:
+            self._count(f"rejected_{reason}")
+            return
 
         if symbol in self._tracked or symbol in self._exchange.ledger.positions:
             await self._store.update_signal_status(signal_id, SIGNAL_SKIPPED, "position_open")

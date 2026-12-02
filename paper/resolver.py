@@ -14,7 +14,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from decimal import Decimal
 
-from paper.store import OUTCOME_NO_ENTRY, SOURCE_CANDLES, OutcomeRow, SignalRow
+from paper.store import (
+    OUTCOME_NO_ENTRY,
+    SIGNAL_INVALID,
+    SOURCE_CANDLES,
+    OutcomeRow,
+    SignalRow,
+)
 from strategy.base import Bar
 
 OUTCOME_OPEN = "OPEN"
@@ -24,6 +30,10 @@ def resolve_signal(
     sig: SignalRow, bars: Sequence[Bar], bar_ms: int, now_ms: int, *, entry_window_bars: int = 1,
 ) -> OutcomeRow | None:
     """Return the outcome, or None if there are not enough closed bars yet to decide."""
+    if sig.status == SIGNAL_INVALID:
+        return None
+    # Unmarked legacy records retain their original optional protection and
+    # direction aliases. Never infer a new contract from an old rejection reason.
     after = [b for b in bars if b.open_time_ms >= sig.created_ms]
     if not after:
         return None
@@ -31,7 +41,10 @@ def resolve_signal(
     if after[0].open_time_ms != expected_entry_open:
         # A missing entry observation cannot be called a verified NO_ENTRY.
         return None
-    long = sig.direction.upper() in ("LONG", "BUY")
+    direction = sig.direction.upper()
+    if direction not in ("LONG", "BUY", "SHORT", "SELL"):
+        return None
+    long = direction in ("LONG", "BUY")
     entry_bar = after[0]
     if entry_bar.open_time_ms - sig.created_ms > entry_window_bars * bar_ms:
         return _row(sig, OUTCOME_NO_ENTRY, None, None, None, None, None, now_ms)

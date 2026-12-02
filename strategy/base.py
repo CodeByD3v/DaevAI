@@ -8,10 +8,8 @@ a time, per symbol, in time order, and the strategy may answer with a
 already closed, it cannot look ahead; the engine fills the intent at the NEXT
 bar's open, never at the bar that produced it.
 
-Every intent must carry a stop loss (``stop_loss`` is required by the type). A
-take profit and a maximum holding time are optional but recommended: a
-position with neither a target nor an expiry stays open until the stop or the
-end of the data.
+Every new entry must carry a stop loss, a take profit and a positive maximum
+holding time. The entry validators reject intents with missing protection.
 """
 
 from __future__ import annotations

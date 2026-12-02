@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from paper.resolver import resolve_signal
-from paper.store import SignalRow
+from paper.store import SIGNAL_INVALID, SIGNAL_REJECTED, InMemorySignalStore, SignalRow
 from strategy.base import Bar
 
 H = 3_600_000
@@ -60,3 +60,36 @@ def test_late_first_bar_is_unresolved():
 def test_touching_the_target_is_not_a_fill():
     # High reaches exactly the target: the backtester needs price to trade past it, so this is not hit.
     assert resolve_signal(sig(), [bar(1, 100, 110, 99, 105)], H, 0) is None
+
+
+def test_structurally_invalid_signal_never_gets_hypothetical_outcome():
+    rejected = sig(max_bars=0)
+    rejected.status = SIGNAL_INVALID
+    rejected.reason = "invalid_expiry"
+    assert resolve_signal(rejected, [bar(1, 100, 112, 99, 111)], H, 0) is None
+
+
+def test_unrecognized_legacy_direction_cannot_be_scored_as_short():
+    assert resolve_signal(sig("SIDEWAYS", stop="105", target="90"), [bar(1, 100, 101, 89, 91)], H, 0) is None
+
+
+async def test_candidates_exclude_invalid_rows_before_limit_and_preserve_legacy_semantics():
+    invalid = sig(max_bars=0)
+    invalid.status = SIGNAL_INVALID
+    invalid.reason = "invalid_expiry"
+    risk_limited = sig()
+    risk_limited.signal_id = "risk-limited"
+    risk_limited.status = SIGNAL_REJECTED
+    risk_limited.reason = "max_positions"
+    legacy = sig("SELL", stop="105", max_bars=None)
+    legacy.signal_id = "legacy"
+    legacy.take_profit = None
+    legacy.status = SIGNAL_REJECTED
+    legacy.reason = "max_positions"
+    store = InMemorySignalStore()
+    for row in (invalid, risk_limited, legacy):
+        await store.insert_signal(row)
+    assert [row.signal_id for row in await store.unresolved_signals(limit=1)] == ["risk-limited"]
+    assert store.signals["s"].reason == "invalid_expiry"
+    assert resolve_signal(risk_limited, [bar(1, 100, 112, 99, 111)], H, 0).outcome == "TARGET"
+    assert resolve_signal(legacy, [bar(1, 100, 106, 99, 101)], H, 0).outcome == "STOP"

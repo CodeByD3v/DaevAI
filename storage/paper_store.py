@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from core.database import Database
-from paper.store import SIGNAL_ORDERED, OutcomeRow, SignalRow
+from paper.store import SIGNAL_INVALID, SIGNAL_ORDERED, OutcomeRow, SignalRow
 from storage.models import PaperStateRecord, SignalOutcomeRecord, SignalRecord
 
 
@@ -53,7 +53,7 @@ class PostgresSignalStore:
             await session.execute(stmt)
 
     async def unresolved_signals(self, limit: int = 1000) -> list[SignalRow]:
-        return await self._unresolved(SignalRecord.status != SIGNAL_ORDERED, limit)
+        return await self._unresolved(SignalRecord.status.not_in((SIGNAL_ORDERED, SIGNAL_INVALID)), limit)
 
     async def ordered_unresolved(self, limit: int = 1000) -> list[SignalRow]:
         return await self._unresolved(SignalRecord.status == SIGNAL_ORDERED, limit)

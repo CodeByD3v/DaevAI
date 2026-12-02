@@ -4,8 +4,9 @@ Judge signals that never traded, from stored candles.
     python tools/resolve_signals.py              # write outcomes (verification_source = candles)
     python tools/resolve_signals.py --dry-run    # only print what it would write
 
-Takes every signal with no outcome row whose status is not ORDERED (rejected by risk, skipped, no
-symbol spec, or lost in a restart) and scores it with ``paper/resolver.py``: entry at the next bar's
+Scores eligible signals with no outcome row (rejected by risk, skipped, no symbol
+spec, or lost in a restart). ORDERED and structurally INVALID signals are excluded.
+The candle resolver uses entry at the next bar's
 open, stop first, target only when price trades past it, expiry at the close of the last bar. Only
 the R multiple is meaningful (no sizing, fees or funding). Signals that cannot be decided yet are
 left alone, so it is safe to run repeatedly (e.g. once a day). See docs/PAPER_TRADING.md.
