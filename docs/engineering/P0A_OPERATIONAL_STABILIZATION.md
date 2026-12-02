@@ -168,3 +168,44 @@ attempt instead of the later status event. The run reused the existing
 disposable localhost database at `f4a1c9d2e730`. Scoped Ruff and MyPy passed
 for `market/market_service.py` and `tests/test_recovery_priority.py`, and
 `git diff --check` passed.
+
+## Historical recovery follow-up
+
+The two independently reviewed files were compared against main
+`bb7b535fc47c87fdf1a4a894cb8840e4494631fd` and integrated verbatim on
+`codex/p0-a-historical-recovery`. The comparison found changes only to
+startup gap accounting, coverage rechecks, and the three appended regressions.
+
+- Known older gaps retain their full half-open bounds, from the next aligned
+  minute after the last stored candle through the startup recovery window's
+  opening boundary. The fixed **48-hour operational horizon** is anchored at
+  that window's start. The recent portion feeds operational health, while
+  earlier known ranges appear separately in `historical_recovery_unresolved`.
+  A symbol with only known historical gaps can have healthy operational coverage.
+- The existing periodic recheck examines up to 20 symbols per tick and up to
+  eight hours per symbol. It subtracts only committed, aligned COMPLETE minute
+  runs. Partial repairs leave exact unresolved intervals. Fully covered
+  intervals clear from current diagnostics. UNKNOWN rows and absent minutes
+  supply no coverage, and deficiencies with unknown bounds remain explicitly
+  unresolved. The original startup recovery evidence is preserved.
+- Known intervals and scan cursors are process-local. They describe gaps found
+  on this startup and cannot serve as a durable inventory across restarts.
+  Further chronological scheduling optimization is deferred. The existing
+  scheduler and WebSocket timeout values remain in use.
+
+The supplied tests check full bounds and the 48-hour split, retention of
+unknown boundaries, and partial and complete repairs against PostgreSQL.
+The full suite passed **640 tests in 36.10 s**, three above the merged
+P0-B baseline of 637. Verification used
+`python -m pytest tests -q --tb=short` with `DAEVAI_RUN_DB_TESTS=1` against
+an isolated PostgreSQL 18.6 clone of the disposable schema at
+`f4a1c9d2e730`. Scoped Ruff, MyPy (`--explicit-package-bases`), and
+`git diff --check` passed.
+
+Production qualification still requires a verified backup and isolated
+restore, rollback and position-protection checks, representative ARM/Linux
+resource evidence, and live recovery and health verification. WebSocket
+disconnect diagnostics remain open. Correlate group and connection IDs,
+close reasons and reconnect timing with persisted gaps before drawing
+conclusions about the production disconnects. P0-C is the next implementation
+package after this follow-up is accepted.

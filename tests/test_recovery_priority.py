@@ -829,3 +829,162 @@ async def test_postgres_runtime_repair_requires_commit_and_repairs_finalized_agg
         async with db.session() as session:
             await session.execute(delete(CandleRecord).where(CandleRecord.symbol == name))
         await db.stop()
+
+
+
+@pytest.mark.asyncio
+async def test_known_older_gap_keeps_full_bounds_and_only_the_recent_part_is_operational(market_service, monkeypatch):
+    from storage import repository
+
+    service = market_service
+    names = _seed_symbols(service, count=2)
+    _requested, symbols = _install(service, monkeypatch, names=names, total=1_000, reserve=250, ceiling=2_500)
+    service.set_priority_symbols_provider(lambda: names)
+    start = NOW_MS // 3_600_000 * 3_600_000 - 2 * 3_600_000
+    horizon = start - market_module._OPERATIONAL_HORIZON_MS
+    seven_days = start - 7 * 24 * 3_600_000 - 10 * MIN
+    latest = {names[0]: seven_days, names[1]: start - 40 * MIN}
+
+    async def latest_time(session, *, symbol, timeframe):  # type: ignore[no-untyped-def]
+        return latest[symbol]
+
+    monkeypatch.setattr(repository, "get_latest_candle_time", latest_time)
+    service._current_recovery_windows.clear()
+    service._older_recovery_deficiencies.clear()
+    service._historical_recovery_windows.clear()
+
+    await service._recover_recent_candles(symbols, window_start_ms=start)
+
+    long_gap, short_gap = names
+    assert service._historical_recovery_windows[long_gap] == [(seven_days + MIN, horizon)]
+    assert (horizon, start) in service._current_recovery_windows[long_gap]
+    assert short_gap not in service._historical_recovery_windows
+    assert (latest[short_gap] + MIN, start) in service._current_recovery_windows[short_gap]
+    assert not service._older_recovery_deficiencies
+
+
+@pytest.mark.asyncio
+async def test_unknown_older_gap_boundaries_are_never_cleared_by_recent_data(market_service, monkeypatch):
+    from storage import repository
+
+    service = market_service
+    names = _seed_symbols(service, count=1)
+    _requested, symbols = _install(service, monkeypatch, names=names, total=1_000, reserve=250, ceiling=2_500)
+    service.set_priority_symbols_provider(lambda: names)
+    symbols = [symbol.model_copy(update={"onboard_date_ms": 1}) for symbol in symbols]
+    monkeypatch.setattr(repository, "get_latest_candle_time", AsyncMock(return_value=None))
+    service._current_recovery_windows.clear()
+    service._older_recovery_deficiencies.clear()
+    service._historical_recovery_windows.clear()
+    start = NOW_MS // 3_600_000 * 3_600_000 - 2 * 3_600_000
+
+    await service._recover_recent_candles(symbols, window_start_ms=start)
+    assert names[0] in service._older_recovery_deficiencies
+    assert not service._historical_recovery_windows
+    # Verified recent coverage and rechecks cannot erase a deficiency whose bounds are unknown.
+    service._record_verified_page(names[0], start, start + 3_600_000)
+    await service._recheck_startup_coverage()
+    assert names[0] in service._older_recovery_deficiencies
+
+
+@pytest.mark.asyncio
+async def test_postgres_recheck_reconciles_known_gaps_by_committed_coverage(market_service, monkeypatch):
+    import os
+    from decimal import Decimal
+    from uuid import uuid4
+
+    from sqlalchemy import delete
+
+    from core.config import get_config
+    from core.database import Database
+    from market.events import CandleClosedEvent, CandleProvenance, CandleQuality
+    from storage import repository
+    from storage.models import CandleRecord
+    from storage.partitions import ensure_partitions_covering
+
+    if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
+        pytest.skip("opt-in PostgreSQL integration")
+    service = market_service
+    long_name = "OLDGAPL" + uuid4().hex[:10].upper()
+    short_name = "OLDGAPS" + uuid4().hex[:10].upper()
+    service._symbol_registry._symbols = {n: _make_symbol(n) for n in (long_name, short_name)}
+    db = Database(get_config().resolved_database_url)
+    await db.start()
+    service._database = db
+    day = 24 * 3_600_000
+    start = H
+    horizon = start - market_module._OPERATIONAL_HORIZON_MS
+    long_latest = start - 7 * day - MIN  # a seven-day gap
+    short_latest = start - 31 * MIN       # a thirty-minute gap
+
+    def minute(name, t, quality=CandleQuality.COMPLETE):  # type: ignore[no-untyped-def]
+        return CandleClosedEvent(
+            symbol=name, timeframe="1m", open_time_ms=t, open=Decimal(1), high=Decimal(2), low=Decimal(1),
+            close=Decimal(2), volume=Decimal(3), quote_volume=Decimal(6), trade_count=4, quality=quality,
+            provenance=CandleProvenance.REST_BACKFILL, timestamp_ms=t + MIN,
+        )
+
+    async def commit(name, first, last, *, skip=(), quality=None):  # type: ignore[no-untyped-def]
+        events = [
+            minute(name, t, quality or CandleQuality.COMPLETE) for t in range(first, last, MIN) if t not in skip
+        ]
+        async with db.session() as session:
+            for i in range(0, len(events), 1000):
+                await repository.upsert_candles(session, events[i:i + 1000])
+
+    async def drain(passes):  # type: ignore[no-untyped-def]
+        for _ in range(passes):
+            await service._recheck_startup_coverage()
+
+    try:
+        async with db.session() as session:
+            await ensure_partitions_covering(session, table="candles", start_ms=long_latest, end_ms=start)
+        service._current_recovery_windows.clear()
+        service._historical_recovery_windows.clear()
+        service._older_recovery_deficiencies.clear()
+        service._record_older_gap(long_name, long_latest, start)
+        service._record_older_gap(short_name, short_latest, start)
+        old_end = horizon
+        old_start = long_latest + MIN
+        assert service._historical_recovery_windows[long_name] == [(old_start, old_end)]
+
+        # Short gap, partial repair: one UNKNOWN and one absent minute stay unresolved.
+        unknown_t, absent_t = short_latest + 5 * MIN, short_latest + 9 * MIN
+        await commit(short_name, short_latest + MIN, start, skip={unknown_t, absent_t})
+        await commit(short_name, unknown_t, unknown_t + MIN, quality=CandleQuality.UNKNOWN)
+        await drain(2)
+        assert sorted(service._current_recovery_windows[short_name]) == [
+            (unknown_t, unknown_t + MIN), (absent_t, absent_t + MIN),
+        ]
+        await commit(short_name, unknown_t, unknown_t + MIN)
+        await commit(short_name, absent_t, absent_t + MIN)
+        await drain(2)
+        assert short_name not in service._current_recovery_windows
+
+        # Long gap: committing only the operational 48 hours must not certify the older five days.
+        await commit(long_name, horizon, start)
+        await drain(25)
+        assert long_name not in service._current_recovery_windows
+        assert service._historical_recovery_windows[long_name] == [(old_start, old_end)]
+        diagnostics = (await _health(service, monkeypatch)).diagnostics
+        assert diagnostics["historical_recovery_unresolved"]["count"] == 1  # type: ignore[index]
+
+        # Partial historical repair retains the exact unresolved remainder (a prefix and a UNKNOWN minute).
+        repaired_end = old_start + day
+        bad = old_start + 3 * MIN
+        await commit(long_name, old_start, repaired_end, skip={bad})
+        await commit(long_name, bad, bad + MIN, quality=CandleQuality.UNKNOWN)
+        await drain(60)
+        assert sorted(service._historical_recovery_windows[long_name]) == [
+            (bad, bad + MIN), (repaired_end, old_end),
+        ]
+        # Complete repair clears everything, and only then.
+        await commit(long_name, bad, bad + MIN)
+        await commit(long_name, repaired_end, old_end)
+        await drain(60)
+        assert long_name not in service._historical_recovery_windows
+        assert not service._current_recovery_windows
+    finally:
+        async with db.session() as session:
+            await session.execute(delete(CandleRecord).where(CandleRecord.symbol.in_([long_name, short_name])))
+        await db.stop()

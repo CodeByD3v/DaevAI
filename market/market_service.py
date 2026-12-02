@@ -110,6 +110,9 @@ _RUNTIME_PAGE_TIMEOUT_S = 90
 _RUNTIME_MAX_PENDING_GAPS = 128
 _RUNTIME_MAX_PASSES = 4
 _RUNTIME_CONTINUATION_COOLDOWN_S = 60.0
+# Known older gaps are split here: the recent part is operational (it drives health), the part
+# before it stays recorded as unresolved historical evidence and never blocks operation.
+_OPERATIONAL_HORIZON_MS = 48 * 60 * 60_000
 _STARTUP_RECHECK_INTERVAL_S = 60
 _STARTUP_RECHECK_SYMBOLS = 20
 _KLINES_PATH = "/fapi/v1/klines"
@@ -172,6 +175,7 @@ class MarketService:
         self._recovery_priority_unrecovered: set[str] = set()
         self._current_recovery_windows: dict[str, list[tuple[int, int]]] = {}
         self._older_recovery_deficiencies: set[str] = set()
+        self._historical_recovery_windows: dict[str, list[tuple[int, int]]] = {}
         self._startup_deficiencies_recorded = False
         self._pending_runtime_gaps: list[StreamGapEvent] = []
         self._runtime_reconcile_task: asyncio.Task[None] | None = None
@@ -480,7 +484,11 @@ class MarketService:
                 terminal_sample.append({"connection_id": connection_id, "started_ms": started_ms})
                 if len(terminal_sample) == 5:
                     break
+        historical: list[JsonValue] = list(sorted(self._historical_recovery_windows)[:5])
         diagnostics: dict[str, JsonValue] = {
+            "historical_recovery_unresolved": {
+                "count": len(self._historical_recovery_windows), "symbols": historical,
+            },
             "startup_recovery_current": {"count": len(current), "symbols": sample},
             "startup_recovery_priority": {"count": len(priority), "symbols": priority_sample},
             "runtime_recovery_terminal": {"count": self._runtime_terminal_count, "gaps": terminal_sample},
@@ -609,14 +617,16 @@ class MarketService:
         from storage import repository
 
         db = self._database
-        names = sorted(self._current_recovery_windows)
+        names = sorted(set(self._current_recovery_windows) | set(self._historical_recovery_windows))
         if db is None or not names:
             return
         offset = self._startup_recheck_offset % len(names)
         selected = (names[offset:] + names[:offset])[:_STARTUP_RECHECK_SYMBOLS]
         self._startup_recheck_offset = offset + len(selected)
         for symbol in selected:
-            ranges = sorted(self._current_recovery_windows.get(symbol, ()))
+            ranges = sorted([
+                *self._current_recovery_windows.get(symbol, ()), *self._historical_recovery_windows.get(symbol, ()),
+            ])
             if not ranges:
                 continue
             cursor = self._startup_recheck_next.get(symbol, ranges[0][0])
@@ -645,7 +655,7 @@ class MarketService:
                         run_start = minute
                     previous = minute
                 self._record_verified_page(symbol, run_start, previous + _CANDLE_INTERVAL_MS)
-            if symbol not in self._current_recovery_windows:
+            if symbol not in self._current_recovery_windows and symbol not in self._historical_recovery_windows:
                 self._startup_recheck_next.pop(symbol, None)
 
     async def _publish_symbol_universe(self) -> None:
@@ -1271,7 +1281,10 @@ class MarketService:
             ))
             if has_older_expected_gap:
                 older_gap_symbols += 1
-                self._older_recovery_deficiencies.add(name)
+                if latest is not None:
+                    self._record_older_gap(name, latest, start_ms)
+                else:
+                    self._older_recovery_deficiencies.add(name)  # boundaries unknown: never auto-cleared
                 limited_symbols.add(name)
                 earliest_gap_ms = start_ms if earliest_gap_ms is None else min(earliest_gap_ms, start_ms)
             if not missing:
@@ -1422,9 +1435,20 @@ class MarketService:
                 break
         self._current_recovery_windows.setdefault(symbol, []).extend(ranges)
 
-    def _record_verified_page(self, symbol: str, start_ms: int, end_ms: int) -> None:
-        remaining = []
-        for left, right in self._current_recovery_windows.get(symbol, ()):
+    def _record_older_gap(self, symbol: str, latest_ms: int, start_ms: int) -> None:
+        """Keep the whole known gap. Only the recent part is operational; the rest is historical evidence."""
+        gap_start = self._minute_ceil(latest_ms + _CANDLE_INTERVAL_MS)
+        if gap_start >= start_ms:
+            return
+        horizon = start_ms - _OPERATIONAL_HORIZON_MS
+        if gap_start < horizon:
+            self._historical_recovery_windows.setdefault(symbol, []).append((gap_start, horizon))
+        self._current_recovery_windows.setdefault(symbol, []).append((max(gap_start, horizon), start_ms))
+
+    @staticmethod
+    def _subtract_verified(ranges: Sequence[tuple[int, int]], start_ms: int, end_ms: int) -> list[tuple[int, int]]:
+        remaining: list[tuple[int, int]] = []
+        for left, right in ranges:
             if end_ms <= left or start_ms >= right:
                 remaining.append((left, right))
             else:
@@ -1432,12 +1456,17 @@ class MarketService:
                     remaining.append((left, start_ms))
                 if end_ms < right:
                     remaining.append((end_ms, right))
-        if remaining:
-            self._current_recovery_windows[symbol] = remaining
-        else:
-            self._current_recovery_windows.pop(symbol, None)
-            if symbol not in self._older_recovery_deficiencies:
-                self._recovery_priority_unrecovered.discard(symbol)
+        return remaining
+
+    def _record_verified_page(self, symbol: str, start_ms: int, end_ms: int) -> None:
+        for windows in (self._current_recovery_windows, self._historical_recovery_windows):
+            remaining = self._subtract_verified(windows.get(symbol, ()), start_ms, end_ms)
+            if remaining:
+                windows[symbol] = remaining
+            else:
+                windows.pop(symbol, None)
+        if symbol not in self._current_recovery_windows and symbol not in self._older_recovery_deficiencies:
+            self._recovery_priority_unrecovered.discard(symbol)
 
     async def _recover_committed_page(
         self, symbols: Sequence[Symbol], start_ms: int, end_ms: int, budget: int,
