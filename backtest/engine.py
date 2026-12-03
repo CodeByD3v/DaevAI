@@ -114,6 +114,8 @@ class Backtester:
         self._signals = 0
         self._funding_actual = 0
         self._funding_assumed = 0
+        self._funding_actual_amount = 0.0
+        self._funding_assumed_amount = 0.0
         self._data_gaps = 0
         self._last_open: dict[str, int] = {}
         self._held_slots = 0        # positions that exit during this bar but were open at its open
@@ -205,6 +207,8 @@ class Backtester:
             skipped=dict(self._skipped),
             funding_actual=self._funding_actual,
             funding_assumed=self._funding_assumed,
+            funding_actual_amount=self._funding_actual_amount,
+            funding_assumed_amount=self._funding_assumed_amount,
             data_gaps=self._data_gaps,
             symbols=len(bars_by_symbol),
             bars=total_bars,
@@ -299,8 +303,10 @@ class Backtester:
             pos.funding_paid += charge
             if stored:
                 self._funding_actual += 1
+                self._funding_actual_amount += charge
             else:
                 self._funding_assumed += 1
+                self._funding_assumed_amount += charge
         pos.last_funding_ms = bar_end
 
         hit = self._exit_level(pos, bar, entry_bar)

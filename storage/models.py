@@ -129,6 +129,25 @@ class FundingRateRecord(Base):
     next_funding_time_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class FundingSettlementRecord(Base):
+    """One settled funding rate per symbol per settlement (``/fapi/v1/fundingRate``).
+
+    Unlike ``funding_rates`` (live snapshots of the last settled rate), each row is an
+    exact historical settlement: ``settlement_ms`` is Binance's ``fundingTime``. Only
+    ``Regular`` rates are stored. ``mark_price`` is Binance's value, NULL when absent.
+    Added by migration c5d9a3e7f128; written by tools/backfill_funding.py."""
+
+    __tablename__ = "funding_settlements"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    settlement_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    rate: Mapped[Decimal] = mapped_column(Numeric(12, 10), nullable=False)
+    mark_price: Mapped[Decimal | None] = mapped_column(_PRICE, nullable=True)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    observed_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class OpenInterestRecord(Base):
     """One open-interest snapshot per symbol per poll cycle."""
 

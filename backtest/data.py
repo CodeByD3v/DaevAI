@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 
 from sqlalchemy import bindparam, text
 
-from backtest.funding import settled_rates
+from backtest.funding import merge_settlements, settled_rates
 from core.database import Database
 from strategy.base import Bar, BarContinuityError, validate_contiguous_bars
 
@@ -41,6 +41,14 @@ _FUNDING_SQL = text(
     SELECT symbol, funding_time_ms, funding_rate FROM funding_rates
     WHERE funding_time_ms >= :start AND funding_time_ms <= :end AND symbol IN :symbols
     ORDER BY symbol, funding_time_ms
+    """
+).bindparams(bindparam("symbols", expanding=True))
+
+_FUNDING_SETTLEMENTS_SQL = text(
+    """
+    SELECT symbol, settlement_ms, rate FROM funding_settlements
+    WHERE settlement_ms >= :start AND settlement_ms <= :end AND symbol IN :symbols
+    ORDER BY symbol, settlement_ms
     """
 ).bindparams(bindparam("symbols", expanding=True))
 
@@ -359,12 +367,19 @@ async def load_funding(
     """Settled funding rates per symbol as (settlement time ms, rate). The window is widened by
     one funding period on each side because a stored row describes the PREVIOUS settlement."""
     pad = 8 * 3_600_000
-    rows: list[tuple[str, int, float]] = []
+    snapshot_rows: list[tuple[str, int, float]] = []
+    exact: dict[str, list[tuple[int, float]]] = {}
     for i in range(0, len(symbols), 200):
+        params = {"start": start_ms - pad, "end": end_ms + pad, "symbols": symbols[i : i + 200]}
         async with db.session() as session:
-            res = await session.execute(
-                _FUNDING_SQL,
-                {"start": start_ms - pad, "end": end_ms + pad, "symbols": symbols[i : i + 200]},
-            )
-            rows.extend((r[0], int(r[1]), float(r[2])) for r in res.all())
-    return settled_rates(rows)
+            res = await session.execute(_FUNDING_SQL, params)
+            snapshot_rows.extend((r[0], int(r[1]), float(r[2])) for r in res.all())
+            try:
+                res = await session.execute(_FUNDING_SETTLEMENTS_SQL, params)
+            except Exception:  # noqa: BLE001  # migration c5d9a3e7f128 not applied: snapshots only
+                await session.rollback()
+            else:
+                for symbol, settlement_ms, rate in res.all():
+                    exact.setdefault(symbol, []).append((int(settlement_ms), float(rate)))
+    # Exact settlements win; snapshot-derived rates only fill where none is stored.
+    return merge_settlements(exact, settled_rates(snapshot_rows))

@@ -46,6 +46,7 @@ from market.events import (
 from storage.models import (
     CandleRecord,
     FundingRateRecord,
+    FundingSettlementRecord,
     LiquidationRecord,
     MarkPriceKlineRecord,
     MarkPriceRecord,
@@ -173,6 +174,26 @@ async def upsert_trades(session: AsyncSession, events: Sequence[MarketTickEvent]
     stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "trade_id", "timestamp_ms"])
     await session.execute(stmt)
     return len(rows)
+
+
+async def upsert_funding_settlements(session: AsyncSession, rows: Sequence[dict[str, Any]]) -> int:
+    """Idempotently persist settled funding rates. A settlement is history, so an existing
+    (symbol, settlement_ms) row is never rewritten. Returns the number of rows submitted."""
+    if not rows:
+        return 0
+    stmt = pg_insert(FundingSettlementRecord).values(list(rows))
+    stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "settlement_ms"])
+    await session.execute(stmt)
+    return len(rows)
+
+
+async def latest_funding_settlement_ms(session: AsyncSession, symbol: str) -> int | None:
+    """Newest stored settlement time for ``symbol`` (None when nothing is stored)."""
+    result = await session.execute(
+        select(func.max(FundingSettlementRecord.settlement_ms)).where(FundingSettlementRecord.symbol == symbol)
+    )
+    value = result.scalar_one_or_none()
+    return None if value is None else int(value)
 
 
 async def upsert_funding_rates(session: AsyncSession, events: Sequence[FundingRateEvent]) -> int:

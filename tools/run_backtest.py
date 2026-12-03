@@ -86,7 +86,11 @@ def format_report(m: dict[str, object], assumptions: BacktestConfig, universe: U
             f"leverage {assumptions.leverage:g}x, risk/trade {assumptions.risk_per_trade:.2%}, "
             f"max {assumptions.max_positions} positions"
         ),
-        f"  funding: {stored} settlements from stored rates, {assumed} at the assumed {assumptions.assumed_funding_8h:.4%} per 8 h",
+        (
+            f"  funding: {stored} settlements from stored rates ({m['funding_paid_stored']:,.2f} paid), "
+            f"{assumed} at the assumed {assumptions.assumed_funding_8h:.4%} per 8 h "
+            f"({m['funding_paid_assumed']:,.2f} paid)"
+        ),
         "  liquidation is checked on last-price highs/lows (Binance uses mark price); fills inside a bar are pessimistic",
     ]
     if m["data_gaps"]:

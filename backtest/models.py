@@ -79,6 +79,8 @@ class BacktestResult:
     skipped: dict[str, int] = field(default_factory=dict)   # reason -> count
     funding_actual: int = 0                        # settlements charged from stored rates
     funding_assumed: int = 0                       # settlements charged at the assumed rate
+    funding_actual_amount: float = 0.0             # funding paid (positive) from stored rates
+    funding_assumed_amount: float = 0.0            # funding paid (positive) at the assumed rate
     data_gaps: int = 0                             # consecutive stored bars that are not adjacent
     symbols: int = 0
     bars: int = 0                                  # bars replayed with trading enabled
