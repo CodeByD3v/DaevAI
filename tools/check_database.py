@@ -64,6 +64,7 @@ EXPECTED_TABLES = (
     "candles",
     "trades",
     "funding_rates",
+    "funding_settlements",
     "open_interest",
     "mark_prices",
     "mark_price_klines",

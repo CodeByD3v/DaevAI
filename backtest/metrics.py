@@ -140,6 +140,8 @@ def compute_metrics(result: BacktestResult) -> dict[str, object]:
         "skipped": dict(result.skipped),
         "funding_settlements_stored": result.funding_actual,
         "funding_settlements_assumed": result.funding_assumed,
+        "funding_paid_stored": result.funding_actual_amount,
+        "funding_paid_assumed": result.funding_assumed_amount,
         "data_gaps": result.data_gaps,
         "by_exit_reason": _group(trades, "exit_reason"),
         "by_direction": _group(trades, "direction"),
