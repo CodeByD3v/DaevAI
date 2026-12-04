@@ -47,7 +47,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import groupby
 
-from backtest.funding import FundingSchedule
+from backtest.funding import FundingSchedule, PriceSource, RateSource
 from backtest.models import BacktestConfig, BacktestResult, TradeRecord
 from risk.engine import RiskLimits, size_position
 from shared.models import Direction
@@ -98,7 +98,9 @@ class Backtester:
     ) -> None:
         self.config = config
         self.strategy = strategy
-        self.funding = funding or FundingSchedule(config.assumed_funding_8h, config.funding_interval_ms)
+        self.funding = funding or FundingSchedule(
+            config.assumed_funding_8h, config.funding_interval_ms, strict=config.funding_mode == "strict",
+        )
         self._limits = RiskLimits(
             risk_per_trade=config.risk_per_trade, leverage=config.leverage,
             max_positions=config.max_positions, min_notional=_MIN_NOTIONAL,
@@ -116,6 +118,12 @@ class Backtester:
         self._funding_assumed = 0
         self._funding_actual_amount = 0.0
         self._funding_assumed_amount = 0.0
+        self._funding_counts = {s.value: 0 for s in RateSource}
+        self._funding_amounts = {s.value: 0.0 for s in RateSource}
+        self._funding_price_counts = {s.value: 0 for s in PriceSource}
+        self._funding_price_amounts = {s.value: 0.0 for s in PriceSource}
+        self._funding_coverage: dict[str, dict[str, object]] = {}
+        self._funding_excluded: dict[str, str] = {}
         self._data_gaps = 0
         self._last_open: dict[str, int] = {}
         self._held_slots = 0        # positions that exit during this bar but were open at its open
@@ -130,6 +138,7 @@ class Backtester:
         for symbol, bars in bars_by_symbol.items():
             validate_contiguous_bars(bars, cfg.bar_ms, symbol=symbol)
         self._reset()
+        bars_by_symbol = self._assess_funding_coverage(bars_by_symbol, trade_from_ms)
         equity_curve: list[tuple[int, float]] = []
         total_bars = 0
         warmup_bars = 0
@@ -209,6 +218,12 @@ class Backtester:
             funding_assumed=self._funding_assumed,
             funding_actual_amount=self._funding_actual_amount,
             funding_assumed_amount=self._funding_assumed_amount,
+            funding_counts=dict(self._funding_counts),
+            funding_amounts=dict(self._funding_amounts),
+            funding_price_counts=dict(self._funding_price_counts),
+            funding_price_amounts=dict(self._funding_price_amounts),
+            funding_coverage=dict(self._funding_coverage),
+            funding_excluded=dict(self._funding_excluded),
             data_gaps=self._data_gaps,
             symbols=len(bars_by_symbol),
             bars=total_bars,
@@ -216,6 +231,34 @@ class Backtester:
         )
 
     # ── helpers ─────────────────────────────────────────────────────────────
+
+    def _assess_funding_coverage(
+        self, bars_by_symbol: Mapping[str, Sequence[Bar]], trade_from_ms: int | None,
+    ) -> Mapping[str, Sequence[Bar]]:
+        """Record per-symbol settlement coverage over each symbol's traded span. In strict mode a symbol
+        whose coverage is not supported by exact-settlement evidence is excluded from the run."""
+        kept: dict[str, Sequence[Bar]] = {}
+        for symbol in sorted(bars_by_symbol):
+            bars = bars_by_symbol[symbol]
+            traded = [b for b in bars if trade_from_ms is None or b.open_time_ms >= trade_from_ms]
+            if not traded:
+                kept[symbol] = bars
+                continue
+            report = self.funding.coverage(symbol, traded[0].open_time_ms, traded[-1].open_time_ms + self.config.bar_ms)
+            self._funding_coverage[symbol] = {
+                "supported": report.supported,
+                "exact_settlements": report.exact_settlements,
+                "known_missing": len(report.known_missing),
+                "ambiguous_gaps": len(report.ambiguous),
+                "unknown_leading": report.unknown_leading is not None,
+                "unknown_trailing": report.unknown_trailing is not None,
+                "insufficient_evidence": report.insufficient_evidence,
+            }
+            if self.funding.strict and not report.supported:
+                self._funding_excluded[symbol] = "; ".join(report.reasons())
+                continue
+            kept[symbol] = bars
+        return kept
 
     def _slipped(self, price: float, sign_of_trade: int) -> float:
         """Price moved against the trader by slippage. ``sign_of_trade`` is +1 for a buy fill, -1 for a sell."""
@@ -295,30 +338,42 @@ class Backtester:
         pos.last_close = bar.close
         pos.bars_held += 1
 
-        # Funding for every settlement held through. The exit time inside a bar is unknown, so a
-        # settlement at or before the bar's end is charged even if the position exits this bar.
-        for _, rate, stored in self.funding.settlements(pos.symbol, pos.last_funding_ms, bar_end):
-            charge = pos.sign * rate * pos.quantity * bar.close
-            self._balance -= charge
-            pos.funding_paid += charge
-            if stored:
-                self._funding_actual += 1
-                self._funding_actual_amount += charge
-            else:
-                self._funding_assumed += 1
-                self._funding_assumed_amount += charge
+        hit = self._exit_level(pos, bar, entry_bar)
+        # Funding for every settlement held through. The exit instant inside a bar is unknown, so a
+        # settlement up to the bar's end is charged even when the position exits this bar. The one
+        # known exit instant is a gap-open fill (the bar's open): nothing after it is charged.
+        cutoff = bar_end - self.config.bar_ms if hit is not None and hit[2] else bar_end
+        self._charge_funding(pos, cutoff, bar.close)
         pos.last_funding_ms = bar_end
 
-        hit = self._exit_level(pos, bar, entry_bar)
         if hit is not None:
-            price, reason = hit
+            price, reason, _gap_open = hit
             self._close(pos, price, bar_end_ms=bar_end, reason=reason)
             return
         if pos.max_bars is not None and pos.bars_held >= pos.max_bars:
             self._close(pos, bar.close, bar_end_ms=bar_end, reason=EXPIRED)
 
-    def _exit_level(self, pos: _Position, bar: Bar, entry_bar: bool) -> tuple[float, str] | None:
-        """(raw price, reason) if the bar triggers an exit, with pessimistic ordering. ``None`` otherwise."""
+    def _charge_funding(self, pos: _Position, cutoff_ms: int, bar_close: float) -> None:
+        for event in self.funding.events(pos.symbol, pos.last_funding_ms, cutoff_ms):
+            exact_price = event.mark_price is not None
+            price = event.mark_price if event.mark_price is not None else bar_close
+            charge = pos.sign * event.rate * pos.quantity * price
+            self._balance -= charge
+            pos.funding_paid += charge
+            self._funding_counts[event.source.value] += 1
+            self._funding_amounts[event.source.value] += charge
+            price_key = (PriceSource.SETTLEMENT_MARK if exact_price else PriceSource.ESTIMATED_BAR_CLOSE).value
+            self._funding_price_counts[price_key] += 1
+            self._funding_price_amounts[price_key] += charge
+            if event.source is RateSource.ASSUMED:
+                self._funding_assumed += 1
+                self._funding_assumed_amount += charge
+            else:
+                self._funding_actual += 1
+                self._funding_actual_amount += charge
+
+    def _exit_level(self, pos: _Position, bar: Bar, entry_bar: bool) -> tuple[float, str, bool] | None:
+        """(raw price, reason, filled_at_open) if the bar triggers an exit, with pessimistic ordering."""
         cfg = self.config
         s = pos.sign
         # The nearer of the stop and the liquidation price triggers first.
@@ -329,18 +384,18 @@ class Backtester:
         if not entry_bar:
             # A gap at the open fills at the open (the stop level is no longer available).
             if s * (bar.open - level) <= 0:
-                return bar.open, reason
+                return bar.open, reason, True
             if pos.target is not None and s * (bar.open - pos.target) >= 0:
                 # A resting limit order fills at its own price even when the market opens beyond it;
                 # no credit is taken for the better open (conservative, and what the paper exchange does).
-                return pos.target, TARGET
+                return pos.target, TARGET, True
         if s * (bar.low if s > 0 else bar.high) - s * level <= 0:
-            return level, reason
+            return level, reason, False
         if pos.target is not None:
             reached = bar.high if s > 0 else bar.low
             through = s * (reached - pos.target)
             if through > 0 or (through == 0 and not cfg.target_must_trade_through):
-                return pos.target, TARGET
+                return pos.target, TARGET, False
         return None
 
     # ── exits ───────────────────────────────────────────────────────────────
