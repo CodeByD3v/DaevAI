@@ -129,6 +129,12 @@ class FundingRateRecord(Base):
     next_funding_time_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+# ``funding_settlements.source`` values. Mainnet and testnet history must never be mixed: the loader
+# reads the mainnet value only.
+FUNDING_SETTLEMENT_SOURCE_MAINNET = "binance_fundingRate:mainnet"
+FUNDING_SETTLEMENT_SOURCE_TESTNET = "binance_fundingRate:testnet"
+
+
 class FundingSettlementRecord(Base):
     """One settled funding rate per symbol per settlement (``/fapi/v1/fundingRate``).
 
@@ -141,10 +147,31 @@ class FundingSettlementRecord(Base):
 
     symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
     settlement_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # Part of the key so mainnet and testnet history can never overwrite or block one another.
+    source: Mapped[str] = mapped_column(String(32), primary_key=True)
 
     rate: Mapped[Decimal] = mapped_column(Numeric(12, 10), nullable=False)
     mark_price: Mapped[Decimal | None] = mapped_column(_PRICE, nullable=True)
-    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    observed_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+FUNDING_ISSUE_CONFLICT = "CONFLICT"
+FUNDING_ISSUE_SPECIAL = "SPECIAL"
+
+
+class FundingSettlementIssueRecord(Base):
+    """Unresolved funding evidence the backfill could not store as a regular settlement: an offered row that
+    conflicts with a stored one (different rate or mark price) or a ``Special`` rate. Strict research treats
+    a symbol with an issue in its exposure window as unsupported. Rows are only ever added; ``detail`` is a
+    short human-readable description. Added by migration c5d9a3e7f128."""
+
+    __tablename__ = "funding_settlement_issues"
+
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    settlement_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    source: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    detail: Mapped[str] = mapped_column(String(200), nullable=False)
     observed_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 

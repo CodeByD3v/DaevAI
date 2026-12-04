@@ -142,6 +142,37 @@ def compute_metrics(result: BacktestResult) -> dict[str, object]:
         "funding_settlements_assumed": result.funding_assumed,
         "funding_paid_stored": result.funding_actual_amount,
         "funding_paid_assumed": result.funding_assumed_amount,
+        # Provenance: counts and signed amounts (positive = paid) by rate source and by price source.
+        # SNAPSHOT_DERIVED is NOT an authoritative historical settlement; ESTIMATED_BAR_CLOSE amounts are
+        # estimates, not exact payments. The four stored/assumed fields above are kept for compatibility.
+        "funding_by_rate_source": {
+            k: {"settlements": result.funding_counts.get(k, 0), "amount": result.funding_amounts.get(k, 0.0)}
+            for k in ("EXACT_SETTLEMENT", "SNAPSHOT_DERIVED", "ASSUMED")
+        },
+        "funding_by_price_source": {
+            k: {"settlements": result.funding_price_counts.get(k, 0),
+                "amount": result.funding_price_amounts.get(k, 0.0)}
+            for k in ("SETTLEMENT_MARK", "ESTIMATED_BAR_CLOSE")
+        },
+        "funding_reconciliation_error": abs(
+            sum(result.funding_amounts.values()) - sum(t.funding for t in trades)
+        ),
+        "funding_mode": cfg.funding_mode,
+        "replayed_symbols": list(result.replayed_symbols),
+        "insufficient_data": result.insufficient_data,
+        "funding_coverage_summary": {
+            "symbols": len(result.funding_coverage),
+            "supported": sum(1 for c in result.funding_coverage.values() if c["supported"]),
+            "with_known_missing": sum(1 for c in result.funding_coverage.values() if c["known_missing"]),
+            "with_ambiguous_gaps": sum(1 for c in result.funding_coverage.values() if c["ambiguous_gaps"]),
+            "with_unknown_edges": sum(
+                1 for c in result.funding_coverage.values() if c["unknown_leading"] or c["unknown_trailing"]
+            ),
+            "with_insufficient_evidence": sum(
+                1 for c in result.funding_coverage.values() if c["insufficient_evidence"]
+            ),
+            "excluded_in_strict_mode": dict(sorted(result.funding_excluded.items())),
+        },
         "data_gaps": result.data_gaps,
         "by_exit_reason": _group(trades, "exit_reason"),
         "by_direction": _group(trades, "direction"),

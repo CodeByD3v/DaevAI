@@ -23,6 +23,8 @@ itself, which is exercised in tests marked to skip without Postgres.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, cast
 
 from sqlalchemy import and_, case, func, or_, select
@@ -44,8 +46,10 @@ from market.events import (
     SymbolsRefreshedEvent,
 )
 from storage.models import (
+    FUNDING_ISSUE_CONFLICT,
     CandleRecord,
     FundingRateRecord,
+    FundingSettlementIssueRecord,
     FundingSettlementRecord,
     LiquidationRecord,
     MarkPriceKlineRecord,
@@ -176,21 +180,100 @@ async def upsert_trades(session: AsyncSession, events: Sequence[MarketTickEvent]
     return len(rows)
 
 
-async def upsert_funding_settlements(session: AsyncSession, rows: Sequence[dict[str, Any]]) -> int:
-    """Idempotently persist settled funding rates. A settlement is history, so an existing
-    (symbol, settlement_ms) row is never rewritten. Returns the number of rows submitted."""
+@dataclass(frozen=True, slots=True)
+class FundingStoreResult:
+    inserted: int
+    identical: int                                   # stored already with the same rate AND mark price
+    # (settlement_ms, stored "rate/mark", offered "rate/mark"): the stored row is left alone
+    conflicting: tuple[tuple[int, str, str], ...]
+
+
+def _describe(rate: Decimal, mark: Decimal | None) -> str:
+    return f"rate={rate} mark={'-' if mark is None else mark}"
+
+
+def _same_mark(a: Decimal | None, b: Decimal | None) -> bool:
+    return a is None and b is None or (a is not None and b is not None and a == b)
+
+
+async def store_funding_settlements(session: AsyncSession, rows: Sequence[dict[str, Any]]) -> FundingStoreResult:
+    """Persist settled funding rates for ONE symbol and source. History is never rewritten: a row that
+    already exists is left alone. An offered row is identical only if its rate AND mark price match; any
+    difference is a conflict, reported and recorded in ``funding_settlement_issues``."""
     if not rows:
-        return 0
-    stmt = pg_insert(FundingSettlementRecord).values(list(rows))
-    stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "settlement_ms"])
-    await session.execute(stmt)
-    return len(rows)
+        return FundingStoreResult(0, 0, ())
+    symbol, source = rows[0]["symbol"], rows[0]["source"]
+    if any(r["symbol"] != symbol or r["source"] != source for r in rows):
+        raise ValueError("store_funding_settlements takes one symbol and one source per call")
+    times = [int(r["settlement_ms"]) for r in rows]
+    existing = {
+        int(t): (Decimal(rate), None if mark is None else Decimal(mark))
+        for t, rate, mark in (await session.execute(
+            select(
+                FundingSettlementRecord.settlement_ms, FundingSettlementRecord.rate,
+                FundingSettlementRecord.mark_price,
+            ).where(
+                FundingSettlementRecord.symbol == symbol, FundingSettlementRecord.source == source,
+                FundingSettlementRecord.settlement_ms.in_(times),
+            )
+        )).all()
+    }
+    fresh: list[dict[str, Any]] = []
+    identical = 0
+    conflicts: list[tuple[int, str, str]] = []
+    for row in rows:
+        t = int(row["settlement_ms"])
+        offered = (Decimal(row["rate"]), None if row.get("mark_price") is None else Decimal(row["mark_price"]))
+        if t not in existing:
+            fresh.append(row)
+        elif existing[t][0] == offered[0] and _same_mark(existing[t][1], offered[1]):
+            identical += 1
+        else:
+            conflicts.append((t, _describe(*existing[t]), _describe(*offered)))
+    if fresh:
+        stmt = pg_insert(FundingSettlementRecord).values(fresh)
+        await session.execute(stmt.on_conflict_do_nothing(index_elements=["symbol", "settlement_ms", "source"]))
+    if conflicts:
+        observed = int(rows[0].get("observed_ms", 0))
+        await record_funding_issues(session, symbol, source, FUNDING_ISSUE_CONFLICT, [
+            (t, f"stored {a}; offered {b}"[:200]) for t, a, b in conflicts
+        ], observed)
+    return FundingStoreResult(len(fresh), identical, tuple(conflicts))
 
 
-async def latest_funding_settlement_ms(session: AsyncSession, symbol: str) -> int | None:
-    """Newest stored settlement time for ``symbol`` (None when nothing is stored)."""
+async def record_funding_issues(
+    session: AsyncSession, symbol: str, source: str, kind: str, items: Sequence[tuple[int, str]], observed_ms: int,
+) -> None:
+    """Record unresolved funding evidence (idempotent; existing issue rows are kept as they are)."""
+    if not items:
+        return
+    stmt = pg_insert(FundingSettlementIssueRecord).values([
+        {"symbol": symbol, "settlement_ms": int(t), "source": source, "kind": kind, "detail": detail[:200],
+         "observed_ms": observed_ms}
+        for t, detail in items
+    ])
+    await session.execute(stmt.on_conflict_do_nothing(index_elements=["symbol", "settlement_ms", "source", "kind"]))
+
+
+async def funding_settlement_times(
+    session: AsyncSession, symbol: str, source: str, start_ms: int, end_ms: int,
+) -> list[int]:
+    """Stored settlement times for ``symbol``/``source`` in ``[start_ms, end_ms]``, ascending."""
     result = await session.execute(
-        select(func.max(FundingSettlementRecord.settlement_ms)).where(FundingSettlementRecord.symbol == symbol)
+        select(FundingSettlementRecord.settlement_ms).where(
+            FundingSettlementRecord.symbol == symbol, FundingSettlementRecord.source == source,
+            FundingSettlementRecord.settlement_ms >= start_ms, FundingSettlementRecord.settlement_ms <= end_ms,
+        ).order_by(FundingSettlementRecord.settlement_ms)
+    )
+    return [int(t) for t in result.scalars().all()]
+
+
+async def latest_funding_settlement_ms(session: AsyncSession, symbol: str, source: str) -> int | None:
+    """Newest stored settlement time for ``symbol``/``source`` (None when nothing is stored)."""
+    result = await session.execute(
+        select(func.max(FundingSettlementRecord.settlement_ms)).where(
+            FundingSettlementRecord.symbol == symbol, FundingSettlementRecord.source == source,
+        )
     )
     value = result.scalar_one_or_none()
     return None if value is None else int(value)
@@ -583,3 +666,20 @@ def chunk(items: Sequence, size: int) -> Iterable[Sequence]:
     rather than one unbounded multi-row INSERT."""
     for i in range(0, len(items), size):
         yield items[i : i + size]
+
+
+async def funding_issue_times(
+    session: AsyncSession, symbols: Sequence[str], source: str, start_ms: int, end_ms: int,
+) -> dict[str, list[int]]:
+    """Settlement times with unresolved conflicting or Special evidence, per symbol, in ``[start_ms, end_ms]``."""
+    result = await session.execute(
+        select(FundingSettlementIssueRecord.symbol, FundingSettlementIssueRecord.settlement_ms)
+        .where(
+            FundingSettlementIssueRecord.symbol.in_(list(symbols)), FundingSettlementIssueRecord.source == source,
+            FundingSettlementIssueRecord.settlement_ms >= start_ms, FundingSettlementIssueRecord.settlement_ms <= end_ms,
+        ).distinct()
+    )
+    out: dict[str, list[int]] = {}
+    for symbol, t in result.all():
+        out.setdefault(symbol, []).append(int(t))
+    return {k: sorted(v) for k, v in out.items()}

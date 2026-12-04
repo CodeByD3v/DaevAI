@@ -7,12 +7,16 @@ of bars); the database keeps exact decimals.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import re
+from dataclasses import asdict, dataclass, field
 
 from sqlalchemy import bindparam, text
 
-from backtest.funding import merge_settlements, settled_rates
+from backtest.funding import Settlement, merge_settlements, settled_rates
 from core.database import Database
+from storage.models import (
+    FUNDING_SETTLEMENT_SOURCE_MAINNET as FUNDING_SETTLEMENT_SOURCE,
+)
 from strategy.base import Bar, BarContinuityError, validate_contiguous_bars
 
 _SYMBOL_CHUNK = 40  # symbols per query, to keep memory bounded on a long period
@@ -46,8 +50,16 @@ _FUNDING_SQL = text(
 
 _FUNDING_SETTLEMENTS_SQL = text(
     """
-    SELECT symbol, settlement_ms, rate FROM funding_settlements
-    WHERE settlement_ms >= :start AND settlement_ms <= :end AND symbol IN :symbols
+    SELECT symbol, settlement_ms, rate, mark_price FROM funding_settlements
+    WHERE settlement_ms >= :start AND settlement_ms <= :end AND symbol IN :symbols AND source = :source
+    ORDER BY symbol, settlement_ms
+    """
+).bindparams(bindparam("symbols", expanding=True))
+
+_FUNDING_ISSUES_SQL = text(
+    """
+    SELECT DISTINCT symbol, settlement_ms FROM funding_settlement_issues
+    WHERE settlement_ms >= :start AND settlement_ms <= :end AND symbol IN :symbols AND source = :source
     ORDER BY symbol, settlement_ms
     """
 ).bindparams(bindparam("symbols", expanding=True))
@@ -361,25 +373,80 @@ async def load_research_bars(
     return ResearchBars(bars=qualified, coverage=coverage, excluded=excluded)
 
 
-async def load_funding(
-    db: Database, symbols: list[str], start_ms: int, end_ms: int,
-) -> dict[str, list[tuple[int, float]]]:
-    """Settled funding rates per symbol as (settlement time ms, rate). The window is widened by
-    one funding period on each side because a stored row describes the PREVIOUS settlement."""
-    pad = 8 * 3_600_000
+class FundingDataError(RuntimeError):
+    """Settlement history could not be loaded as requested (never silently downgraded)."""
+
+
+@dataclass(frozen=True, slots=True)
+class FundingHistory:
+    settlements: dict[str, list[Settlement]]
+    # Settlement times with unresolved conflicting or Special evidence (strict research treats them as unsupported).
+    issues: dict[str, list[int]] = field(default_factory=dict)
+    # True only when the caller allowed it AND funding_settlements does not exist (unmigrated database):
+    # every rate is then SNAPSHOT_DERIVED or ASSUMED. Callers must surface this.
+    settlement_table_missing: bool = False
+    source: str = FUNDING_SETTLEMENT_SOURCE
+
+
+def _is_missing_settlement_table(exc: Exception) -> bool:
+    """Only the specific missing-relation condition (SQLSTATE 42P01 on funding_settlements)."""
+    orig = getattr(exc, "orig", None)
+    candidates = (orig, getattr(orig, "__cause__", None))
+    state = next((c for c in (getattr(o, "sqlstate", None) or getattr(o, "pgcode", None) for o in candidates) if c), None)
+    return state == "42P01" and re.search(r"funding_settlement(s|_issues)", str(exc)) is not None
+
+
+async def load_funding_history(
+    db: Database, symbols: list[str], start_ms: int, end_ms: int, *, allow_snapshot_fallback: bool = False,
+) -> FundingHistory:
+    """Funding evidence per symbol with provenance. Exact settlements (mainnet ``funding_settlements``,
+    raw timestamps and mark prices) win; snapshot-derived rates fill only where none lies within
+    30 minutes and stay labelled ``SNAPSHOT_DERIVED``.
+
+    The window is widened by one funding period on each side (a snapshot row describes the PREVIOUS
+    settlement, and coverage analysis needs the neighbours of the edges). Unexpected database errors
+    propagate. A missing ``funding_settlements`` table raises :class:`FundingDataError` unless
+    ``allow_snapshot_fallback`` is set, in which case the result says so explicitly."""
+    pad = 8 * 3_600_000 + 3_600_000
     snapshot_rows: list[tuple[str, int, float]] = []
-    exact: dict[str, list[tuple[int, float]]] = {}
+    exact: dict[str, list[tuple[int, float, float | None]]] = {}
+    issues: dict[str, list[int]] = {}
+    table_missing = False
     for i in range(0, len(symbols), 200):
         params = {"start": start_ms - pad, "end": end_ms + pad, "symbols": symbols[i : i + 200]}
         async with db.session() as session:
             res = await session.execute(_FUNDING_SQL, params)
             snapshot_rows.extend((r[0], int(r[1]), float(r[2])) for r in res.all())
-            try:
-                res = await session.execute(_FUNDING_SETTLEMENTS_SQL, params)
-            except Exception:  # noqa: BLE001  # migration c5d9a3e7f128 not applied: snapshots only
-                await session.rollback()
-            else:
-                for symbol, settlement_ms, rate in res.all():
-                    exact.setdefault(symbol, []).append((int(settlement_ms), float(rate)))
-    # Exact settlements win; snapshot-derived rates only fill where none is stored.
-    return merge_settlements(exact, settled_rates(snapshot_rows))
+        if table_missing:
+            continue
+        try:
+            async with db.session() as session:
+                res = await session.execute(_FUNDING_SETTLEMENTS_SQL, {**params, "source": FUNDING_SETTLEMENT_SOURCE})
+                for symbol, settlement_ms, rate, mark in res.all():
+                    exact.setdefault(symbol, []).append(
+                        (int(settlement_ms), float(rate), None if mark is None else float(mark))
+                    )
+            async with db.session() as session:
+                res = await session.execute(_FUNDING_ISSUES_SQL, {**params, "source": FUNDING_SETTLEMENT_SOURCE})
+                for symbol, settlement_ms in res.all():
+                    issues.setdefault(symbol, []).append(int(settlement_ms))
+        except Exception as exc:
+            if not _is_missing_settlement_table(exc):
+                raise
+            if not allow_snapshot_fallback:
+                raise FundingDataError(
+                    "table funding_settlements does not exist; run `alembic upgrade head` "
+                    "(or pass allow_snapshot_fallback for an explicitly non-authoritative run)"
+                ) from exc
+            table_missing = True
+    return FundingHistory(
+        merge_settlements(exact, settled_rates(snapshot_rows)), issues={k: sorted(set(v)) for k, v in issues.items()},
+        settlement_table_missing=table_missing,
+    )
+
+
+async def load_funding(
+    db: Database, symbols: list[str], start_ms: int, end_ms: int,
+) -> dict[str, list[Settlement]]:
+    """Compatibility wrapper: the settlements of :func:`load_funding_history` (no silent fallback)."""
+    return (await load_funding_history(db, symbols, start_ms, end_ms)).settlements

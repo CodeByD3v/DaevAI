@@ -28,7 +28,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backtest.data import available_symbols, load_funding, load_research_bars
+from backtest.data import (
+    FundingDataError,
+    available_symbols,
+    load_funding_history,
+    load_research_bars,
+)
 from backtest.engine import Backtester
 from backtest.funding import FundingSchedule
 from backtest.metrics import buy_and_hold, compute_metrics
@@ -87,10 +92,11 @@ def format_report(m: dict[str, object], assumptions: BacktestConfig, universe: U
             f"max {assumptions.max_positions} positions"
         ),
         (
-            f"  funding: {stored} settlements from stored rates ({m['funding_paid_stored']:,.2f} paid), "
+            f"  funding ({m['funding_mode']}): {stored} settlements from stored rates ({m['funding_paid_stored']:,.2f} paid), "
             f"{assumed} at the assumed {assumptions.assumed_funding_8h:.4%} per 8 h "
             f"({m['funding_paid_assumed']:,.2f} paid)"
         ),
+        *_funding_provenance_lines(m),
         "  liquidation is checked on last-price highs/lows (Binance uses mark price); fills inside a bar are pessimistic",
     ]
     if m["data_gaps"]:
@@ -118,17 +124,43 @@ def _universe_lines(m: dict[str, object], universe: UniverseSelection | None) ->
             traded = int(details.get("traded", traded))
             excluded_coverage = details.get("coverage_excluded", {})
             coverage_excluded = len(excluded_coverage) if isinstance(excluded_coverage, dict) else 0
-        line = f"  Universe: {universe.universe} ({traded} coverage-qualified"
+        line = f"  Universe: {universe.universe} ({traded} replayed"
         if universe.excluded:
             line += f", {len(universe.excluded)} excluded"
             if universe.unclassified:
                 line += f", of which {len(universe.unclassified)} not in the symbols table"
         if coverage_excluded:
             line += f", {coverage_excluded} excluded for verified coverage"
+        funding_excluded = details.get("funding_excluded") if isinstance(details, dict) else None
+        if funding_excluded:
+            line += f", {len(funding_excluded)} excluded for unsupported strict funding coverage"
         lines.append(line + ")")
     warm = m.get("warmup_bars", 0)
     lines.append(f"  Warm-up: {warm} earlier bars fed to the strategy, not traded" if warm else "  Warm-up: none")
     return lines
+
+
+def _funding_provenance_lines(m: dict[str, object]) -> list[str]:
+    rate = m["funding_by_rate_source"]
+    price = m["funding_by_price_source"]
+    cov = m["funding_coverage_summary"]
+    out = [
+        "  funding by rate source: " + ", ".join(
+            f"{k.lower()} {v['settlements']} ({v['amount']:,.2f})" for k, v in rate.items()  # type: ignore[attr-defined]
+        ),
+        "  funding by price source: " + ", ".join(
+            f"{k.lower()} {v['settlements']} ({v['amount']:,.2f})" for k, v in price.items()  # type: ignore[attr-defined]
+        ) + "  (ESTIMATED_BAR_CLOSE amounts are estimates, not exact payments)",
+        (
+            f"  funding coverage: {cov['supported']}/{cov['symbols']} symbols supported; "  # type: ignore[index]
+            f"known missing {cov['with_known_missing']}, ambiguous {cov['with_ambiguous_gaps']}, "  # type: ignore[index]
+            f"unknown edges {cov['with_unknown_edges']}, insufficient {cov['with_insufficient_evidence']}"  # type: ignore[index]
+        ),
+    ]
+    excluded = cov["excluded_in_strict_mode"]  # type: ignore[index]
+    if excluded:
+        out.append(f"  STRICT: {len(excluded)} symbol(s) excluded for unsupported funding coverage")  # type: ignore[arg-type]
+    return out
 
 
 def write_outputs(out: Path, result: BacktestResult, metrics: dict[str, object]) -> None:
@@ -152,7 +184,7 @@ async def run(args: argparse.Namespace) -> int:
     config = BacktestConfig(
         timeframe=args.timeframe, initial_equity=args.equity, risk_per_trade=args.risk, leverage=args.leverage,
         max_positions=args.max_positions, taker_fee=args.taker_fee, maker_fee=args.maker_fee, slippage=args.slippage,
-        assumed_funding_8h=args.assumed_funding,
+        assumed_funding_8h=args.assumed_funding, funding_mode=args.funding_mode,
     )
     start_ms = _parse_day(args.start)
     end_ms = _parse_day(args.end) if args.end else int(datetime.now(UTC).timestamp() * 1000)
@@ -186,29 +218,57 @@ async def run(args: argparse.Namespace) -> int:
             for symbol, reason in sorted(research.excluded.items())[:20]:
                 print(f"  {symbol}: {reason}", file=sys.stderr)
             return 2
-        stored = await load_funding(db, list(bars), start_ms, end_ms)
+        try:
+            history = await load_funding_history(
+                db, list(bars), start_ms, end_ms,
+                allow_snapshot_fallback=args.allow_snapshot_funding and args.funding_mode != "strict",
+            )
+        except FundingDataError as exc:
+            print(f"Funding history unavailable: {exc}", file=sys.stderr)
+            return 2
     finally:
         await db.stop()
 
-    funding = FundingSchedule(config.assumed_funding_8h, config.funding_interval_ms, stored)
+    funding = FundingSchedule(
+        config.assumed_funding_8h, config.funding_interval_ms, history.settlements, strict=config.funding_mode == "strict",
+        issues=history.issues,
+    )
+    if history.settlement_table_missing:
+        print("WARNING: funding_settlements is missing; funding is snapshot-derived or assumed only.", file=sys.stderr)
     result = Backtester(config, strategy, funding).run(bars, trade_from_ms=start_ms if warmup else None)
+    # Everything reported below describes the symbols actually replayed (strict funding exclusions removed).
+    replayed = {s: b for s, b in bars.items() if s in set(result.replayed_symbols)}
     metrics = compute_metrics(result)
+    metrics["funding_settlement_table_missing"] = history.settlement_table_missing
     metrics["warmup_bars"] = result.warmup_bars
-    metrics["buy_and_hold"] = buy_and_hold(bars, start_ms)
+    metrics["buy_and_hold"] = buy_and_hold(replayed, start_ms)
     metrics["universe"] = {
-        "name": selection.universe, "traded": len(bars),
+        "name": selection.universe, "traded": len(replayed), "coverage_qualified": len(bars),
         "excluded": selection.excluded, "unclassified": selection.unclassified,
-        "coverage_excluded": research.excluded,
+        "coverage_excluded": research.excluded, "funding_excluded": dict(result.funding_excluded),
     }
-    metrics["coverage"] = research.coverage_dict()
+    coverage = research.coverage_dict()
+    for symbol, reason in result.funding_excluded.items():
+        if symbol in coverage:
+            coverage[symbol] = {**coverage[symbol], "funding_excluded": reason}
+    metrics["coverage"] = coverage
     metrics["coverage_summary"] = {
         "requested_start_ms": start_ms,
         "requested_end_ms": end_ms,
         "universe_candidates": len(selection.selected),
-        "qualified_symbols": len(bars),
+        "coverage_qualified_symbols": len(bars),
+        "funding_excluded_symbols": len(result.funding_excluded),
+        "qualified_symbols": len(replayed),
         "excluded_symbols": len(research.excluded),
     }
     print(format_report(metrics, config, selection))
+    if result.insufficient_data:
+        print(f"\nINSUFFICIENT DATA: {result.insufficient_data}", file=sys.stderr)
+        for symbol, reason in sorted(result.funding_excluded.items())[:20]:
+            print(f"  {symbol}: {reason}", file=sys.stderr)
+        if args.out:
+            write_outputs(Path(args.out), result, metrics)
+        return 2
     if research.excluded:
         print("\nCoverage exclusions (not replayed):")
         for symbol, reason in sorted(research.excluded.items())[:20]:
@@ -221,7 +281,7 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Backtest the EMA-crossover baseline on stored candles (read-only).")
     p.add_argument("--timeframe", default="1h", choices=["1m", "5m", "15m", "1h", "4h"])
     p.add_argument("--start", required=True, help="YYYY-MM-DD (UTC)")
@@ -239,13 +299,22 @@ def main() -> int:
     p.add_argument("--maker-fee", type=float, default=0.0002)
     p.add_argument("--slippage", type=float, default=0.0005)
     p.add_argument("--assumed-funding", type=float, default=0.0001, help="Per 8 h, where no stored rate exists.")
+    p.add_argument("--funding-mode", choices=["compat", "strict"], default="compat",
+                   help="strict: exact settlements only; symbols without supported coverage are excluded "
+                        "(research). compat: assume --assumed-funding where nothing is stored (exploratory).")
+    p.add_argument("--allow-snapshot-funding", action="store_true",
+                   help="compat only: continue on a database without funding_settlements (non-authoritative).")
     p.add_argument("--fast", type=int, default=12)
     p.add_argument("--slow", type=int, default=26)
     p.add_argument("--stop-atr", type=float, default=2.0)
     p.add_argument("--target-atr", type=float, default=3.0)
     p.add_argument("--max-bars", type=int, default=48)
     p.add_argument("--out", default=None, help="Directory for metrics.json, trades.csv, equity.csv.")
-    return asyncio.run(run(p.parse_args()))
+    return p
+
+
+def main() -> int:
+    return asyncio.run(run(build_parser().parse_args()))
 
 
 if __name__ == "__main__":

@@ -1,11 +1,15 @@
-"""P0-C: settled funding history -- parsing, paging, rate budget, merge with snapshots, replay charges."""
+"""P0-C: settled funding -- replay semantics, provenance, coverage, loader, backfill tool, storage."""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import sys
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -13,13 +17,25 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from backtest.data import FundingDataError, load_funding_history
 from backtest.engine import Backtester
-from backtest.funding import FundingSchedule, merge_settlements
-from strategy.base import Bar
-from tests.test_backtest_engine import H, Scripted, cfg, long_intent, short_intent
+from backtest.funding import (
+    SETTLEMENT_MATCH_MS,
+    FundingSchedule,
+    PriceSource,
+    RateSource,
+    Settlement,
+    analyse_gaps,
+    merge_settlements,
+)
+from core.exceptions import RateLimitError
+from tests.test_backtest_engine import H, Scripted, cfg, flat, long_intent, short_intent
 from tools import backfill_funding as bf
 
-START = 1_700_000_000_000 // (8 * H) * (8 * H)
+NOW = 1_800_000_000_000
+START = (NOW - 200 * 24 * H) // (8 * H) * (8 * H)
+MAIN = "binance_fundingRate:mainnet"
+EX = RateSource.EXACT_SETTLEMENT
 
 
 def item(symbol: str, t: int, rate: str = "0.0001", **extra: Any) -> dict[str, Any]:
@@ -27,16 +43,13 @@ def item(symbol: str, t: int, rate: str = "0.0001", **extra: Any) -> dict[str, A
 
 
 def server(symbol: str, times: list[int], *, specials: set[int] | None = None):
-    """A fake /fundingRate honouring startTime/endTime (inclusive), ascending order and limit."""
     calls: list[dict[str, Any]] = []
 
     async def get(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         assert path == bf.FUNDING_PATH
         calls.append(dict(params))
         picked = [t for t in times if params["startTime"] <= t <= params["endTime"]][: params["limit"]]
-        return [
-            item(symbol, t, **({"rateType": "Special"} if specials and t in specials else {})) for t in picked
-        ]
+        return [item(symbol, t, **({"rateType": "Special"} if specials and t in specials else {})) for t in picked]
 
     return get, calls
 
@@ -52,218 +65,689 @@ class Clock:
         self.now += seconds
 
 
-# ── parsing ────────────────────────────────────────────────────────────────
+async def _range(get, start, end, *, write=None, limit=bf.PAGE_LIMIT, symbol="AAAUSDT", **kw):
+    clock = Clock()
+    window = bf.RequestWindow(500, clock=clock, sleep=clock.sleep)
+    report = bf.SymbolReport(symbol)
+    await bf.backfill_range(get, report, start, end, window, source=MAIN, write=write, now_ms=lambda: NOW,
+                            limit=limit, **kw)
+    return report
 
 
-def test_parse_rows_keeps_regular_counts_special_and_rejects_malformed():
-    raw = [
-        item("AAAUSDT", 1000, "-0.00012345"),
-        item("AAAUSDT", 2000, "0.0003", rateType="Special"),
-        item("AAAUSDT", 3000, "NaN"),
-        item("AAAUSDT", 4000, "inf"),
-        item("AAAUSDT", 5000, "1.5"),            # not a plausible rate; column is NUMERIC(12,10)
-        item("BBBUSDT", 6000),                    # wrong symbol
-        {"symbol": "AAAUSDT", "fundingTime": "x", "fundingRate": "0.1"},
-        {"symbol": "AAAUSDT", "fundingRate": "0.1"},
-        {"symbol": "AAAUSDT", "fundingTime": 7000, "fundingRate": "0.0002"},   # no mark, no rateType
+# ── C-R01 / C-R02: replay charge, provenance, boundaries ───────────────────
+
+
+def _bars(n=12, price=100.0):
+    return [flat(i, price) for i in range(n)]
+
+
+def _run(intent, settlements, *, strict=False, bars=None, **cfg_kw):
+    result = Backtester(
+        cfg(**cfg_kw, **({"funding_mode": "strict"} if strict else {})), Scripted({("AAAUSDT", 0): intent}),
+        FundingSchedule(0.0001, 8 * H, {"AAAUSDT": settlements}, strict=strict),
+    ).run({"AAAUSDT": bars or _bars()})
+    return result
+
+
+@pytest.mark.parametrize(
+    ("intent", "side"),
+    [(long_intent(stop=50, target=1_000.0), 1), (short_intent(stop=150, target=1.0), -1)],
+)
+@pytest.mark.parametrize("rate", [0.001, -0.002])
+def test_charge_is_side_times_rate_times_quantity_times_settlement_mark(intent, side, rate):
+    result = _run(intent, [Settlement(8 * H + 5, rate, EX, 120.0)])
+    t = result.trades[0]
+    expected = side * rate * t.quantity * 120.0          # the settlement mark, not the bar close (100)
+    assert result.funding_amounts[EX.value] == pytest.approx(expected)
+    assert result.funding_price_counts[PriceSource.SETTLEMENT_MARK.value] == 1
+    assert result.funding_price_amounts[PriceSource.SETTLEMENT_MARK.value] == pytest.approx(expected)
+    assert t.funding == pytest.approx(expected)
+    assert result.funding_counts[EX.value] == 1
+
+
+def test_missing_mark_price_uses_bar_close_and_is_labelled_estimated():
+    result = _run(long_intent(stop=50, target=1_000.0), [Settlement(8 * H, 0.001, EX, None)])
+    t = result.trades[0]
+    assert result.funding_price_counts[PriceSource.ESTIMATED_BAR_CLOSE.value] == 1
+    assert result.funding_price_counts[PriceSource.SETTLEMENT_MARK.value] == 0
+    assert t.funding == pytest.approx(0.001 * t.quantity * 100.0)
+
+
+def test_interval_change_each_stored_settlement_charged_once_and_none_assumed():
+    stored = [Settlement(8 * H, 0.0005, EX, 100.0), Settlement(12 * H, 0.0004, EX, 100.0)]
+    result = _run(long_intent(stop=50, target=1_000.0), stored, bars=_bars(14))
+    assert result.funding_counts[EX.value] == 2
+    assert result.funding_counts[RateSource.ASSUMED.value] == 0
+
+
+def test_gap_open_exit_is_not_charged_for_a_settlement_after_the_exit_but_one_before_it_is():
+    bars = _bars(12)
+    for i in range(7, 12):
+        bars[i] = type(bars[i])(bars[i].open_time_ms, 40.0, 40.0, 40.0, 40.0, 1000.0)
+    stored = [Settlement(7 * H, 0.001, EX, 100.0), Settlement(8 * H, 0.001, EX, 40.0)]
+    result = _run(long_intent(stop=90, target=1_000.0), stored, bars=bars)
+    t = result.trades[0]
+    assert t.exit_price == 40.0                                # gap exit at the open of bar 7
+    assert result.funding_counts[EX.value] == 1                # only 7H, which precedes the exit open
+    assert t.funding == pytest.approx(0.001 * t.quantity * 100.0)
+
+
+def test_events_use_raw_timestamps_with_exclusive_start_and_inclusive_end():
+    s = FundingSchedule(0.0001, 8 * H, {"AAAUSDT": [Settlement(8 * H + 5, 0.001, EX, 1.0)]}, strict=True)
+    assert [e.time_ms for e in s.events("AAAUSDT", 8 * H, 9 * H)] == [8 * H + 5]
+    assert s.events("AAAUSDT", 8 * H + 5, 9 * H) == []
+    assert [e.time_ms for e in s.events("AAAUSDT", 0, 8 * H + 5)] == [8 * H + 5]
+    assert s.events("AAAUSDT", 0, 8 * H + 4) == []
+
+
+def test_exact_wins_over_snapshot_and_raw_times_are_kept():
+    exact = {"AAAUSDT": [(8 * H + 5, 0.001, 99.0), (16 * H + 3, 0.002, None)]}
+    snapshots = {"AAAUSDT": [(8 * H, 0.0001), (16 * H, 0.0001), (24 * H, 0.0003)]}
+    merged = merge_settlements(exact, snapshots)["AAAUSDT"]
+    assert [(m.time_ms, m.rate, m.source) for m in merged] == [
+        (8 * H + 5, 0.001, EX), (16 * H + 3, 0.002, EX), (24 * H, 0.0003, RateSource.SNAPSHOT_DERIVED),
     ]
-    rows, special, rejected = bf.parse_rows("AAAUSDT", raw, 99)
-    assert [r["settlement_ms"] for r in rows] == [1000, 7000]
-    assert str(rows[0]["rate"]) == "-0.00012345" and rows[1]["mark_price"] is None
-    assert (special, rejected) == (1, 6)
-    assert all(r["source"] == bf.SOURCE and r["observed_ms"] == 99 for r in rows)
-    with pytest.raises(Exception, match="not a list"):
-        bf.parse_rows("AAAUSDT", {"code": -1}, 0)
+    assert merged[0].mark_price == 99.0 and merged[2].mark_price is None
+    far = merge_settlements({"A": [(0, 0.1, None)]}, {"A": [(SETTLEMENT_MATCH_MS + 1, 0.2)]})["A"]
+    assert len(far) == 2
 
 
-# ── rate budget ────────────────────────────────────────────────────────────
+def test_compat_adds_assumed_grid_but_not_next_to_a_stored_settlement():
+    s = FundingSchedule(0.0001, 8 * H, {"AAAUSDT": [Settlement(8 * H + 5, 0.001, EX, 1.0)]})
+    got = [(e.time_ms, e.source) for e in s.events("AAAUSDT", 0, 17 * H)]
+    assert got == [(8 * H + 5, EX), (16 * H, RateSource.ASSUMED)]
+
+
+def test_accounting_reconciles_trade_funding_with_provenance():
+    stored = [Settlement(8 * H, 0.001, EX, 110.0), Settlement(16 * H, 0.002, RateSource.SNAPSHOT_DERIVED, None)]
+    result = _run(long_intent(stop=50, target=1_000.0), stored, bars=_bars(20), assumed_funding_8h=0.0001)
+    total = sum(t.funding for t in result.trades)
+    assert total == pytest.approx(sum(result.funding_amounts.values()))
+    assert total == pytest.approx(sum(result.funding_price_amounts.values()))
+    assert sum(result.funding_counts.values()) == sum(result.funding_price_counts.values())
+    assert result.funding_counts[EX.value] == 1 and result.funding_counts[RateSource.SNAPSHOT_DERIVED.value] == 1
+
+
+# ── C-R03: coverage ────────────────────────────────────────────────────────
+
+
+def _exact(times):
+    return {"AAAUSDT": [Settlement(t, 0.0001, EX, 1.0) for t in times]}
+
+
+def test_coverage_supported_for_complete_history():
+    s = FundingSchedule(0.0, 8 * H, _exact([8 * H * i for i in range(1, 10)]), strict=True)
+    assert s.coverage("AAAUSDT", 16 * H + 1, 60 * H).supported
+
+
+def test_coverage_known_missing_is_distinct_from_ambiguous_and_unknown():
+    times = [8 * H * i for i in range(1, 10)]
+    known = FundingSchedule(0.0, 8 * H, _exact([t for t in times if t != 40 * H]), strict=True)
+    rep = known.coverage("AAAUSDT", 9 * H, 70 * H)
+    assert rep.known_missing == (40 * H,) and not rep.supported and not rep.ambiguous
+    lead = FundingSchedule(0.0, 8 * H, _exact(times), strict=True).coverage("AAAUSDT", -100 * H, 50 * H)
+    assert lead.unknown_leading is not None and not lead.supported
+    trail = FundingSchedule(0.0, 8 * H, _exact(times), strict=True).coverage("AAAUSDT", 9 * H, 200 * H)
+    assert trail.unknown_trailing is not None and not trail.supported
+    one = FundingSchedule(0.0, 8 * H, _exact([8 * H]), strict=True).coverage("AAAUSDT", 0, 9 * H)
+    assert one.insufficient_evidence and not one.supported
+
+
+def test_gap_analysis_requires_matching_neighbouring_intervals():
+    missing, ambiguous = analyse_gaps([0, 8 * H, 16 * H, 32 * H, 40 * H, 48 * H])
+    assert [m[0] for m in missing] == [24 * H] and not ambiguous
+    missing, ambiguous = analyse_gaps([0, 8 * H, 16 * H, 32 * H, 36 * H, 40 * H])
+    assert not missing and ambiguous
+
+
+def test_strict_excludes_unsupported_symbol_compat_trades_with_assumed_rates():
+    stored = [Settlement(8 * H, 0.001, EX, 100.0)]
+    strict = _run(long_intent(stop=50, target=1_000.0), stored, strict=True, bars=_bars(20))
+    assert "AAAUSDT" in strict.funding_excluded and not strict.trades
+    assert strict.funding_coverage["AAAUSDT"]["supported"] is False
+    compat = _run(long_intent(stop=50, target=1_000.0), stored, bars=_bars(20))
+    assert compat.trades and compat.funding_counts[RateSource.ASSUMED.value] >= 1
+    assert not compat.funding_excluded
+
+
+# ── loader: failures are not hidden ────────────────────────────────────────
+
+
+class _FakeDb:
+    def __init__(self, fail_on_settlements: Exception | None = None, rows=()):
+        self.fail, self.rows = fail_on_settlements, list(rows)
+
+    @asynccontextmanager
+    async def session(self):
+        outer = self
+
+        class Session:
+            async def execute(self, stmt, params=None):
+                if "funding_settlements" in str(stmt):
+                    if outer.fail is not None:
+                        raise outer.fail
+                    return SimpleNamespace(all=lambda: outer.rows)
+                return SimpleNamespace(all=list)
+
+        yield Session()
+
+
+def _missing_table_error():
+    exc = Exception('relation "funding_settlements" does not exist')
+    exc.orig = SimpleNamespace(sqlstate="42P01", __cause__=None)  # type: ignore[attr-defined]
+    return exc
 
 
 @pytest.mark.asyncio
-async def test_request_window_never_exceeds_its_cap():
+async def test_loader_raises_on_missing_table_unless_fallback_is_explicit():
+    with pytest.raises(FundingDataError):
+        await load_funding_history(_FakeDb(_missing_table_error()), ["AAAUSDT"], 0, 10 * H)
+    result = await load_funding_history(
+        _FakeDb(_missing_table_error()), ["AAAUSDT"], 0, 10 * H, allow_snapshot_fallback=True)
+    assert result.settlement_table_missing is True
+
+
+@pytest.mark.asyncio
+async def test_loader_propagates_unexpected_errors_even_with_fallback_allowed():
+    for exc in (RuntimeError("connection lost"), Exception('relation "other" does not exist')):
+        with pytest.raises(type(exc)):
+            await load_funding_history(_FakeDb(exc), ["AAAUSDT"], 0, 10 * H, allow_snapshot_fallback=True)
+
+
+@pytest.mark.asyncio
+async def test_loader_returns_exact_rows_with_mark():
+    db = _FakeDb(rows=[("AAAUSDT", 8 * H + 7, Decimal("0.0003"), Decimal("101.5"))])
+    got = await load_funding_history(db, ["AAAUSDT"], 0, 10 * H)
+    s = got.settlements["AAAUSDT"][0]
+    assert (s.time_ms, s.rate, s.mark_price, s.source) == (8 * H + 7, 0.0003, 101.5, EX)
+    assert got.settlement_table_missing is False
+
+
+# ── C-R04: page validation ─────────────────────────────────────────────────
+
+
+def _check(raw, **kw):
+    base = {"request_start_ms": 0, "request_end_ms": 100 * H, "now_ms": NOW, "observed_ms": NOW, "source": MAIN}
+    base.update(kw)
+    return bf.check_page("AAAUSDT", raw, **base)
+
+
+def test_valid_page_is_accepted_special_counted_not_stored():
+    c = _check([item("AAAUSDT", H), item("AAAUSDT", 2 * H, rateType="Special"), item("AAAUSDT", 3 * H, "-0.0002")])
+    assert [r["settlement_ms"] for r in c.rows] == [H, 3 * H] and c.special == 1 and not c.rejected
+    assert c.verified_through_ms == 3 * H and c.rows[1]["rate"] == Decimal("-0.0002")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**item("AAAUSDT", 2 * H), "symbol": "BBBUSDT"},
+        {**item("AAAUSDT", 2 * H), "fundingRate": "nan"},
+        {**item("AAAUSDT", 2 * H), "fundingRate": "abc"},
+        {**item("AAAUSDT", 2 * H), "fundingRate": "5"},
+        {**item("AAAUSDT", 2 * H), "markPrice": "-1"},
+        {**item("AAAUSDT", 2 * H), "fundingTime": "x"},
+        {**item("AAAUSDT", 2 * H), "fundingTime": True},
+        item("AAAUSDT", NOW + 10 * H),
+        "junk",
+        {"symbol": "AAAUSDT"},
+    ],
+)
+def test_bad_row_stops_the_page_and_earlier_rows_are_the_verified_prefix(bad):
+    c = _check([item("AAAUSDT", H), bad, item("AAAUSDT", 3 * H)], request_end_ms=NOW + 20 * H)
+    assert [r["settlement_ms"] for r in c.rows] == [H]
+    assert c.rejected and c.verified_through_ms == H
+
+
+def test_out_of_range_row_rejected():
+    c = _check([item("AAAUSDT", H), item("AAAUSDT", 101 * H)])
+    assert c.rejected and [r["settlement_ms"] for r in c.rows] == [H]
+
+
+def test_any_duplicate_fundingtime_is_rejected():
+    ok = _check([item("AAAUSDT", H), item("AAAUSDT", H)])        # even an identical repeat is not trusted
+    assert ok.rejected and len(ok.rows) == 1
+    bad = _check([item("AAAUSDT", H), item("AAAUSDT", H, "0.0009"), item("AAAUSDT", 2 * H)])
+    assert bad.rejected and [r["settlement_ms"] for r in bad.rows] == [H]
+    assert _check([item("AAAUSDT", 2 * H), item("AAAUSDT", H)]).rejected
+
+
+def test_non_list_and_oversized_reply_rejected():
+    assert _check({"code": -1}).rejected
+    assert _check([item("AAAUSDT", H)] * 5, limit=3).rejected
+
+
+@pytest.mark.asyncio
+async def test_rejected_page_does_not_advance_cursor_and_symbol_is_incomplete():
+    calls: list[dict[str, Any]] = []
+
+    async def get(path, params):
+        calls.append(dict(params))
+        page = [item("AAAUSDT", params["startTime"] + i * H) for i in range(3)]
+        page[2] = {**page[2], "fundingRate": "oops"}
+        return page
+
+    stored: list[int] = []
+
+    async def write(rows):
+        stored.extend(r["settlement_ms"] for r in rows)
+        return bf.repository.FundingStoreResult(len(rows), 0, ())
+
+    rep = await _range(get, 10 * H, 50 * H, write=write, limit=3)
+    assert len(calls) == 1 and stored == [10 * H, 11 * H]
+    assert not rep.complete and rep.rejected and rep.needs_review
+
+
+@pytest.mark.asyncio
+async def test_interrupted_run_resumes_without_gaps_or_duplicates():
+    times = [START + i * 8 * H for i in range(500)]
+    get, calls = server("AAAUSDT", times)
+    db: dict[int, Any] = {}
+
+    async def write(rows):
+        for r in rows:
+            db.setdefault(r["settlement_ms"], r)
+        return bf.repository.FundingStoreResult(len(rows), 0, ())
+
+    counter = [0]
+    first = await _range(get, times[0], times[-1], write=write, request_counter=counter, max_requests=1)
+    assert not first.complete and first.error == "request cap reached" and len(db) == 200 and counter[0] == 1
+    second = await _range(get, max(db) + 1, times[-1], write=write)
+    assert second.complete and sorted(db) == times and calls[1]["startTime"] == times[199] + 1
+
+
+@pytest.mark.asyncio
+async def test_paging_inclusive_boundaries_and_full_final_page():
+    times = [START + i * 8 * H for i in range(400)]
+    get, calls = server("AAAUSDT", times)
+    rep = await _range(get, times[0], times[-1])
+    assert rep.rows == 400 and rep.complete and len(calls) == 2     # cursor passes the end: no empty probe
+    exact = [START + i * 8 * H for i in range(200)]
+    get2, calls2 = server("AAAUSDT", exact)
+    rep2 = await _range(get2, exact[0], exact[-1])
+    assert rep2.rows == 200 and len(calls2) == 1 and rep2.complete
+    get3, calls3 = server("AAAUSDT", exact)
+    rep3 = await _range(get3, exact[0], exact[-1] + 8 * H)       # range extends past the last row: one more page
+    assert rep3.rows == 200 and len(calls3) == 2 and rep3.complete
+    with pytest.raises(ValueError):
+        await _range(get2, 0, 10, limit=1000)
+
+
+@pytest.mark.asyncio
+async def test_special_rates_counted_not_stored_and_dry_run_writes_nothing():
+    times = [START + i * 8 * H for i in range(5)]
+    get, _ = server("AAAUSDT", times, specials={times[2]})
+    written: list[Any] = []
+
+    async def write(rows):
+        written.extend(rows)
+        return bf.repository.FundingStoreResult(len(rows), 0, ())
+
+    rep = await _range(get, times[0], times[-1], write=write)
+    assert rep.special_skipped == 1 and len(written) == 4 and rep.needs_review
+    dry = await _range(get, times[0], times[-1], write=None)
+    assert dry.rows == 4 and dry.stored == 0
+
+
+@pytest.mark.asyncio
+async def test_non_advancing_full_page_stops():
+    async def get(path, params):
+        return [item("AAAUSDT", params["startTime"])] * 2
+
+    rep = await _range(get, 5 * H, 50 * H, limit=2)
+    assert rep.complete is False and rep.requests == 1
+
+
+# ── C-R05: rate budget with the real client ────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_request_window_never_exceeds_its_cap_and_validates_bounds():
     clock = Clock()
-    window = bf.RequestWindow(5, 300.0, clock=clock, sleep=clock.sleep)
-    stamps = []
-    for _ in range(23):
+    window = bf.RequestWindow(3, 300.0, clock=clock, sleep=clock.sleep)
+    for _ in range(3):
         await window.acquire()
-        stamps.append(clock.now)
-    assert window.used == 23
-    for i, t in enumerate(stamps):
-        assert sum(1 for s in stamps[: i + 1] if t - s < 300.0) <= 5
-    assert clock.now >= 3 * 300.0  # 23 requests at 5 per 300 s need at least 3 full windows
+    assert clock.now == 0
+    await window.acquire()
+    assert clock.now >= 300.0 and window.used == 4
     with pytest.raises(ValueError):
         bf.RequestWindow(501)
     with pytest.raises(ValueError):
         bf.RequestWindow(0)
 
 
-def test_estimate_is_bounded_by_interval():
-    low, high = bf.estimate_requests(819, 365)
-    assert 819 * 6 <= low <= 819 * 7 and high > low
-    assert high <= 819 * 45  # 1 h funding for a year at 200 rows per page
+async def _serve_429(retry_after="0"):
+    from aiohttp import web
+
+    hits: list[str] = []
+
+    async def handler(request):
+        hits.append(request.path)
+        return web.Response(status=429, headers={"Retry-After": retry_after}, text="{}")
+
+    app = web.Application()
+    app.router.add_get("/fapi/v1/fundingRate", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    return runner, hits, port
 
 
-# ── paging ─────────────────────────────────────────────────────────────────
+async def _client(port, **kw):
+    import aiohttp
 
+    from market.rest_client import BinanceRestClient
 
-async def _run(get, start, end, *, write=None, limit=bf.PAGE_LIMIT, **kw):
-    clock = Clock()
-    window = bf.RequestWindow(500, clock=clock, sleep=clock.sleep)
-    return await bf.backfill_symbol(
-        get, "AAAUSDT", start, end, window, write=write, now_ms=lambda: 5, limit=limit, **kw,
-    )
-
-
-@pytest.mark.parametrize("interval_h", [1, 4, 8])
-@pytest.mark.asyncio
-async def test_paging_covers_every_settlement_for_variable_intervals(interval_h):
-    times = [START + i * interval_h * H for i in range(520)]
-    get, calls = server("AAAUSDT", times)
-    stored: list[int] = []
-
-    async def write(rows):
-        stored.extend(int(r["settlement_ms"]) for r in rows)
-
-    report = await _run(get, times[0], times[-1], write=write)
-    assert stored == times and report.rows == 520 and report.error == ""
-    assert all(c["limit"] == bf.PAGE_LIMIT for c in calls)
-    assert len(calls) == 3  # 200 + 200 + 120 (the short page ends the loop)
-    assert calls[1]["startTime"] == times[199] + 1 and calls[2]["startTime"] == times[399] + 1
+    client = BinanceRestClient("k", testnet=False, base_backoff_s=0.0, **kw)
+    client._session = aiohttp.ClientSession(base_url=f"http://127.0.0.1:{port}")
+    return client
 
 
 @pytest.mark.asyncio
-async def test_boundaries_are_inclusive_and_a_full_final_page_is_followed_by_an_empty_one():
-    times = [START + i * 8 * H for i in range(200)]
-    get, calls = server("AAAUSDT", times)
-    report = await _run(get, times[0], times[-1])
-    assert report.rows == 200 and report.first_ms == times[0] and report.last_ms == times[-1]
-    assert len(calls) == 1 or calls[-1]["startTime"] > times[-1]
-    # the end boundary itself is included, one millisecond earlier excludes it
-    report2 = await _run(get, times[0], times[-1] - 1)
-    assert report2.rows == 199
+async def test_backfill_client_makes_exactly_one_physical_request_on_429():
+    runner, hits, port = await _serve_429()
+    client = await _client(port, max_retries=0)
+    try:
+        counter = [0]
+        with pytest.raises(RateLimitError):
+            await _range(client.get, START, START + 10 * H, request_counter=counter)
+        assert len(hits) == 1 and counter[0] == 1
+    finally:
+        await client.stop()
+        await runner.cleanup()
 
 
 @pytest.mark.asyncio
-async def test_special_rates_are_counted_not_stored_and_the_cursor_still_advances():
-    times = [START + i * 8 * H for i in range(5)]
-    get, _ = server("AAAUSDT", times, specials={times[2]})
-    stored: list[int] = []
-
-    async def write(rows):
-        stored.extend(int(r["settlement_ms"]) for r in rows)
-
-    report = await _run(get, times[0], times[-1], write=write)
-    assert stored == [times[0], times[1], times[3], times[4]]
-    assert report.special_skipped == 1 and report.rows == 4
-
-
-@pytest.mark.asyncio
-async def test_dry_run_writes_nothing_and_reports_range():
-    times = [START + i * 8 * H for i in range(10)]
-    get, _ = server("AAAUSDT", times)
-    report = await _run(get, times[0], times[-1], write=None)
-    assert report.rows == 10 and report.first_ms == times[0] and report.last_ms == times[-1]
+async def test_default_client_retries_so_it_is_not_used_for_backfill():
+    runner, hits, port = await _serve_429()
+    client = await _client(port)
+    try:
+        with pytest.raises(RateLimitError):
+            await client.get(bf.FUNDING_PATH, {"symbol": "AAAUSDT", "limit": 200})
+        assert len(hits) == 4
+    finally:
+        await client.stop()
+        await runner.cleanup()
 
 
-@pytest.mark.asyncio
-async def test_a_page_that_does_not_advance_stops_instead_of_looping():
-    async def stuck(path, params):
-        return [item("AAAUSDT", 1000)] * params["limit"]  # always the same time, always full
-
-    report = await _run(stuck, 5000, 10_000_000, limit=3)
-    assert report.error == "page did not advance"
+def test_make_client_has_no_retries():
+    config = SimpleNamespace(binance_api_key=SimpleNamespace(get_secret_value=lambda: "k"), binance_testnet=False)
+    assert bf.make_client(config)._max_retries == 0
 
 
-@pytest.mark.asyncio
-async def test_request_cap_stops_resumably():
-    times = [START + i * H for i in range(1000)]
-    get, calls = server("AAAUSDT", times)
-    counter = [0]
-    report = await _run(get, times[0], times[-1], max_requests=2, request_counter=counter)
-    assert report.error == "request cap reached" and len(calls) == 2 and report.rows == 400
+# ── C-R05: arguments, dates, repair planning, networks ────────────────────
 
 
-@pytest.mark.asyncio
-async def test_rate_limit_error_propagates():
-    from core.exceptions import RateLimitError
-
-    async def limited(path, params):
-        raise RateLimitError("status 429")
-
-    with pytest.raises(RateLimitError):
-        await _run(limited, 0, 10)
+def _args(**kw):
+    base = {"start": None, "end": None, "days_back": 365, "requests_per_5min": 300, "max_requests": None,
+            "pause": 0.5, "repair": False, "dry_run": False}
+    base.update(kw)
+    return SimpleNamespace(**base)
 
 
-@pytest.mark.asyncio
-async def test_limit_above_200_is_refused():
-    get, _ = server("AAAUSDT", [])
+def test_parse_utc_converts_aware_values_and_treats_naive_as_utc():
+    assert bf.parse_utc("2026-01-01") == int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    assert bf.parse_utc("2026-01-01T05:00:00+05:00") == bf.parse_utc("2026-01-01T00:00:00")
+    assert bf.parse_utc("2026-01-01T00:00:00Z") == bf.parse_utc("2026-01-01")
     with pytest.raises(ValueError):
-        await _run(get, 0, 10, limit=1000)
+        bf.parse_utc("yesterday")
 
 
-# ── merge with snapshots, replay ───────────────────────────────────────────
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"start": "2026-02-01", "end": "2026-01-01"},
+        {"start": "2026-01-01", "end": "2026-01-01"},
+        {"end": "2099-01-01"},
+        {"start": "2001-01-01"},
+        {"days_back": 0}, {"days_back": 99999},
+        {"requests_per_5min": 0}, {"requests_per_5min": 501},
+        {"max_requests": 0}, {"pause": -1.0},
+        {"repair": True}, {"repair": True, "start": "2026-01-01"},
+        {"repair": True, "dry_run": True, "start": "2026-01-01", "end": "2026-02-01"},
+    ],
+)
+def test_resolve_window_rejects_invalid_arguments(kw):
+    with pytest.raises(ValueError):
+        bf.resolve_window(_args(**kw), NOW)
 
 
-def test_exact_settlements_win_over_snapshot_derived_and_jitter_does_not_double_count():
-    exact = {"AAAUSDT": [(8 * H + 5, 0.001), (16 * H + 3, 0.002)]}
-    snapshots = {"AAAUSDT": [(8 * H, 0.0001), (16 * H, 0.0001), (24 * H, 0.0003)]}
-    merged = merge_settlements(exact, snapshots)["AAAUSDT"]
-    assert merged == [(8 * H, 0.001), (16 * H, 0.002), (24 * H, 0.0003)]  # jitter rounded, no duplicates
-    assert merge_settlements({}, snapshots)["AAAUSDT"] == sorted(snapshots["AAAUSDT"])
-    assert merge_settlements(exact, {})["AAAUSDT"] == [(8 * H, 0.001), (16 * H, 0.002)]
+def test_resolve_window_accepts_a_valid_repair_window():
+    start, end = bf.resolve_window(_args(repair=True, start="2026-01-01", end="2026-02-01"), NOW)
+    assert start is not None and start < end
 
 
-def test_schedule_does_not_add_an_assumed_settlement_next_to_a_jittered_stored_one():
-    schedule = FundingSchedule(0.0001, 8 * H, {"AAAUSDT": [(8 * H + 5, 0.001)]})
-    got = schedule.settlements("AAAUSDT", 0, 9 * H)
-    assert got == [(8 * H + 5, 0.001, True)]
+def test_parse_symbols():
+    assert bf.parse_symbols("btcusdt, ethusdt,BTCUSDT") == ["BTCUSDT", "ETHUSDT"]
+    assert bf.parse_symbols("ALL") is None
+    for bad in ("", "btc/usdt", "BTC USDT;DROP"):
+        with pytest.raises(ValueError):
+            bf.parse_symbols(bad)
 
 
-def test_four_hour_symbol_charges_each_stored_settlement_once():
-    stored = {"AAAUSDT": [(4 * H * i, 0.0005) for i in range(1, 7)]}
-    got = FundingSchedule(0.0001, 8 * H, stored).settlements("AAAUSDT", 0, 24 * H)
-    assert [(t, s) for t, _, s in got] == [(4 * H * i, True) for i in range(1, 7)]
+def test_plan_repair_ranges_covers_leading_internal_and_trailing_gaps_within_the_window():
+    stored = [8 * H * i for i in (3, 4, 5, 7, 8, 9)]                 # hole at 6
+    ranges = bf.plan_repair_ranges(stored, 0, 100 * H)
+    assert any(a == 0 and b < 24 * H for a, b in ranges)             # leading
+    assert any(a <= 48 * H <= b for a, b in ranges)                  # internal hole
+    assert any(b == 100 * H and a > 72 * H for a, b in ranges)       # trailing
+    assert all(0 <= a <= b <= 100 * H for a, b in ranges)
+    assert bf.plan_repair_ranges([], 5, 50) == [(5, 50)]
+    assert bf.plan_repair_ranges([8 * H], 0, 50 * H) == [(0, 50 * H)]
+    full = [8 * H * i for i in range(1, 13)]
+    assert bf.plan_repair_ranges(full, 8 * H, 96 * H) == []
 
 
-def _flat_bars(n=6):
-    start = 7 * H + 1
-    return [Bar(start - 2 * H + i * H, 100, 100, 100, 100, 1.0) for i in range(n)]
+@pytest.mark.asyncio
+async def test_testnet_requires_explicit_permission(monkeypatch):
+    monkeypatch.setattr(bf, "get_config", lambda: SimpleNamespace(binance_testnet=True))
+    monkeypatch.setattr(bf, "configure_logging", lambda c: None)
+    args = bf.build_parser().parse_args(["--symbols", "BTCUSDT", "--days-back", "2"])
+    assert await bf.run(args) == 2
 
 
-@pytest.mark.parametrize(("intent", "sign"), [(long_intent(stop=90, target=1_000.0), 1), (short_intent(stop=110, target=1.0), -1)])
-def test_replay_charges_actual_rates_with_sign_and_separate_amounts(intent, sign):
-    bars = _flat_bars()
-
-    class S(Scripted):
-        def on_bar(self, symbol, b):
-            return self.script.get((symbol, (b.open_time_ms - bars[0].open_time_ms) // H))
-
-    stored = {"AAAUSDT": [(8 * H + 5, 0.001)]}  # jittered
-    result = Backtester(cfg(assumed_funding_8h=0.0001), S({("AAAUSDT", 0): intent}),
-                        FundingSchedule(0.0001, 8 * H, stored)).run({"AAAUSDT": bars})
-    t = result.trades[0]
-    assert result.funding_actual == 1
-    assert result.funding_actual_amount == pytest.approx(sign * 0.001 * t.quantity * 100)
-    assert t.funding == pytest.approx(result.funding_actual_amount + result.funding_assumed_amount)
+def test_estimate_is_bounded_by_interval():
+    low, high = bf.estimate_requests(10, 365)
+    assert 10 <= low < high
 
 
-# ── PostgreSQL ─────────────────────────────────────────────────────────────
+# ── C-R07: edge and interval evidence ──────────────────────────────────────
+
+
+def test_invalid_first_interval_does_not_certify_the_leading_edge():
+    # exact settlements at 16h, 32h, 40h, 48h; exposure 1h..15h must NOT be supported
+    s = FundingSchedule(0.0, 8 * H, _exact([16 * H, 32 * H, 40 * H, 48 * H]), strict=True)
+    rep = s.coverage("AAAUSDT", 1 * H, 15 * H)
+    assert rep.unknown_leading is not None and not rep.supported
+
+
+def test_invalid_last_interval_does_not_certify_the_trailing_edge():
+    s = FundingSchedule(0.0, 8 * H, _exact([8 * H, 16 * H, 24 * H, 40 * H]), strict=True)
+    rep = s.coverage("AAAUSDT", 9 * H, 44 * H)
+    assert rep.unknown_trailing is not None and not rep.supported
+
+
+def test_uncorroborated_edge_interval_is_unknown_but_corroborated_one_is_supported():
+    changed = FundingSchedule(0.0, 8 * H, _exact([8 * H, 12 * H, 20 * H, 28 * H]), strict=True)
+    assert changed.coverage("AAAUSDT", 4 * H, 10 * H).unknown_leading is not None     # 4h then 8h: not corroborated
+    steady = FundingSchedule(0.0, 8 * H, _exact([8 * H, 16 * H, 24 * H, 32 * H]), strict=True)
+    assert steady.coverage("AAAUSDT", 1 * H, 20 * H).unknown_leading is None
+    two = FundingSchedule(0.0, 8 * H, _exact([8 * H, 16 * H]), strict=True)           # one valid interval, no contradiction
+    assert two.coverage("AAAUSDT", 1 * H, 12 * H).unknown_leading is None
+
+
+def test_single_neighbour_evidence_makes_a_hole_ambiguous_not_missing():
+    missing, ambiguous = analyse_gaps([0, 8 * H, 24 * H, 32 * H])                      # only one interval each side
+    assert not missing and ambiguous == [(8 * H, 24 * H)]
+    missing, ambiguous = analyse_gaps([0, 8 * H, 16 * H, 32 * H, 40 * H, 48 * H])     # two each side: corroborated
+    assert [m[0] for m in missing] == [24 * H] and not ambiguous
+
+
+def test_interval_change_with_valid_gap_is_neither_missing_nor_ambiguous():
+    assert analyse_gaps([0, 8 * H, 16 * H, 20 * H, 24 * H, 28 * H]) == ([], [])
+
+
+# ── C-R08: one consistent universe ─────────────────────────────────────────
+
+
+def test_engine_rejects_a_schedule_that_disagrees_with_the_config_mode():
+    with pytest.raises(ValueError):
+        Backtester(cfg(), Scripted({}), FundingSchedule(0.0001, 8 * H, strict=True))
+    with pytest.raises(ValueError):
+        Backtester(cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0001, 8 * H, strict=False))
+    Backtester(cfg(funding_mode="strict"), Scripted({}))          # default schedule follows the config
+    assert Backtester(cfg(funding_mode="strict"), Scripted({})).funding.strict is True
+
+
+def test_strict_run_reports_only_replayed_symbols_and_all_excluded_is_insufficient_data():
+    from backtest.metrics import compute_metrics
+
+    stored = {"AAAUSDT": _exact([8 * H * i for i in range(40)])["AAAUSDT"]}
+    bars = {"AAAUSDT": _bars(20), "BBBUSDT": _bars(20)}               # BBB has no settlement evidence at all
+    result = Backtester(cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0, 8 * H, stored, strict=True)).run(bars)
+    assert result.replayed_symbols == ["AAAUSDT"] and set(result.funding_excluded) == {"BBBUSDT"}
+    assert result.symbols == 1 and not result.insufficient_data
+    assert compute_metrics(result)["replayed_symbols"] == ["AAAUSDT"]
+
+    none = Backtester(cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0, 8 * H, {}, strict=True)).run(bars)
+    assert none.insufficient_data and none.replayed_symbols == [] and none.symbols == 0 and not none.trades
+    assert compute_metrics(none)["insufficient_data"]
+    assert Backtester(cfg(), Scripted({})).run({}).insufficient_data                    # nothing supplied
+
+
+def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict"):
+    from backtest.data import FundingHistory, ResearchBars
+    from backtest.universe import UniverseSelection
+    from strategy.base import Bar
+    from tools import run_backtest as rb
+
+    start = rb._parse_day("2026-01-01")
+    n = 60
+
+    def series(slope):
+        return [Bar(start + i * H, 100 + slope * i, 100 + slope * i, 100 + slope * i, 100 + slope * (i + 1), 1.0)
+                for i in range(n)]
+
+    bars = {"AAAUSDT": series(1.0), "BTCUSDT": series(-0.5)}
+
+    class FakeDb:
+        def __init__(self, *_a, **_k): ...
+        async def start(self): ...
+        async def stop(self): ...
+
+    async def available(*_a, **_k):
+        return list(bars)
+
+    async def select(db, candidates, name):
+        return UniverseSelection(name, list(candidates))
+
+    async def research(*_a, **_k):
+        return ResearchBars(bars=dict(bars), coverage={}, excluded={})
+
+    async def funding(db, symbols, s, e, *, allow_snapshot_fallback=False):
+        return FundingHistory({k: list(v) for k, v in settlements.items()}, issues={})
+
+    monkeypatch.setattr(rb, "Database", FakeDb)
+    monkeypatch.setattr(rb, "get_config", lambda: SimpleNamespace(resolved_database_url="x"))
+    monkeypatch.setattr(rb, "available_symbols", available)
+    monkeypatch.setattr(rb, "select_universe", select)
+    monkeypatch.setattr(rb, "load_research_bars", research)
+    monkeypatch.setattr(rb, "load_funding_history", funding)
+    out = tmp_path / "out"
+    args = rb.build_parser().parse_args(
+        ["--start", "2026-01-01", "--end", "2026-01-04", "--no-warmup", "--funding-mode", mode, "--out", str(out)])
+    return rb, args, out, bars
+
+
+def test_cli_strict_reports_the_replayed_universe_and_benchmark_consistently(monkeypatch, tmp_path):
+    import json as _json
+
+    from backtest.metrics import buy_and_hold
+
+    start_ms = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    good = [Settlement(start_ms + 8 * H * i, 0.0001, EX, 100.0) for i in range(-2, 12)]
+    rb, args, out, bars = _cli_setup(monkeypatch, tmp_path, {"AAAUSDT": good})
+    assert asyncio.run(rb.run(args)) == 0
+    m = _json.loads((out / "metrics.json").read_text())
+    assert m["universe"]["traded"] == 1 and m["universe"]["coverage_qualified"] == 2
+    assert set(m["universe"]["funding_excluded"]) == {"BTCUSDT"} and m["replayed_symbols"] == ["AAAUSDT"]
+    assert m["coverage_summary"]["qualified_symbols"] == 1 and m["coverage_summary"]["funding_excluded_symbols"] == 1
+    assert m["buy_and_hold"] == buy_and_hold({"AAAUSDT": bars["AAAUSDT"]}, start_ms)
+    assert m["buy_and_hold"]["btc_pct"] is None                       # the excluded BTC series is not benchmarked
+    assert m["symbols"] == 1
+
+
+def test_cli_returns_explicit_insufficient_data_when_every_symbol_is_excluded(monkeypatch, tmp_path, capsys):
+    import json as _json
+
+    rb, args, out, _ = _cli_setup(monkeypatch, tmp_path, {})
+    assert asyncio.run(rb.run(args)) == 2
+    assert "INSUFFICIENT DATA" in capsys.readouterr().err
+    m = _json.loads((out / "metrics.json").read_text())
+    assert m["insufficient_data"] and m["replayed_symbols"] == []
+
+
+def test_cli_compat_keeps_every_symbol(monkeypatch, tmp_path):
+    import json as _json
+
+    rb, args, out, _ = _cli_setup(monkeypatch, tmp_path, {}, mode="compat")
+    assert asyncio.run(rb.run(args)) == 0
+    m = _json.loads((out / "metrics.json").read_text())
+    assert m["universe"]["traded"] == 2 and not m["universe"]["funding_excluded"]
+
+
+# ── C-R09: conflicts and unsupported evidence ──────────────────────────────
+
+
+def test_recorded_conflict_or_special_evidence_makes_strict_coverage_unsupported():
+    times = [8 * H * i for i in range(20)]
+    clean = FundingSchedule(0.0, 8 * H, _exact(times), strict=True)
+    assert clean.coverage("AAAUSDT", 16 * H, 100 * H).supported
+    flagged = FundingSchedule(0.0, 8 * H, _exact(times), strict=True, issues={"AAAUSDT": [40 * H]})
+    rep = flagged.coverage("AAAUSDT", 16 * H, 100 * H)
+    assert rep.unsupported_evidence == (40 * H,) and not rep.supported
+    assert "conflicting/Special" in "; ".join(rep.reasons())
+    assert flagged.coverage("AAAUSDT", 60 * H, 100 * H).supported        # outside the window: not affected
+    strict = Backtester(
+        cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0, 8 * H, _exact(times), strict=True, issues={"AAAUSDT": [40 * H]}),
+    ).run({"AAAUSDT": [flat(i) for i in range(5, 60)]})
+    assert "AAAUSDT" in strict.funding_excluded and strict.insufficient_data
+
+
+def test_backfill_records_special_rates_as_issues():
+    times = [START + i * 8 * H for i in range(4)]
+    get, _ = server("AAAUSDT", times, specials={times[1]})
+    noted: list[Any] = []
+
+    async def note(kind, items):
+        noted.append((kind, items))
+
+    asyncio.run(_range(get, times[0], times[-1], note=note))
+    assert noted and noted[0][0] == "SPECIAL" and [t for t, _ in noted[0][1]] == [times[1]]
+
+
+# ── storage (PostgreSQL) ───────────────────────────────────────────────────
 
 _DB = os.getenv("DAEVAI_RUN_DB_TESTS") == "1"
+_pg = pytest.mark.skipif(not _DB, reason="opt-in PostgreSQL integration (DAEVAI_RUN_DB_TESTS=1 at head c5d9a3e7f128)")
 
 
-@pytest.mark.skipif(not _DB, reason="opt-in PostgreSQL integration (DAEVAI_RUN_DB_TESTS=1 at head c5d9a3e7f128)")
+@_pg
 @pytest.mark.asyncio
-async def test_postgres_idempotent_import_resume_and_loader_preference():
-    from decimal import Decimal
-
+async def test_postgres_store_conflicts_sources_resume_loader_and_schema():
     from sqlalchemy import delete, text
 
-    from backtest.data import load_funding
     from core.config import get_config
     from core.database import Database
     from storage import repository
-    from storage.models import FundingRateRecord, FundingSettlementRecord
+    from storage.models import (
+        FUNDING_SETTLEMENT_SOURCE_TESTNET,
+        FundingRateRecord,
+        FundingSettlementIssueRecord,
+        FundingSettlementRecord,
+    )
 
     sym = "FUNDT" + uuid4().hex[:8].upper()
     db = Database(get_config().resolved_database_url)
@@ -272,53 +756,104 @@ async def test_postgres_idempotent_import_resume_and_loader_preference():
     try:
         async with db.session() as session:
             version = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        assert version == "c5d9a3e7f128", f"database is at {version}, not the P0-C head"
+            cols = (await session.execute(text(
+                "SELECT column_name, numeric_precision, numeric_scale FROM information_schema.columns "
+                "WHERE table_name='funding_settlements' ORDER BY ordinal_position"))).all()
+            pk = (await session.execute(text(
+                "SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum = ANY(i.indkey) "
+                "WHERE i.indrelid='funding_settlements'::regclass AND i.indisprimary ORDER BY a.attname"))).scalars().all()
+        assert version == "c5d9a3e7f128"
+        assert sorted(pk) == ["settlement_ms", "source", "symbol"]
+        assert [c[0] for c in cols] == [c.name for c in FundingSettlementRecord.__table__.columns]
+        async with db.session() as session:
+            icols = (await session.execute(text(
+                "SELECT column_name FROM information_schema.columns WHERE table_name='funding_settlement_issues' "
+                "ORDER BY ordinal_position"))).scalars().all()
+        assert icols == [c.name for c in FundingSettlementIssueRecord.__table__.columns]
+        mark = next(c for c in cols if c[0] == "mark_price")
+        assert (mark[1], mark[2]) == (38, 10)
+
         times = [t0 + i * 8 * H for i in range(6)]
         get, _ = server(sym, times)
 
         async def write(rows):
             async with db.session() as session:
-                await repository.upsert_funding_settlements(session, rows)
+                return await repository.store_funding_settlements(session, rows)
 
-        clock = Clock()
-        window = bf.RequestWindow(500, clock=clock, sleep=clock.sleep)
-        first = await bf.backfill_symbol(get, sym, times[0], times[2], window, write=write, now_ms=lambda: 5)
+        first = await _range(get, times[0], times[2], write=write, symbol=sym)
         async with db.session() as session:
-            latest = await repository.latest_funding_settlement_ms(session, sym)
-        assert first.rows == 3 and latest == times[2]
-        # resume after the newest stored row, and re-importing the whole range changes nothing
-        second = await bf.backfill_symbol(get, sym, latest + 1, times[-1], window, write=write, now_ms=lambda: 5)
-        again = await bf.backfill_symbol(get, sym, times[0], times[-1], window, write=write, now_ms=lambda: 5)
-        assert second.rows == 3 and again.rows == 6
-        async with db.session() as session:
-            rows = (await session.execute(
-                text("SELECT count(*) FROM funding_settlements WHERE symbol = :s"), {"s": sym})).scalar_one()
-        assert rows == 6
+            latest = await repository.latest_funding_settlement_ms(session, sym, MAIN)
+            wrong = await repository.latest_funding_settlement_ms(session, sym, FUNDING_SETTLEMENT_SOURCE_TESTNET)
+        assert first.stored == 3 and latest == times[2] and wrong is None
+        second = await _range(get, latest + 1, times[-1], write=write, symbol=sym)
+        again = await _range(get, times[0], times[-1], write=write, symbol=sym)
+        assert second.stored == 3 and again.stored == 0 and again.identical == 6 and not again.conflicts
 
-        # snapshots disagree with the exact history for one settlement: exact wins, others kept
         async with db.session() as session:
-            session.add(FundingRateRecord(
-                symbol=sym, funding_time_ms=times[1], funding_rate=Decimal("0.0009"), next_funding_time_ms=times[1]))
-            session.add(FundingRateRecord(
-                symbol=sym, funding_time_ms=times[5] + 16 * H, funding_rate=Decimal("0.0007"),
-                next_funding_time_ms=times[5] + 16 * H))
-        loaded = (await load_funding(db, [sym], times[0], times[5] + 16 * H))[sym]
-        by_time = dict(loaded)
-        # the snapshot at times[1] says 0.0009 settled at times[0]; the exact rate (0.0001) wins
-        assert by_time[times[0]] == pytest.approx(0.0001)
-        assert by_time[times[5] + 8 * H] == pytest.approx(0.0007)       # snapshot-only settlement is kept
-        assert len(loaded) == 7                                          # six exact + one snapshot-only
+            res = await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[0], "source": MAIN, "rate": Decimal("0.0777"),
+                "mark_price": None, "observed_ms": 1}])
+        assert res.inserted == 0 and len(res.conflicting) == 1
+        async with db.session() as session:
+            kept = (await session.execute(text(
+                "SELECT rate FROM funding_settlements WHERE symbol=:s AND settlement_ms=:t"),
+                {"s": sym, "t": times[0]})).scalar_one()
+            stored_times = await repository.funding_settlement_times(session, sym, MAIN, times[0], times[-1])
+        assert kept == Decimal("0.0001000000") and stored_times == times
+
+        # same rate, different mark price is ALSO a conflict (stored mark was 100.5): kept, reported, recorded
+        async with db.session() as session:
+            same_rate_other_mark = await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[2], "source": MAIN, "rate": Decimal("0.0001"),
+                "mark_price": Decimal(999), "observed_ms": 1}])
+            same_all = await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[3], "source": MAIN, "rate": Decimal("0.0001"),
+                "mark_price": Decimal("100.5"), "observed_ms": 1}])
+        assert len(same_rate_other_mark.conflicting) == 1 and same_all.identical == 1 and not same_all.conflicting
+        async with db.session() as session:
+            mark = (await session.execute(text(
+                "SELECT mark_price FROM funding_settlements WHERE symbol=:s AND settlement_ms=:t"),
+                {"s": sym, "t": times[2]})).scalar_one()
+            issues = await repository.funding_issue_times(session, [sym], MAIN, times[0], times[-1])
+        assert mark == Decimal("100.5000000000")
+        assert issues == {sym: sorted({times[0], times[2]})}                     # both conflicts recorded, once each
+        async with db.session() as session:                                      # repeating is idempotent
+            await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[2], "source": MAIN, "rate": Decimal("0.0001"),
+                "mark_price": Decimal(999), "observed_ms": 2}])
+            await repository.record_funding_issues(session, sym, MAIN, "SPECIAL", [(times[4], "special")], 3)
+        history0 = await load_funding_history(db, [sym], times[0], times[5])
+        assert history0.issues == {sym: sorted({times[0], times[2], times[4]})}
+
+        async with db.session() as session:
+            await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[1], "source": FUNDING_SETTLEMENT_SOURCE_TESTNET,
+                "rate": Decimal("0.05"), "mark_price": None, "observed_ms": 1}])
+        async with db.session() as session:
+            session.add(FundingRateRecord(symbol=sym, funding_time_ms=times[1], funding_rate=Decimal("0.0009"),
+                                          next_funding_time_ms=times[1]))
+            session.add(FundingRateRecord(symbol=sym, funding_time_ms=times[5] + 16 * H,
+                                          funding_rate=Decimal("0.0007"), next_funding_time_ms=times[5] + 16 * H))
+        history = await load_funding_history(db, [sym], times[0], times[5] + 16 * H)
+        by_time = {s.time_ms: s for s in history.settlements[sym]}
+        assert by_time[times[0]].rate == pytest.approx(0.0001) and by_time[times[0]].source is EX
+        assert by_time[times[1]].rate == pytest.approx(0.0001)                 # not the testnet 0.05
+        assert by_time[times[5] + 8 * H].source is RateSource.SNAPSHOT_DERIVED
+        assert len(history.settlements[sym]) == 7
     finally:
         async with db.session() as session:
             await session.execute(delete(FundingSettlementRecord).where(FundingSettlementRecord.symbol == sym))
+            await session.execute(delete(FundingSettlementIssueRecord).where(FundingSettlementIssueRecord.symbol == sym))
             await session.execute(delete(FundingRateRecord).where(FundingRateRecord.symbol == sym))
         await db.stop()
 
 
-def test_migration_is_additive_and_refuses_to_drop_history():
+def test_migration_source_is_additive_keyed_by_source_and_guarded():
     sql = (Path(__file__).resolve().parents[1] / "storage/migrations/versions/c5d9a3e7f128_add_funding_settlements.py"
            ).read_text(encoding="utf-8")
     assert 'down_revision: str | Sequence[str] | None = "f4a1c9d2e730"' in sql
-    assert "PRIMARY KEY (symbol, settlement_ms)" in sql and "funding_rates" not in sql.split("def upgrade")[1].split("def downgrade")[0]
-    assert "no data is deleted automatically" in sql
+    assert "PRIMARY KEY (symbol, settlement_ms, source)" in sql and "NUMERIC(38,10)" in sql
+    assert "funding_rates" not in sql.split("def upgrade")[1].split("def downgrade")[0]
+    assert "funding_settlement_issues" in sql and "PRIMARY KEY (symbol, settlement_ms, source, kind)" in sql
+    assert "cannot downgrade" in sql and "no data is deleted automatically" in sql
     assert asyncio.iscoroutinefunction(bf.run)
