@@ -31,12 +31,12 @@ def _load_migration():
 
 # Numeric columns that are intentionally NOT price/quantity-sized.
 # funding_rate is a small ratio (|rate| << 1), so NUMERIC(12, 10) is plenty.
-_NARROW_ON_PURPOSE = {("funding_rates", "funding_rate")}
+_NARROW_ON_PURPOSE = {("funding_rates", "funding_rate"), ("funding_settlements", "rate")}
 
 # Tables created (already at NUMERIC(38, 10)) by migrations AFTER the widening
 # migration, so they are not in its WIDENED_COLUMNS. Each has its own
 # migration-matches-ORM test (e.g. tests/test_liquidations.py).
-_CREATED_LATER = {"liquidations", "signals", "signal_outcomes"}
+_CREATED_LATER = {"liquidations", "signals", "signal_outcomes", "funding_settlements"}
 
 # Columns added to an existing table by a later migration (so they are not in
 # the widening migration's list). Covered by tests/test_taker_buy.py.

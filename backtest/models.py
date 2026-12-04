@@ -33,6 +33,10 @@ class BacktestConfig:
     target_must_trade_through: bool = True  # a limit target fills only if price trades PAST it
     assumed_funding_8h: float = 0.0001  # used where no stored funding rate exists (0.01% per 8 h)
     funding_interval_ms: int = 8 * HOUR_MS
+    # "compat": assume ``assumed_funding_8h`` where no settlement is stored (exploratory baselines).
+    # "strict": charge only exact settlements and exclude symbols whose settlement coverage is not
+    # supported by evidence (research). See backtest/funding.py.
+    funding_mode: str = "compat"
 
     def __post_init__(self) -> None:
         if self.timeframe not in TIMEFRAME_MS:
@@ -41,6 +45,8 @@ class BacktestConfig:
             raise ValueError("initial_equity must be > 0, leverage >= 1, max_positions >= 1")
         if not 0 < self.risk_per_trade <= 0.5:
             raise ValueError("risk_per_trade must be in (0, 0.5]")
+        if self.funding_mode not in ("compat", "strict"):
+            raise ValueError("funding_mode must be 'compat' or 'strict'")
 
     @property
     def bar_ms(self) -> int:
@@ -79,6 +85,16 @@ class BacktestResult:
     skipped: dict[str, int] = field(default_factory=dict)   # reason -> count
     funding_actual: int = 0                        # settlements charged from stored rates
     funding_assumed: int = 0                       # settlements charged at the assumed rate
+    funding_actual_amount: float = 0.0             # funding paid (positive) from stored rates
+    funding_assumed_amount: float = 0.0            # funding paid (positive) at the assumed rate
+    # Provenance, keyed by RateSource / PriceSource name. Amounts are signed (positive = paid).
+    # funding_actual / funding_assumed above keep their meaning: stored (exact + snapshot) vs assumed.
+    funding_counts: dict[str, int] = field(default_factory=dict)
+    funding_amounts: dict[str, float] = field(default_factory=dict)
+    funding_price_counts: dict[str, int] = field(default_factory=dict)
+    funding_price_amounts: dict[str, float] = field(default_factory=dict)
+    funding_coverage: dict[str, dict[str, object]] = field(default_factory=dict)
+    funding_excluded: dict[str, str] = field(default_factory=dict)   # strict mode: symbol -> reason
     data_gaps: int = 0                             # consecutive stored bars that are not adjacent
     symbols: int = 0
     bars: int = 0                                  # bars replayed with trading enabled

@@ -23,6 +23,8 @@ itself, which is exercised in tests marked to skip without Postgres.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, cast
 
 from sqlalchemy import and_, case, func, or_, select
@@ -46,6 +48,7 @@ from market.events import (
 from storage.models import (
     CandleRecord,
     FundingRateRecord,
+    FundingSettlementRecord,
     LiquidationRecord,
     MarkPriceKlineRecord,
     MarkPriceRecord,
@@ -173,6 +176,72 @@ async def upsert_trades(session: AsyncSession, events: Sequence[MarketTickEvent]
     stmt = stmt.on_conflict_do_nothing(index_elements=["symbol", "trade_id", "timestamp_ms"])
     await session.execute(stmt)
     return len(rows)
+
+
+@dataclass(frozen=True, slots=True)
+class FundingStoreResult:
+    inserted: int
+    identical: int                                   # already stored with the same rate: left alone
+    conflicting: tuple[tuple[int, Decimal, Decimal], ...]   # (settlement_ms, stored rate, offered rate): left alone
+
+
+async def store_funding_settlements(session: AsyncSession, rows: Sequence[dict[str, Any]]) -> FundingStoreResult:
+    """Persist settled funding rates for ONE symbol and source. History is never rewritten: a row that
+    already exists is left alone, and an existing row whose rate differs is reported as a conflict."""
+    if not rows:
+        return FundingStoreResult(0, 0, ())
+    symbol, source = rows[0]["symbol"], rows[0]["source"]
+    if any(r["symbol"] != symbol or r["source"] != source for r in rows):
+        raise ValueError("store_funding_settlements takes one symbol and one source per call")
+    times = [int(r["settlement_ms"]) for r in rows]
+    existing = {
+        int(t): Decimal(rate)
+        for t, rate in (await session.execute(
+            select(FundingSettlementRecord.settlement_ms, FundingSettlementRecord.rate).where(
+                FundingSettlementRecord.symbol == symbol, FundingSettlementRecord.source == source,
+                FundingSettlementRecord.settlement_ms.in_(times),
+            )
+        )).all()
+    }
+    fresh: list[dict[str, Any]] = []
+    identical = 0
+    conflicts: list[tuple[int, Decimal, Decimal]] = []
+    for row in rows:
+        t = int(row["settlement_ms"])
+        if t not in existing:
+            fresh.append(row)
+        elif existing[t] == Decimal(row["rate"]):
+            identical += 1
+        else:
+            conflicts.append((t, existing[t], Decimal(row["rate"])))
+    if fresh:
+        stmt = pg_insert(FundingSettlementRecord).values(fresh)
+        await session.execute(stmt.on_conflict_do_nothing(index_elements=["symbol", "settlement_ms", "source"]))
+    return FundingStoreResult(len(fresh), identical, tuple(conflicts))
+
+
+async def funding_settlement_times(
+    session: AsyncSession, symbol: str, source: str, start_ms: int, end_ms: int,
+) -> list[int]:
+    """Stored settlement times for ``symbol``/``source`` in ``[start_ms, end_ms]``, ascending."""
+    result = await session.execute(
+        select(FundingSettlementRecord.settlement_ms).where(
+            FundingSettlementRecord.symbol == symbol, FundingSettlementRecord.source == source,
+            FundingSettlementRecord.settlement_ms >= start_ms, FundingSettlementRecord.settlement_ms <= end_ms,
+        ).order_by(FundingSettlementRecord.settlement_ms)
+    )
+    return [int(t) for t in result.scalars().all()]
+
+
+async def latest_funding_settlement_ms(session: AsyncSession, symbol: str, source: str) -> int | None:
+    """Newest stored settlement time for ``symbol``/``source`` (None when nothing is stored)."""
+    result = await session.execute(
+        select(func.max(FundingSettlementRecord.settlement_ms)).where(
+            FundingSettlementRecord.symbol == symbol, FundingSettlementRecord.source == source,
+        )
+    )
+    value = result.scalar_one_or_none()
+    return None if value is None else int(value)
 
 
 async def upsert_funding_rates(session: AsyncSession, events: Sequence[FundingRateEvent]) -> int:
