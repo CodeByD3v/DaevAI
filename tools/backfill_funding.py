@@ -23,8 +23,16 @@ Validation and resumability
     duplicates, an oversized page. Rows before the first rejected row are stored; nothing at or after it
     is, the cursor never moves past unverified data, and the symbol is reported INCOMPLETE. Pages are
     committed one by one and inserts are idempotent; an existing row is never rewritten and an existing
-    row with a different rate is reported as a conflict. Only ``Regular`` rates are stored: ``Special``
-    rates (stock-dividend funding) are counted and reported as unsupported, never silently stored.
+    row with a different rate or mark price is reported as a conflict and recorded as an issue. Only ``Regular`` rates are stored: ``Special``
+    rates (stock-dividend funding) are counted, recorded as issues and never stored as settlements.
+
+Completeness
+    A finished pagination run is NOT proof that the stored history is complete: the endpoint may serve
+    less history than requested, skip settlements, or return fewer rows than the venue produced. Coverage
+    is judged afterwards from the stored exact settlements (backtest strict mode), never from "the run
+    finished". Conflicting rows (different rate or mark price from a stored one) and ``Special`` rates are
+    recorded in ``funding_settlement_issues``; strict research treats a symbol with such a record in its
+    exposure window as unsupported until the evidence is reviewed.
 
 Networks
     Rows carry ``source`` = ``binance_fundingRate:mainnet`` or ``:testnet`` (part of the primary key).
@@ -72,6 +80,8 @@ from market.rest_client import BinanceRestClient
 from market.symbols import SymbolRegistry
 from storage import repository
 from storage.models import (
+    FUNDING_ISSUE_CONFLICT,
+    FUNDING_ISSUE_SPECIAL,
     FUNDING_SETTLEMENT_SOURCE_MAINNET,
     FUNDING_SETTLEMENT_SOURCE_TESTNET,
 )
@@ -126,6 +136,8 @@ class RequestWindow:
 class PageCheck:
     rows: list[dict[str, Any]] = field(default_factory=list)   # verified Regular rows, ascending
     special: int = 0
+    special_times: list[int] = field(default_factory=list)
+    conflict_times: list[tuple[int, str]] = field(default_factory=list)   # in-page conflicting duplicates
     identical_duplicates: int = 0
     rejected: list[str] = field(default_factory=list)          # reasons; the first one stops the page
     verified_through_ms: int | None = None                      # last timestamp verified in order
@@ -151,7 +163,8 @@ def check_page(
         return check
     check.full_page = len(raw) == limit
     last_t: int | None = None
-    last_row: tuple[Decimal, Decimal | None] | None = None
+    last_row: tuple[Decimal, Decimal | None, str] | None = None
+    prev_verified: int | None = None
     for i, item in enumerate(raw):
         try:
             if not isinstance(item, dict):
@@ -183,13 +196,25 @@ def check_page(
                 check.rejected.append(_reject(symbol, i, "rows are not in ascending order"))
                 return check
             if raw_time == last_t:
-                why = "conflicting duplicate fundingTime" if last_row != (rate, mark) else "duplicate fundingTime"
-                check.rejected.append(_reject(symbol, i, why))
+                if last_row == (rate, mark, rate_type):
+                    check.rejected.append(_reject(symbol, i, "duplicate fundingTime"))
+                    return check
+                # Two different observations of the same settlement: neither is verified. Withdraw the
+                # earlier one from this page's results, keep the evidence as an issue, stop the page.
+                check.rows = [r for r in check.rows if r["settlement_ms"] != raw_time]
+                if check.special_times and check.special_times[-1] == raw_time:
+                    check.special_times.pop()
+                    check.special -= 1
+                check.verified_through_ms = prev_verified
+                check.conflict_times.append((raw_time, f"conflicting duplicate in one page: {last_row} vs {(rate, mark, rate_type)}"[:200]))
+                check.rejected.append(_reject(symbol, i, "conflicting duplicate fundingTime"))
                 return check
-        last_t, last_row = raw_time, (rate, mark)
+        prev_verified = check.verified_through_ms
+        last_t, last_row = raw_time, (rate, mark, rate_type)
         check.verified_through_ms = raw_time
         if rate_type != "Regular":
             check.special += 1
+            check.special_times.append(raw_time)
             continue
         check.rows.append({
             "symbol": symbol, "settlement_ms": raw_time, "source": source, "rate": rate, "mark_price": mark,
@@ -231,12 +256,13 @@ class RunReport:
 
 Getter = Callable[..., Awaitable[Any]]
 Writer = Callable[[list[dict[str, Any]]], Awaitable[repository.FundingStoreResult]]
+IssueNote = Callable[[str, list[tuple[int, str]]], Awaitable[None]]
 
 
 async def backfill_range(
     get: Getter, report: SymbolReport, start_ms: int, end_ms: int, window: RequestWindow, *,
     source: str, write: Writer | None, now_ms: Callable[[], int], limit: int = PAGE_LIMIT,
-    request_counter: list[int] | None = None, max_requests: int | None = None,
+    request_counter: list[int] | None = None, max_requests: int | None = None, note: IssueNote | None = None,
 ) -> None:
     """Page ``[start_ms, end_ms]`` (inclusive) forward for ``report.symbol``. Each page is validated in
     full, its verified prefix committed, and the cursor advanced only over verified data. Rate-limit
@@ -258,6 +284,10 @@ async def backfill_range(
             observed_ms=now_ms(), source=source, limit=limit,
         )
         report.special_skipped += check.special
+        if check.special_times and note is not None:
+            await note(FUNDING_ISSUE_SPECIAL, [(t, "Special funding rate not stored") for t in check.special_times])
+        if check.conflict_times and note is not None:
+            await note(FUNDING_ISSUE_CONFLICT, check.conflict_times)
         report.identical += check.identical_duplicates
         if check.rows:
             if write is not None:
@@ -457,6 +487,12 @@ async def run(args: argparse.Namespace) -> int:
                     async with database.session() as session:
                         return await repository.store_funding_settlements(session, rows)
 
+                async def note(kind: str, items: list[tuple[int, str]], symbol: str = symbol) -> None:
+                    async with database.session() as session:
+                        await repository.record_funding_issues(
+                            session, symbol, source, kind, items, int(time.time() * 1000),
+                        )
+
                 try:
                     if args.repair:
                         assert start_arg is not None
@@ -477,6 +513,7 @@ async def run(args: argparse.Namespace) -> int:
                         await backfill_range(
                             rest.get, sym, a, b, window, source=source, write=write if use_db else None,
                             now_ms=lambda: int(time.time() * 1000), request_counter=counter, max_requests=max_requests,
+                            note=note if use_db else None,
                         )
                         if sym.error:
                             break

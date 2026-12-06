@@ -83,7 +83,7 @@ def _bars(n=12, price=100.0):
 
 def _run(intent, settlements, *, strict=False, bars=None, **cfg_kw):
     result = Backtester(
-        cfg(**cfg_kw), Scripted({("AAAUSDT", 0): intent}),
+        cfg(**cfg_kw, **({"funding_mode": "strict"} if strict else {})), Scripted({("AAAUSDT", 0): intent}),
         FundingSchedule(0.0001, 8 * H, {"AAAUSDT": settlements}, strict=strict),
     ).run({"AAAUSDT": bars or _bars()})
     return result
@@ -308,7 +308,7 @@ def test_any_duplicate_fundingtime_is_rejected():
     ok = _check([item("AAAUSDT", H), item("AAAUSDT", H)])        # even an identical repeat is not trusted
     assert ok.rejected and len(ok.rows) == 1
     bad = _check([item("AAAUSDT", H), item("AAAUSDT", H, "0.0009"), item("AAAUSDT", 2 * H)])
-    assert bad.rejected and [r["settlement_ms"] for r in bad.rows] == [H]
+    assert bad.rejected and bad.rows == [] and [x for x, _ in bad.conflict_times] == [H]   # neither value is trusted
     assert _check([item("AAAUSDT", 2 * H), item("AAAUSDT", H)]).rejected
 
 
@@ -553,10 +553,240 @@ def test_estimate_is_bounded_by_interval():
     assert 10 <= low < high
 
 
+# ── C-R07: edge and interval evidence ──────────────────────────────────────
+
+
+def test_invalid_first_interval_does_not_certify_the_leading_edge():
+    # exact settlements at 16h, 32h, 40h, 48h; exposure 1h..15h must NOT be supported
+    s = FundingSchedule(0.0, 8 * H, _exact([16 * H, 32 * H, 40 * H, 48 * H]), strict=True)
+    rep = s.coverage("AAAUSDT", 1 * H, 15 * H)
+    assert rep.unknown_leading is not None and not rep.supported
+
+
+def test_invalid_last_interval_does_not_certify_the_trailing_edge():
+    s = FundingSchedule(0.0, 8 * H, _exact([8 * H, 16 * H, 24 * H, 40 * H]), strict=True)
+    rep = s.coverage("AAAUSDT", 9 * H, 44 * H)
+    assert rep.unknown_trailing is not None and not rep.supported
+
+
+def test_uncorroborated_edge_interval_is_unknown_but_corroborated_one_is_supported():
+    changed = FundingSchedule(0.0, 8 * H, _exact([8 * H, 12 * H, 20 * H, 28 * H]), strict=True)
+    assert changed.coverage("AAAUSDT", 4 * H, 10 * H).unknown_leading is not None     # 4h then 8h: not corroborated
+    steady = FundingSchedule(0.0, 8 * H, _exact([8 * H, 16 * H, 24 * H, 32 * H]), strict=True)
+    assert steady.coverage("AAAUSDT", 1 * H, 20 * H).unknown_leading is None
+    two = FundingSchedule(0.0, 8 * H, _exact([8 * H, 16 * H]), strict=True)           # one valid interval, no contradiction
+    assert two.coverage("AAAUSDT", 1 * H, 12 * H).unknown_leading is None
+
+
+def test_single_neighbour_evidence_makes_a_hole_ambiguous_not_missing():
+    missing, ambiguous = analyse_gaps([0, 8 * H, 24 * H, 32 * H])                      # only one interval each side
+    assert not missing and ambiguous == [(8 * H, 24 * H)]
+    missing, ambiguous = analyse_gaps([0, 8 * H, 16 * H, 32 * H, 40 * H, 48 * H])     # two each side: corroborated
+    assert [m[0] for m in missing] == [24 * H] and not ambiguous
+
+
+def test_isolated_longer_valid_interval_between_shorter_ones_is_ambiguous():
+    # 0h, 1h, 3h, 4h: the 2h gap is a missing 2h settlement OR a 1h -> 2h -> 1h interval change
+    missing, ambiguous = analyse_gaps([0, 1 * H, 3 * H, 4 * H])
+    assert not missing and ambiguous == [(1 * H, 3 * H)]
+    sched = FundingSchedule(0.0, 8 * H, _exact([0, 1 * H, 3 * H, 4 * H]), strict=True)
+    rep = sched.coverage("AAAUSDT", 0, 4 * H)
+    assert rep.ambiguous == ((1 * H, 3 * H),) and not rep.known_missing and not rep.supported
+    # two corroborating intervals per side keep the established "known missing" classification
+    missing, ambiguous = analyse_gaps([0, 1 * H, 2 * H, 4 * H, 5 * H, 6 * H])
+    assert [m[0] for m in missing] == [3 * H] and not ambiguous
+
+
+def test_interval_change_with_valid_gap_is_neither_missing_nor_ambiguous():
+    assert analyse_gaps([0, 8 * H, 16 * H, 20 * H, 24 * H, 28 * H]) == ([], [])
+
+
+# ── C-R08: one consistent universe ─────────────────────────────────────────
+
+
+def test_engine_rejects_a_schedule_that_disagrees_with_the_config_mode():
+    with pytest.raises(ValueError):
+        Backtester(cfg(), Scripted({}), FundingSchedule(0.0001, 8 * H, strict=True))
+    with pytest.raises(ValueError):
+        Backtester(cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0001, 8 * H, strict=False))
+    Backtester(cfg(funding_mode="strict"), Scripted({}))          # default schedule follows the config
+    assert Backtester(cfg(funding_mode="strict"), Scripted({})).funding.strict is True
+
+
+def test_strict_run_reports_only_replayed_symbols_and_all_excluded_is_insufficient_data():
+    from backtest.metrics import compute_metrics
+
+    stored = {"AAAUSDT": _exact([8 * H * i for i in range(40)])["AAAUSDT"]}
+    bars = {"AAAUSDT": _bars(20), "BBBUSDT": _bars(20)}               # BBB has no settlement evidence at all
+    result = Backtester(cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0, 8 * H, stored, strict=True)).run(bars)
+    assert result.replayed_symbols == ["AAAUSDT"] and set(result.funding_excluded) == {"BBBUSDT"}
+    assert result.symbols == 1 and not result.insufficient_data
+    assert compute_metrics(result)["replayed_symbols"] == ["AAAUSDT"]
+
+    none = Backtester(cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0, 8 * H, {}, strict=True)).run(bars)
+    assert none.insufficient_data and none.replayed_symbols == [] and none.symbols == 0 and not none.trades
+    assert compute_metrics(none)["insufficient_data"]
+    assert Backtester(cfg(), Scripted({})).run({}).insufficient_data                    # nothing supplied
+
+
+def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict"):
+    from backtest.data import FundingHistory, ResearchBars
+    from backtest.universe import UniverseSelection
+    from strategy.base import Bar
+    from tools import run_backtest as rb
+
+    start = rb._parse_day("2026-01-01")
+    n = 60
+
+    def series(slope):
+        return [Bar(start + i * H, 100 + slope * i, 100 + slope * i, 100 + slope * i, 100 + slope * (i + 1), 1.0)
+                for i in range(n)]
+
+    bars = {"AAAUSDT": series(1.0), "BTCUSDT": series(-0.5)}
+
+    class FakeDb:
+        def __init__(self, *_a, **_k): ...
+        async def start(self): ...
+        async def stop(self): ...
+
+    async def available(*_a, **_k):
+        return list(bars)
+
+    async def select(db, candidates, name):
+        return UniverseSelection(name, list(candidates))
+
+    async def research(*_a, **_k):
+        return ResearchBars(bars=dict(bars), coverage={}, excluded={})
+
+    async def funding(db, symbols, s, e, *, allow_snapshot_fallback=False):
+        return FundingHistory({k: list(v) for k, v in settlements.items()}, issues={})
+
+    monkeypatch.setattr(rb, "Database", FakeDb)
+    monkeypatch.setattr(rb, "get_config", lambda: SimpleNamespace(resolved_database_url="x"))
+    monkeypatch.setattr(rb, "available_symbols", available)
+    monkeypatch.setattr(rb, "select_universe", select)
+    monkeypatch.setattr(rb, "load_research_bars", research)
+    monkeypatch.setattr(rb, "load_funding_history", funding)
+    out = tmp_path / "out"
+    args = rb.build_parser().parse_args(
+        ["--start", "2026-01-01", "--end", "2026-01-04", "--no-warmup", "--funding-mode", mode, "--out", str(out)])
+    return rb, args, out, bars
+
+
+def test_cli_strict_reports_the_replayed_universe_and_benchmark_consistently(monkeypatch, tmp_path):
+    import json as _json
+
+    from backtest.metrics import buy_and_hold
+
+    start_ms = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    good = [Settlement(start_ms + 8 * H * i, 0.0001, EX, 100.0) for i in range(-2, 12)]
+    rb, args, out, bars = _cli_setup(monkeypatch, tmp_path, {"AAAUSDT": good})
+    assert asyncio.run(rb.run(args)) == 0
+    m = _json.loads((out / "metrics.json").read_text())
+    assert m["universe"]["traded"] == 1 and m["universe"]["coverage_qualified"] == 2
+    assert set(m["universe"]["funding_excluded"]) == {"BTCUSDT"} and m["replayed_symbols"] == ["AAAUSDT"]
+    assert m["coverage_summary"]["qualified_symbols"] == 1 and m["coverage_summary"]["funding_excluded_symbols"] == 1
+    assert m["buy_and_hold"] == buy_and_hold({"AAAUSDT": bars["AAAUSDT"]}, start_ms)
+    assert m["buy_and_hold"]["btc_pct"] is None                       # the excluded BTC series is not benchmarked
+    assert m["symbols"] == 1
+
+
+def test_cli_returns_explicit_insufficient_data_when_every_symbol_is_excluded(monkeypatch, tmp_path, capsys):
+    import json as _json
+
+    rb, args, out, _ = _cli_setup(monkeypatch, tmp_path, {})
+    assert asyncio.run(rb.run(args)) == 2
+    assert "INSUFFICIENT DATA" in capsys.readouterr().err
+    m = _json.loads((out / "metrics.json").read_text())
+    assert m["insufficient_data"] and m["replayed_symbols"] == []
+
+
+def test_cli_compat_keeps_every_symbol(monkeypatch, tmp_path):
+    import json as _json
+
+    rb, args, out, _ = _cli_setup(monkeypatch, tmp_path, {}, mode="compat")
+    assert asyncio.run(rb.run(args)) == 0
+    m = _json.loads((out / "metrics.json").read_text())
+    assert m["universe"]["traded"] == 2 and not m["universe"]["funding_excluded"]
+
+
+# ── C-R09: conflicts and unsupported evidence ──────────────────────────────
+
+
+def test_recorded_conflict_or_special_evidence_makes_strict_coverage_unsupported():
+    times = [8 * H * i for i in range(20)]
+    clean = FundingSchedule(0.0, 8 * H, _exact(times), strict=True)
+    assert clean.coverage("AAAUSDT", 16 * H, 100 * H).supported
+    flagged = FundingSchedule(0.0, 8 * H, _exact(times), strict=True, issues={"AAAUSDT": [40 * H]})
+    rep = flagged.coverage("AAAUSDT", 16 * H, 100 * H)
+    assert rep.unsupported_evidence == (40 * H,) and not rep.supported
+    assert "conflicting/Special" in "; ".join(rep.reasons())
+    assert flagged.coverage("AAAUSDT", 60 * H, 100 * H).supported        # outside the window: not affected
+    strict = Backtester(
+        cfg(funding_mode="strict"), Scripted({}), FundingSchedule(0.0, 8 * H, _exact(times), strict=True, issues={"AAAUSDT": [40 * H]}),
+    ).run({"AAAUSDT": [flat(i) for i in range(5, 60)]})
+    assert "AAAUSDT" in strict.funding_excluded and strict.insufficient_data
+
+
+def test_in_page_conflicting_duplicate_is_recorded_withdrawn_and_stops_the_page():
+    t = [START + i * 8 * H for i in range(4)]
+    page = [item("AAAUSDT", t[0]), item("AAAUSDT", t[1], "0.0001"), item("AAAUSDT", t[1], "0.0009"), item("AAAUSDT", t[2])]
+    c = _check(page, request_start_ms=t[0], request_end_ms=t[3])
+    assert [r["settlement_ms"] for r in c.rows] == [t[0]]                 # neither observation of t[1] is trusted
+    assert c.verified_through_ms == t[0] and [x for x, _ in c.conflict_times] == [t[1]] and c.rejected
+    same = _check([item("AAAUSDT", t[1]), item("AAAUSDT", t[1])], request_start_ms=t[0], request_end_ms=t[3])
+    assert same.rejected and not same.conflict_times                       # an identical repeat is rejected, not evidence
+    mixed = _check([item("AAAUSDT", t[1]), item("AAAUSDT", t[1], rateType="Special")], request_start_ms=t[0], request_end_ms=t[3])
+    assert [x for x, _ in mixed.conflict_times] == [t[1]] and not mixed.rows and mixed.special == 0
+
+
+@pytest.mark.asyncio
+async def test_backfill_persists_in_page_conflicts_through_the_note_hook_and_cursor_stays_verified():
+    t = [START + i * 8 * H for i in range(4)]
+
+    async def get(path, params):
+        return [item("AAAUSDT", t[0]), item("AAAUSDT", t[1]), item("AAAUSDT", t[1], "0.0009")]
+
+    noted: list[Any] = []
+    stored: list[int] = []
+
+    async def note(kind, items):
+        noted.append((kind, [x for x, _ in items]))
+
+    async def write(rows):
+        stored.extend(r["settlement_ms"] for r in rows)
+        return bf.repository.FundingStoreResult(len(rows), 0, ())
+
+    rep = await _range(get, t[0], t[3], write=write, note=note)
+    assert noted == [("CONFLICT", [t[1]])] and stored == [t[0]]
+    assert not rep.complete and rep.needs_review and rep.last_ms == t[0]
+
+
+def test_in_page_conflict_evidence_excludes_the_interval_in_strict_research():
+    times = [8 * H * i for i in range(30)]
+    flagged = FundingSchedule(0.0, 8 * H, _exact([x for x in times if x != 80 * H]), strict=True, issues={"AAAUSDT": [80 * H]})
+    rep = flagged.coverage("AAAUSDT", 72 * H, 100 * H)
+    assert rep.unsupported_evidence == (80 * H,) and not rep.supported
+    result = Backtester(cfg(funding_mode="strict"), Scripted({}), flagged).run({"AAAUSDT": [flat(i) for i in range(73, 100)]})
+    assert "AAAUSDT" in result.funding_excluded and result.insufficient_data
+
+
+def test_backfill_records_special_rates_as_issues():
+    times = [START + i * 8 * H for i in range(4)]
+    get, _ = server("AAAUSDT", times, specials={times[1]})
+    noted: list[Any] = []
+
+    async def note(kind, items):
+        noted.append((kind, items))
+
+    asyncio.run(_range(get, times[0], times[-1], note=note))
+    assert noted and noted[0][0] == "SPECIAL" and [t for t, _ in noted[0][1]] == [times[1]]
+
+
 # ── storage (PostgreSQL) ───────────────────────────────────────────────────
 
 _DB = os.getenv("DAEVAI_RUN_DB_TESTS") == "1"
-_pg = pytest.mark.skipif(not _DB, reason="opt-in PostgreSQL integration (DAEVAI_RUN_DB_TESTS=1 at head c5d9a3e7f128)")
+_pg = pytest.mark.skipif(not _DB, reason="opt-in PostgreSQL integration (DAEVAI_RUN_DB_TESTS=1 at head d7e2b4f9a601)")
 
 
 @_pg
@@ -570,6 +800,7 @@ async def test_postgres_store_conflicts_sources_resume_loader_and_schema():
     from storage.models import (
         FUNDING_SETTLEMENT_SOURCE_TESTNET,
         FundingRateRecord,
+        FundingSettlementIssueRecord,
         FundingSettlementRecord,
     )
 
@@ -586,9 +817,14 @@ async def test_postgres_store_conflicts_sources_resume_loader_and_schema():
             pk = (await session.execute(text(
                 "SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum = ANY(i.indkey) "
                 "WHERE i.indrelid='funding_settlements'::regclass AND i.indisprimary ORDER BY a.attname"))).scalars().all()
-        assert version == "c5d9a3e7f128"
+        assert version == "d7e2b4f9a601"
         assert sorted(pk) == ["settlement_ms", "source", "symbol"]
         assert [c[0] for c in cols] == [c.name for c in FundingSettlementRecord.__table__.columns]
+        async with db.session() as session:
+            icols = (await session.execute(text(
+                "SELECT column_name FROM information_schema.columns WHERE table_name='funding_settlement_issues' "
+                "ORDER BY ordinal_position"))).scalars().all()
+        assert icols == [c.name for c in FundingSettlementIssueRecord.__table__.columns]
         mark = next(c for c in cols if c[0] == "mark_price")
         assert (mark[1], mark[2]) == (38, 10)
 
@@ -620,6 +856,30 @@ async def test_postgres_store_conflicts_sources_resume_loader_and_schema():
             stored_times = await repository.funding_settlement_times(session, sym, MAIN, times[0], times[-1])
         assert kept == Decimal("0.0001000000") and stored_times == times
 
+        # same rate, different mark price is ALSO a conflict (stored mark was 100.5): kept, reported, recorded
+        async with db.session() as session:
+            same_rate_other_mark = await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[2], "source": MAIN, "rate": Decimal("0.0001"),
+                "mark_price": Decimal(999), "observed_ms": 1}])
+            same_all = await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[3], "source": MAIN, "rate": Decimal("0.0001"),
+                "mark_price": Decimal("100.5"), "observed_ms": 1}])
+        assert len(same_rate_other_mark.conflicting) == 1 and same_all.identical == 1 and not same_all.conflicting
+        async with db.session() as session:
+            mark = (await session.execute(text(
+                "SELECT mark_price FROM funding_settlements WHERE symbol=:s AND settlement_ms=:t"),
+                {"s": sym, "t": times[2]})).scalar_one()
+            issues = await repository.funding_issue_times(session, [sym], MAIN, times[0], times[-1])
+        assert mark == Decimal("100.5000000000")
+        assert issues == {sym: sorted({times[0], times[2]})}                     # both conflicts recorded, once each
+        async with db.session() as session:                                      # repeating is idempotent
+            await repository.store_funding_settlements(session, [{
+                "symbol": sym, "settlement_ms": times[2], "source": MAIN, "rate": Decimal("0.0001"),
+                "mark_price": Decimal(999), "observed_ms": 2}])
+            await repository.record_funding_issues(session, sym, MAIN, "SPECIAL", [(times[4], "special")], 3)
+        history0 = await load_funding_history(db, [sym], times[0], times[5])
+        assert history0.issues == {sym: sorted({times[0], times[2], times[4]})}
+
         async with db.session() as session:
             await repository.store_funding_settlements(session, [{
                 "symbol": sym, "settlement_ms": times[1], "source": FUNDING_SETTLEMENT_SOURCE_TESTNET,
@@ -638,15 +898,65 @@ async def test_postgres_store_conflicts_sources_resume_loader_and_schema():
     finally:
         async with db.session() as session:
             await session.execute(delete(FundingSettlementRecord).where(FundingSettlementRecord.symbol == sym))
+            await session.execute(delete(FundingSettlementIssueRecord).where(FundingSettlementIssueRecord.symbol == sym))
             await session.execute(delete(FundingRateRecord).where(FundingRateRecord.symbol == sym))
         await db.stop()
 
 
-def test_migration_source_is_additive_keyed_by_source_and_guarded():
-    sql = (Path(__file__).resolve().parents[1] / "storage/migrations/versions/c5d9a3e7f128_add_funding_settlements.py"
-           ).read_text(encoding="utf-8")
-    assert 'down_revision: str | Sequence[str] | None = "f4a1c9d2e730"' in sql
-    assert "PRIMARY KEY (symbol, settlement_ms, source)" in sql and "NUMERIC(38,10)" in sql
-    assert "funding_rates" not in sql.split("def upgrade")[1].split("def downgrade")[0]
-    assert "cannot downgrade" in sql and "no data is deleted automatically" in sql
+@_pg
+@pytest.mark.asyncio
+async def test_postgres_in_page_conflict_is_persisted_and_reaches_strict_eligibility():
+    from sqlalchemy import delete
+
+    from core.config import get_config
+    from core.database import Database
+    from storage import repository
+    from storage.models import FundingSettlementIssueRecord, FundingSettlementRecord
+
+    sym = "CONFL" + uuid4().hex[:8].upper()
+    t = [START + i * 8 * H for i in range(30)]
+    db = Database(get_config().resolved_database_url)
+    await db.start()
+
+    async def get(path, params):
+        rows = [item(sym, x) for x in t[:12]]
+        rows.insert(6, item(sym, t[5], "0.0009"))          # t[5] appears twice with different rates
+        return rows
+
+    async def write(rows):
+        async with db.session() as session:
+            return await repository.store_funding_settlements(session, rows)
+
+    async def note(kind, items):
+        async with db.session() as session:
+            await repository.record_funding_issues(session, sym, MAIN, kind, items, 1)
+
+    try:
+        rep = await _range(get, t[0], t[11], write=write, note=note, symbol=sym)
+        assert not rep.complete and rep.stored == 5                          # t[0..4]; t[5] withdrawn
+        history = await load_funding_history(db, [sym], t[0], t[11])
+        assert history.issues == {sym: [t[5]]}
+        assert t[5] not in {s.time_ms for s in history.settlements[sym]}
+        schedule = FundingSchedule(0.0, 8 * H, history.settlements, strict=True, issues=history.issues)
+        assert not schedule.coverage(sym, t[3], t[8]).supported
+        assert schedule.coverage(sym, t[3], t[8]).unsupported_evidence == (t[5],)
+    finally:
+        async with db.session() as session:
+            await session.execute(delete(FundingSettlementRecord).where(FundingSettlementRecord.symbol == sym))
+            await session.execute(delete(FundingSettlementIssueRecord).where(FundingSettlementIssueRecord.symbol == sym))
+        await db.stop()
+
+
+def test_migration_chain_keeps_the_merged_revision_and_adds_issues_separately():
+    root = Path(__file__).resolve().parents[1] / "storage/migrations/versions"
+    merged = (root / "c5d9a3e7f128_add_funding_settlements.py").read_text(encoding="utf-8")
+    assert 'down_revision: str | Sequence[str] | None = "f4a1c9d2e730"' in merged
+    assert "PRIMARY KEY (symbol, settlement_ms, source)" in merged and "NUMERIC(38,10)" in merged
+    assert "funding_settlement_issues" not in merged                      # the merged revision is not edited
+    assert "funding_rates" not in merged.split("def upgrade")[1].split("def downgrade")[0]
+    assert "cannot downgrade" in merged and "no data is deleted automatically" in merged
+    issues = (root / "d7e2b4f9a601_add_funding_settlement_issues.py").read_text(encoding="utf-8")
+    assert 'down_revision: str | Sequence[str] | None = "c5d9a3e7f128"' in issues
+    assert "PRIMARY KEY (symbol, settlement_ms, source, kind)" in issues and "funding_settlements" not in issues.split("def upgrade")[1]
+    assert "cannot downgrade" in issues and "no data is deleted automatically" in issues
     assert asyncio.iscoroutinefunction(bf.run)

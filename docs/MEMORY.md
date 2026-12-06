@@ -1,7 +1,7 @@
 # DaevAI project memory
 
-Last updated: **2026-12-03 (Asia/Calcutta)**. The current development checkpoint
-is `4517fa9` on `codex/phase-4-1-p0-c`, based on main at `51b4f17`.
+Last updated: **2026-12-06 (Asia/Calcutta)**. P0-C was merged in PR #10 (main `ad33159`); the current
+development checkpoint is the P0-C final-acceptance follow-up branch `claude/p0c-followup`, based on that main.
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -11,18 +11,25 @@ and dated evidence before treating a historical statement as current.
 
 ## Current development checkpoint
 
-Recorded: **2026-12-03 (Asia/Calcutta)**.
+Recorded: **2026-12-06 (Asia/Calcutta)**.
 
-**Current work:** P0-C settled funding history is pushed at `4517fa9` on
-`codex/phase-4-1-p0-c`. The branch adds the `funding_settlements` table,
-a bounded and resumable backfill tool, and backtest reporting that separates
-stored funding amounts from assumed amounts. Exact settlements take precedence
-over nearby snapshot-derived values. See the [P0-C implementation notes](P0C_FUNDING_SETTLEMENTS.md).
+**Current work:** P0-C settled funding history after the correctness review (C-R01 to C-R09). The branch adds
+`funding_settlements` (key: symbol, settlement time, source) and the small `funding_settlement_issues` table
+for conflicting or `Special` evidence, a bounded, validated, resumable backfill with its own no-retry client,
+and a backtest that charges side x rate x quantity x settlement mark price with per-charge provenance
+(exact, snapshot-derived, assumed). `--funding-mode strict` excludes symbols whose exact-settlement coverage
+is unsupported and reports only the symbols actually replayed; all-excluded returns an explicit
+insufficient-data result. See the [P0-C report](engineering/P0C_FUNDING_SETTLEMENTS.md).
 
-**P0-C verification:** Targeted funding and numeric precision checks passed
-**27 tests**. The opt-in PostgreSQL funding test was skipped.
-`git diff --check` passed. P0-C PostgreSQL integration and migration
-verification at `c5d9a3e7f128` remain open at this checkpoint.
+**P0-C follow-up (2026-12-06):** `funding_settlement_issues` now ships as its own additive revision
+`d7e2b4f9a601` after the merged `c5d9a3e7f128`, which is unchanged. An isolated longer valid interval between
+shorter ones (0 h, 1 h, 3 h, 4 h) is classified ambiguous, and a conflicting duplicate inside one API page is
+persisted as an issue (neither observation stored) so strict research excludes the interval. Verified on two
+fresh PostgreSQL 16 databases (upgrade from `f4a1c9d2e730` and from the merged `c5d9a3e7f128` schema, guarded
+downgrades, rows preserved): 716 passed, 1 skipped (`tests/test_monitor_run.py`, `psutil` missing); main
+collects 699, this branch 716. Scoped Ruff, MyPy and `git diff --check` passed. Outstanding: venue-history
+qualification (run the backfill `--dry-run` first) and the corrected baseline backtest rerun. Details are in
+the [P0-C report](engineering/P0C_FUNDING_SETTLEMENTS.md).
 
 **Last production status reported by the owner during P0-A:**
 
@@ -138,7 +145,7 @@ separate runtime evidence.
 | December 1 | P0-A operational stabilization and final-review corrections on PR #5 | `95f962a`, `f0e9af2` |
 | December 1–2 | V3 recovery integration and P0-B intent validation, ledger safety and research audit corrections | `2cf0053`, `b5cb088`, `479feb1` and the P0-B review branch |
 | December 2 | P0-B merged through PR #7, followed by local historical recovery integration and verification | `bb7b535` and the historical recovery review branch |
-| December 2–3 | Historical recovery and scheduling merged through PRs #8 and #9. P0-C settled funding history pushed for review | `c2f9796`, `51b4f17`, `4517fa9` |
+| December 2–3 | Historical recovery and scheduling merged through PRs #8 and #9. P0-C settled funding history pushed for review, then revised after correctness review (C-R01 to C-R09) | `c2f9796`, `51b4f17`, `4517fa9` |
 
 ## 4. What is implemented now
 
@@ -284,9 +291,8 @@ the missing API. Desktop development/build uses `npm run desktop:dev` and
    under the owner's direct control. This update does not qualify production.
 2. **P0-B: merged in PR #7.** The mandatory protection contract and local
    ledger failure handling are verified. Full ledger/outcome atomicity remains P2-A.
-3. **Current: P0-C verification and review.** Complete disposable PostgreSQL
-   checks for the additive migration, import and resume path, and loader
-   precedence. The corrected funding baseline rerun remains open.
+3. **Current: P0-C review.** Source review and disposable PostgreSQL verification are recorded above. Venue-history
+   qualification and the corrected funding baseline rerun remain open.
 4. **Next after P0-C acceptance: P0-D.** Deployment version fallback, reproducible run manifests and housekeeping,
    including the outdated README startup command and `fix_lint_types.py`.
 5. **P1:** corrected mark-price liquidation, per-trade diagnostics, causal features,

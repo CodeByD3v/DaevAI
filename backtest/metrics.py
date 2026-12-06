@@ -158,6 +158,8 @@ def compute_metrics(result: BacktestResult) -> dict[str, object]:
             sum(result.funding_amounts.values()) - sum(t.funding for t in trades)
         ),
         "funding_mode": cfg.funding_mode,
+        "replayed_symbols": list(result.replayed_symbols),
+        "insufficient_data": result.insufficient_data,
         "funding_coverage_summary": {
             "symbols": len(result.funding_coverage),
             "supported": sum(1 for c in result.funding_coverage.values() if c["supported"]),

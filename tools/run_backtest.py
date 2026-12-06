@@ -124,13 +124,16 @@ def _universe_lines(m: dict[str, object], universe: UniverseSelection | None) ->
             traded = int(details.get("traded", traded))
             excluded_coverage = details.get("coverage_excluded", {})
             coverage_excluded = len(excluded_coverage) if isinstance(excluded_coverage, dict) else 0
-        line = f"  Universe: {universe.universe} ({traded} coverage-qualified"
+        line = f"  Universe: {universe.universe} ({traded} replayed"
         if universe.excluded:
             line += f", {len(universe.excluded)} excluded"
             if universe.unclassified:
                 line += f", of which {len(universe.unclassified)} not in the symbols table"
         if coverage_excluded:
             line += f", {coverage_excluded} excluded for verified coverage"
+        funding_excluded = details.get("funding_excluded") if isinstance(details, dict) else None
+        if funding_excluded:
+            line += f", {len(funding_excluded)} excluded for unsupported strict funding coverage"
         lines.append(line + ")")
     warm = m.get("warmup_bars", 0)
     lines.append(f"  Warm-up: {warm} earlier bars fed to the strategy, not traded" if warm else "  Warm-up: none")
@@ -228,28 +231,44 @@ async def run(args: argparse.Namespace) -> int:
 
     funding = FundingSchedule(
         config.assumed_funding_8h, config.funding_interval_ms, history.settlements, strict=config.funding_mode == "strict",
+        issues=history.issues,
     )
     if history.settlement_table_missing:
         print("WARNING: funding_settlements is missing; funding is snapshot-derived or assumed only.", file=sys.stderr)
     result = Backtester(config, strategy, funding).run(bars, trade_from_ms=start_ms if warmup else None)
+    # Everything reported below describes the symbols actually replayed (strict funding exclusions removed).
+    replayed = {s: b for s, b in bars.items() if s in set(result.replayed_symbols)}
     metrics = compute_metrics(result)
     metrics["funding_settlement_table_missing"] = history.settlement_table_missing
     metrics["warmup_bars"] = result.warmup_bars
-    metrics["buy_and_hold"] = buy_and_hold(bars, start_ms)
+    metrics["buy_and_hold"] = buy_and_hold(replayed, start_ms)
     metrics["universe"] = {
-        "name": selection.universe, "traded": len(bars),
+        "name": selection.universe, "traded": len(replayed), "coverage_qualified": len(bars),
         "excluded": selection.excluded, "unclassified": selection.unclassified,
-        "coverage_excluded": research.excluded,
+        "coverage_excluded": research.excluded, "funding_excluded": dict(result.funding_excluded),
     }
-    metrics["coverage"] = research.coverage_dict()
+    coverage = research.coverage_dict()
+    for symbol, reason in result.funding_excluded.items():
+        if symbol in coverage:
+            coverage[symbol] = {**coverage[symbol], "funding_excluded": reason}
+    metrics["coverage"] = coverage
     metrics["coverage_summary"] = {
         "requested_start_ms": start_ms,
         "requested_end_ms": end_ms,
         "universe_candidates": len(selection.selected),
-        "qualified_symbols": len(bars),
+        "coverage_qualified_symbols": len(bars),
+        "funding_excluded_symbols": len(result.funding_excluded),
+        "qualified_symbols": len(replayed),
         "excluded_symbols": len(research.excluded),
     }
     print(format_report(metrics, config, selection))
+    if result.insufficient_data:
+        print(f"\nINSUFFICIENT DATA: {result.insufficient_data}", file=sys.stderr)
+        for symbol, reason in sorted(result.funding_excluded.items())[:20]:
+            print(f"  {symbol}: {reason}", file=sys.stderr)
+        if args.out:
+            write_outputs(Path(args.out), result, metrics)
+        return 2
     if research.excluded:
         print("\nCoverage exclusions (not replayed):")
         for symbol, reason in sorted(research.excluded.items())[:20]:
@@ -262,7 +281,7 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Backtest the EMA-crossover baseline on stored candles (read-only).")
     p.add_argument("--timeframe", default="1h", choices=["1m", "5m", "15m", "1h", "4h"])
     p.add_argument("--start", required=True, help="YYYY-MM-DD (UTC)")
@@ -291,7 +310,11 @@ def main() -> int:
     p.add_argument("--target-atr", type=float, default=3.0)
     p.add_argument("--max-bars", type=int, default=48)
     p.add_argument("--out", default=None, help="Directory for metrics.json, trades.csv, equity.csv.")
-    return asyncio.run(run(p.parse_args()))
+    return p
+
+
+def main() -> int:
+    return asyncio.run(run(build_parser().parse_args()))
 
 
 if __name__ == "__main__":

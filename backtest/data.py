@@ -7,7 +7,8 @@ of bars); the database keeps exact decimals.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import re
+from dataclasses import asdict, dataclass, field
 
 from sqlalchemy import bindparam, text
 
@@ -50,6 +51,14 @@ _FUNDING_SQL = text(
 _FUNDING_SETTLEMENTS_SQL = text(
     """
     SELECT symbol, settlement_ms, rate, mark_price FROM funding_settlements
+    WHERE settlement_ms >= :start AND settlement_ms <= :end AND symbol IN :symbols AND source = :source
+    ORDER BY symbol, settlement_ms
+    """
+).bindparams(bindparam("symbols", expanding=True))
+
+_FUNDING_ISSUES_SQL = text(
+    """
+    SELECT DISTINCT symbol, settlement_ms FROM funding_settlement_issues
     WHERE settlement_ms >= :start AND settlement_ms <= :end AND symbol IN :symbols AND source = :source
     ORDER BY symbol, settlement_ms
     """
@@ -371,6 +380,8 @@ class FundingDataError(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class FundingHistory:
     settlements: dict[str, list[Settlement]]
+    # Settlement times with unresolved conflicting or Special evidence (strict research treats them as unsupported).
+    issues: dict[str, list[int]] = field(default_factory=dict)
     # True only when the caller allowed it AND funding_settlements does not exist (unmigrated database):
     # every rate is then SNAPSHOT_DERIVED or ASSUMED. Callers must surface this.
     settlement_table_missing: bool = False
@@ -382,7 +393,7 @@ def _is_missing_settlement_table(exc: Exception) -> bool:
     orig = getattr(exc, "orig", None)
     candidates = (orig, getattr(orig, "__cause__", None))
     state = next((c for c in (getattr(o, "sqlstate", None) or getattr(o, "pgcode", None) for o in candidates) if c), None)
-    return state == "42P01" and "funding_settlements" in str(exc)
+    return state == "42P01" and re.search(r"funding_settlement(s|_issues)", str(exc)) is not None
 
 
 async def load_funding_history(
@@ -399,6 +410,7 @@ async def load_funding_history(
     pad = 8 * 3_600_000 + 3_600_000
     snapshot_rows: list[tuple[str, int, float]] = []
     exact: dict[str, list[tuple[int, float, float | None]]] = {}
+    issues: dict[str, list[int]] = {}
     table_missing = False
     for i in range(0, len(symbols), 200):
         params = {"start": start_ms - pad, "end": end_ms + pad, "symbols": symbols[i : i + 200]}
@@ -414,6 +426,10 @@ async def load_funding_history(
                     exact.setdefault(symbol, []).append(
                         (int(settlement_ms), float(rate), None if mark is None else float(mark))
                     )
+            async with db.session() as session:
+                res = await session.execute(_FUNDING_ISSUES_SQL, {**params, "source": FUNDING_SETTLEMENT_SOURCE})
+                for symbol, settlement_ms in res.all():
+                    issues.setdefault(symbol, []).append(int(settlement_ms))
         except Exception as exc:
             if not _is_missing_settlement_table(exc):
                 raise
@@ -424,7 +440,8 @@ async def load_funding_history(
                 ) from exc
             table_missing = True
     return FundingHistory(
-        merge_settlements(exact, settled_rates(snapshot_rows)), settlement_table_missing=table_missing,
+        merge_settlements(exact, settled_rates(snapshot_rows)), issues={k: sorted(set(v)) for k, v in issues.items()},
+        settlement_table_missing=table_missing,
     )
 
 
