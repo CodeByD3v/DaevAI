@@ -1,7 +1,7 @@
 # DaevAI project memory
 
-Last updated: **2026-12-06 (Asia/Calcutta)**. P0-C was merged in PR #10 (main `ad33159`); the current
-development checkpoint is the P0-C final-acceptance follow-up branch `claude/p0c-followup`, based on that main.
+Last updated: **2026-12-06 (Asia/Calcutta)**. The current implementation checkpoint
+is main at `af29b8d`, after the P0-C follow-up merged in PR #11.
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -13,7 +13,8 @@ and dated evidence before treating a historical statement as current.
 
 Recorded: **2026-12-06 (Asia/Calcutta)**.
 
-**Current work:** P0-C settled funding history after the correctness review (C-R01 to C-R09). The branch adds
+**Current work:** P0-C settled funding history and the correctness follow-up
+(C-R01 to C-R09) are on main through PRs #10 and #11. The implementation adds
 `funding_settlements` (key: symbol, settlement time, source) and the small `funding_settlement_issues` table
 for conflicting or `Special` evidence, a bounded, validated, resumable backfill with its own no-retry client,
 and a backtest that charges side x rate x quantity x settlement mark price with per-charge provenance
@@ -24,12 +25,20 @@ insufficient-data result. See the [P0-C report](engineering/P0C_FUNDING_SETTLEME
 **P0-C follow-up (2026-12-06):** `funding_settlement_issues` now ships as its own additive revision
 `d7e2b4f9a601` after the merged `c5d9a3e7f128`, which is unchanged. An isolated longer valid interval between
 shorter ones (0 h, 1 h, 3 h, 4 h) is classified ambiguous, and a conflicting duplicate inside one API page is
-persisted as an issue (neither observation stored) so strict research excludes the interval. Verified on two
-fresh PostgreSQL 16 databases (upgrade from `f4a1c9d2e730` and from the merged `c5d9a3e7f128` schema, guarded
-downgrades, rows preserved): 716 passed, 1 skipped (`tests/test_monitor_run.py`, `psutil` missing); main
-collects 699, this branch 716. Scoped Ruff, MyPy and `git diff --check` passed. Outstanding: venue-history
-qualification (run the backfill `--dry-run` first) and the corrected baseline backtest rerun. Details are in
-the [P0-C report](engineering/P0C_FUNDING_SETTLEMENTS.md).
+persisted as an issue (neither observation stored) so strict research excludes the interval.
+The [P0-C report](engineering/P0C_FUNDING_SETTLEMENTS.md) records the earlier
+PostgreSQL 16 upgrade and downgrade checks, 716 passing tests with one skip
+for missing `psutil`, and scoped Ruff, MyPy and whitespace checks. Venue-history
+qualification and the corrected funding baseline rerun remain open.
+
+**Main verification (2026-12-06):** On `af29b8d`, the full Alembic chain
+reached `d7e2b4f9a601` on a fresh, disposable PostgreSQL 18.6 database with
+UTF-8 encoding. With `DAEVAI_RUN_DB_TESTS=1`, the full suite
+(`python -m pytest tests -q --tb=short`) passed **721 tests in 55.40 s**
+with no failures or skips. `python tools/check_database.py` passed all
+eight checks, including all 15 tables, current candle and trade partition
+coverage, and the write/read round trip, which rolled back its writes.
+These results apply to the local database.
 
 **Last production status reported by the owner during P0-A:**
 
@@ -146,6 +155,7 @@ separate runtime evidence.
 | December 1–2 | V3 recovery integration and P0-B intent validation, ledger safety and research audit corrections | `2cf0053`, `b5cb088`, `479feb1` and the P0-B review branch |
 | December 2 | P0-B merged through PR #7, followed by local historical recovery integration and verification | `bb7b535` and the historical recovery review branch |
 | December 2–3 | Historical recovery and scheduling merged through PRs #8 and #9. P0-C settled funding history pushed for review, then revised after correctness review (C-R01 to C-R09) | `c2f9796`, `51b4f17`, `4517fa9` |
+| December 6 | P0-C settled funding history and final follow-up merged through PRs #10 and #11 | `ad33159`, `af29b8d` |
 
 ## 4. What is implemented now
 
@@ -291,8 +301,8 @@ the missing API. Desktop development/build uses `npm run desktop:dev` and
    under the owner's direct control. This update does not qualify production.
 2. **P0-B: merged in PR #7.** The mandatory protection contract and local
    ledger failure handling are verified. Full ledger/outcome atomicity remains P2-A.
-3. **Current: P0-C review.** Source review and disposable PostgreSQL verification are recorded above. Venue-history
-   qualification and the corrected funding baseline rerun remain open.
+3. **P0-C: merged in PRs #10 and #11.** Venue-history qualification and the
+   corrected funding baseline rerun remain open.
 4. **Next after P0-C acceptance: P0-D.** Deployment version fallback, reproducible run manifests and housekeeping,
    including the outdated README startup command and `fix_lint_types.py`.
 5. **P1:** corrected mark-price liquidation, per-trade diagnostics, causal features,
