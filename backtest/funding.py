@@ -122,18 +122,21 @@ class CoverageReport:
     unknown_leading: tuple[int, int] | None = None
     unknown_trailing: tuple[int, int] | None = None
     insufficient_evidence: bool = False
+    unsupported_evidence: tuple[int, ...] = ()   # times of unresolved conflicting / Special evidence
 
     @property
     def supported(self) -> bool:
         return not (
             self.known_missing or self.ambiguous or self.unknown_leading or self.unknown_trailing
-            or self.insufficient_evidence
+            or self.insufficient_evidence or self.unsupported_evidence
         )
 
     def reasons(self) -> list[str]:
         out: list[str] = []
         if self.insufficient_evidence:
             out.append("insufficient settlement evidence")
+        if self.unsupported_evidence:
+            out.append(f"{len(self.unsupported_evidence)} unresolved conflicting/Special settlement record(s)")
         if self.known_missing:
             out.append(f"{len(self.known_missing)} known missing settlement(s)")
         if self.ambiguous:
@@ -148,26 +151,50 @@ class CoverageReport:
 def analyse_gaps(times: Sequence[int]) -> tuple[list[tuple[int, int, int]], list[tuple[int, int]]]:
     """Interior gap analysis over sorted exact settlement times.
 
-    Returns ``(missing, ambiguous)``: ``missing`` = (expected_time, gap_start, gap_end) for each
-    settlement the evidence supports; ``ambiguous`` = (gap_start, gap_end). A gap is explained only by
-    the interval on BOTH adjacent sides (equal, and a valid 1/2/4/8 h interval), never by the symbol's
-    current interval."""
+    Returns ``(missing, ambiguous)``. ``missing`` = (expected_time, gap_start, gap_end) for settlements
+    the evidence supports. A hole is reported as missing only when TWO equal valid (1/2/4/8 h) intervals
+    lie on EACH side of it and the hole is a whole multiple of that interval; that is corroborated
+    continuity, not an assumption about the symbol's current interval. Anything else that is not a valid
+    interval (or whose neighbours are not corroborated) is ``ambiguous`` = (gap_start, gap_end): the
+    evidence cannot say whether settlements are missing or the interval changed. A valid interval that
+    is a multiple of equal shorter neighbours but not corroborated by two per side (0h, 1h, 3h, 4h) is
+    also ambiguous. A valid interval that differs from unequal neighbours is an ordinary interval change."""
     n = len(times)
     mins = [round((times[i + 1] - times[i]) / MINUTE_MS) for i in range(n - 1)]
     valid = [m in VALID_INTERVALS_MIN for m in mins]
+
+    def steady(lo: int, hi: int) -> int | None:
+        window = mins[lo:hi]
+        ok = len(window) == 2 and len(set(window)) == 1 and window[0] in VALID_INTERVALS_MIN
+        return window[0] if ok else None
+
     missing: list[tuple[int, int, int]] = []
     ambiguous: list[tuple[int, int]] = []
     for i, m in enumerate(mins):
-        before = mins[i - 1] if i > 0 and valid[i - 1] else None
-        after = mins[i + 1] if i + 1 < len(mins) and valid[i + 1] else None
-        if before is not None and after is not None and before == after and m % before == 0 and m // before >= 2:
+        before = steady(i - 2, i) if i >= 2 else None
+        after = steady(i + 1, i + 3)
+        if before is not None and before == after and m % before == 0 and m // before >= 2:
             for k in range(1, m // before):
                 missing.append((times[i] + k * before * MINUTE_MS, times[i], times[i + 1]))
         elif valid[i]:
-            continue  # a valid interval next to a different one is an interval change, not a hole
+            # An isolated longer valid interval between equal shorter ones (1h, 2h, 1h) is either a missing
+            # settlement or an interval change; one interval per side cannot tell which.
+            if 0 < i < len(mins) - 1 and mins[i - 1] == mins[i + 1] and m % mins[i - 1] == 0 and m > mins[i - 1]:
+                ambiguous.append((times[i], times[i + 1]))
         else:
             ambiguous.append((times[i], times[i + 1]))
     return missing, ambiguous
+
+
+def _edge_interval(mins: Sequence[int]) -> int | None:
+    """The interval, in minutes, that an edge of the stored history can vouch for, taking ``mins`` from the
+    edge inward. It must be a valid interval, and when a second interval exists it must agree with it. An
+    invalid or uncorroborated edge interval establishes nothing."""
+    if not mins or mins[0] not in VALID_INTERVALS_MIN:
+        return None
+    if len(mins) > 1 and mins[1] != mins[0]:
+        return None
+    return mins[0]
 
 
 @dataclass(slots=True)
@@ -191,8 +218,10 @@ class FundingSchedule:
         stored: Mapping[str, Sequence[Settlement | StoredRow]] | None = None,
         *,
         strict: bool = False,
+        issues: Mapping[str, Sequence[int]] | None = None,
     ) -> None:
         self._assumed = assumed_rate
+        self._issues = {k: sorted(set(v)) for k, v in (issues or {}).items()}
         self._interval = interval_ms
         self.strict = strict
         self._history: dict[str, _SymbolHistory] = {}
@@ -248,23 +277,31 @@ class FundingSchedule:
         """Judge the exact-settlement evidence for exposure over ``(start_ms, end_ms]``.
 
         * Interior holes are found with :func:`analyse_gaps` (evidence on both sides of the hole).
-        * A window edge is supported only when it lies within one established interval of the nearest
-          stored settlement; otherwise it is reported unknown. The earliest and latest stored times alone
+        * A window edge is supported only when the stored history's own edge interval is valid (1/2/4/8 h)
+          and corroborated, and the edge lies within one such interval of the nearest stored settlement;
+          otherwise it is reported unknown. Recorded conflicting or Special settlements in the window make
+          the symbol unsupported. The earliest and latest stored times alone
           never certify the range between them or beyond them.
         * Fewer than two exact settlements establish no interval at all."""
         h = self._history.get(symbol)
         times = h.exact_times if h is not None else []
         window = (start_ms, end_ms)
+        bad = tuple(t for t in self._issues.get(symbol, ()) if start_ms - self._interval < t <= end_ms)
         if len(times) < 2:
-            return CoverageReport(symbol, window, len(times), insufficient_evidence=True)
+            return CoverageReport(symbol, window, len(times), insufficient_evidence=True, unsupported_evidence=bad)
         missing, ambiguous = analyse_gaps(times)
         known = tuple(sorted({e for e, a, b in missing if start_ms < e <= end_ms and a < end_ms and b > start_ms}))
         amb = tuple((a, b) for a, b in ambiguous if a < end_ms and b > start_ms)
-        first_interval = times[1] - times[0]
-        last_interval = times[-1] - times[-2]
-        leading = (start_ms, times[0]) if times[0] - start_ms > first_interval else None
-        trailing = (times[-1], end_ms) if end_ms - times[-1] >= last_interval else None
+        mins = [round((times[i + 1] - times[i]) / MINUTE_MS) for i in range(len(times) - 1)]
+        first = _edge_interval(mins)
+        last = _edge_interval(mins[::-1])
+        leading = None
+        if times[0] > start_ms and (first is None or times[0] - start_ms > first * MINUTE_MS):
+            leading = (start_ms, times[0])
+        trailing = None
+        if times[-1] < end_ms and (last is None or end_ms - times[-1] >= last * MINUTE_MS):
+            trailing = (times[-1], end_ms)
         return CoverageReport(
             symbol, window, len(times), known_missing=known, ambiguous=amb,
-            unknown_leading=leading, unknown_trailing=trailing,
+            unknown_leading=leading, unknown_trailing=trailing, unsupported_evidence=bad,
         )

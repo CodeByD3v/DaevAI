@@ -65,6 +65,7 @@ EXPECTED_TABLES = (
     "trades",
     "funding_rates",
     "funding_settlements",
+    "funding_settlement_issues",
     "open_interest",
     "mark_prices",
     "mark_price_klines",

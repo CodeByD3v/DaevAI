@@ -98,6 +98,10 @@ class Backtester:
     ) -> None:
         self.config = config
         self.strategy = strategy
+        if funding is not None and funding.strict != (config.funding_mode == "strict"):
+            raise ValueError(
+                f"funding_mode={config.funding_mode!r} disagrees with FundingSchedule(strict={funding.strict})"
+            )
         self.funding = funding or FundingSchedule(
             config.assumed_funding_8h, config.funding_interval_ms, strict=config.funding_mode == "strict",
         )
@@ -138,7 +142,16 @@ class Backtester:
         for symbol, bars in bars_by_symbol.items():
             validate_contiguous_bars(bars, cfg.bar_ms, symbol=symbol)
         self._reset()
+        requested = len(bars_by_symbol)
         bars_by_symbol = self._assess_funding_coverage(bars_by_symbol, trade_from_ms)
+        insufficient = ""
+        if not requested:
+            insufficient = "no symbols were supplied"
+        elif not bars_by_symbol:
+            insufficient = (
+                f"all {requested} symbol(s) were excluded in strict funding mode "
+                "(settlement evidence not supported); nothing was replayed"
+            )
         equity_curve: list[tuple[int, float]] = []
         total_bars = 0
         warmup_bars = 0
@@ -224,6 +237,8 @@ class Backtester:
             funding_price_amounts=dict(self._funding_price_amounts),
             funding_coverage=dict(self._funding_coverage),
             funding_excluded=dict(self._funding_excluded),
+            replayed_symbols=sorted(bars_by_symbol),
+            insufficient_data=insufficient,
             data_gaps=self._data_gaps,
             symbols=len(bars_by_symbol),
             bars=total_bars,

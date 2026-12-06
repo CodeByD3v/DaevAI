@@ -95,6 +95,8 @@ class BacktestResult:
     funding_price_amounts: dict[str, float] = field(default_factory=dict)
     funding_coverage: dict[str, dict[str, object]] = field(default_factory=dict)
     funding_excluded: dict[str, str] = field(default_factory=dict)   # strict mode: symbol -> reason
+    replayed_symbols: list[str] = field(default_factory=list)        # symbols actually replayed, sorted
+    insufficient_data: str = ""                    # non-empty: nothing could be replayed, and why
     data_gaps: int = 0                             # consecutive stored bars that are not adjacent
     symbols: int = 0
     bars: int = 0                                  # bars replayed with trading enabled
