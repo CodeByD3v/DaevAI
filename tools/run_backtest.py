@@ -17,12 +17,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import csv
-import hashlib
-import json
 import math
 import sys
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 from backtest.data import (
     FundingDataError,
     FundingHistory,
+    ResearchBars,
     available_symbols,
     load_funding_history,
     load_research_bars,
@@ -43,9 +40,14 @@ from backtest.models import BacktestConfig, BacktestResult
 from backtest.universe import UNIVERSES, UniverseSelection, select_universe
 from core.config import get_config
 from core.database import Database
-from storage.run_log import detect_code_version
-from strategy.base import Bar
 from strategy.ema_cross import EmaCrossStrategy
+from tools.backtest_report import (
+    ResearchInputs,
+    ResearchWindow,
+    make_manifest,
+    publish_report,
+    read_schema_revisions,
+)
 
 
 def _parse_day(value: str) -> int:
@@ -167,84 +169,16 @@ def _funding_provenance_lines(m: dict[str, object]) -> list[str]:
     return out
 
 
-def _run_manifest(
-    args: argparse.Namespace,
-    selection: UniverseSelection,
-    bars: dict[str, list[Bar]],
-    replayed: dict[str, list[Bar]],
-    history: FundingHistory,
-    *,
-    start_ms: int,
-    end_ms: int,
-    load_start_ms: int,
-    warmup: int,
-) -> dict[str, object]:
-    selected = sorted(set(selection.selected))
-    input_digest = hashlib.sha256()
-
-    def hash_record(*values: object) -> None:
-        input_digest.update(json.dumps(values, separators=(",", ":")).encode("utf-8"))
-        input_digest.update(b"\n")
-
-    # Fingerprint normalized inputs without copying candle histories or querying the database again.
-    for symbol, series in sorted(bars.items()):
-        for bar in series:
-            hash_record("bar", symbol, bar.open_time_ms, bar.open, bar.high, bar.low,
-                        bar.close, bar.volume, bar.taker_buy_volume)
-    for symbol, settlements in sorted(history.settlements.items()):
-        for settlement in settlements:
-            hash_record("funding", symbol, *settlement)
-    for symbol, times in sorted(history.issues.items()):
-        for time_ms in times:
-            hash_record("funding_issue", symbol, time_ms)
-
-    return {
-        "schema_version": 1,
-        "code_version": detect_code_version(full=True),
-        "arguments": vars(args),
-        "requested_start_ms": start_ms,
-        "requested_end_ms_exclusive": end_ms,
-        "load_start_ms": load_start_ms,
-        "required_warmup_bars": warmup,
-        "universe_symbols": selected,
-        "universe_symbols_sha256": hashlib.sha256(
-            json.dumps(selected, separators=(",", ":")).encode("utf-8"),
-        ).hexdigest(),
-        "coverage_qualified_symbols": sorted(bars),
-        "replayed_symbols": sorted(replayed),
-        "row_counts": {
-            "coverage_qualified_candles": sum(map(len, bars.values())),
-            "replayed_candles": sum(map(len, replayed.values())),
-            "funding_observations": sum(map(len, history.settlements.values())),
-            "funding_issue_times": sum(map(len, history.issues.values())),
-        },
-        "funding_source": history.source,
-        "funding_settlement_table_missing": history.settlement_table_missing,
-        "inputs_sha256": input_digest.hexdigest(),
-    }
-
-
-def write_outputs(
-    out: Path, result: BacktestResult, metrics: dict[str, object], manifest: dict[str, object],
-) -> None:
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str), encoding="utf-8")
-    coverage = metrics.get("coverage")
-    if isinstance(coverage, dict):
-        (out / "coverage.json").write_text(json.dumps(coverage, indent=2, default=str), encoding="utf-8")
-    with (out / "trades.csv").open("w", newline="", encoding="utf-8") as fh:
-        rows = [asdict(t) for t in result.trades]
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0]) if rows else ["symbol"])
-        writer.writeheader()
-        writer.writerows(rows)
-    with (out / "equity.csv").open("w", newline="", encoding="utf-8") as fh:
-        curve_writer = csv.writer(fh)
-        curve_writer.writerow(["time_ms", "equity"])
-        curve_writer.writerows(result.equity_curve)
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
 async def run(args: argparse.Namespace) -> int:
+    started_at = datetime.now(UTC)
+    out = Path(args.out) if args.out else None
+    if out is not None:
+        try:
+            out.mkdir(parents=True)
+        except FileExistsError:
+            print(f"Output path already exists: {out}. Choose an unused --out path. No run started.", file=sys.stderr)
+            return 1
+
     config = BacktestConfig(
         timeframe=args.timeframe, initial_equity=args.equity, risk_per_trade=args.risk, leverage=args.leverage,
         max_positions=args.max_positions, taker_fee=args.taker_fee, maker_fee=args.maker_fee, slippage=args.slippage,
@@ -258,54 +192,83 @@ async def run(args: argparse.Namespace) -> int:
                                 max_bars=args.max_bars)
     warmup = 0 if args.no_warmup else int(getattr(strategy, "warmup_bars", 0)) + 1
     load_start_ms = start_ms - warmup * config.bar_ms
+    window = ResearchWindow(symbols, start_ms, end_ms, load_start_ms, warmup)
+    allow_snapshot_fallback = args.allow_snapshot_funding and config.funding_mode != "strict"
 
     db = Database(get_config().resolved_database_url)
     await db.start()
+    history = None
+    reason = None
+    exit_code = 0
     try:
+        schema_revisions = await read_schema_revisions(db) if out is not None else None
         candidates = symbols if symbols is not None else await available_symbols(db, args.timeframe, start_ms, end_ms)
         selection = await select_universe(db, candidates, args.universe)
+        research = await load_research_bars(
+            db, args.timeframe, requested_start_ms=start_ms, requested_end_ms=end_ms,
+            data_start_ms=load_start_ms, symbols=selection.selected, required_warmup_bars=warmup,
+        ) if selection.selected else ResearchBars({}, {}, {})
         if not selection.selected:
             print("No symbols left after applying the universe filter.", file=sys.stderr)
-            return 1
-        research = await load_research_bars(
-            db,
-            args.timeframe,
-            requested_start_ms=start_ms,
-            requested_end_ms=end_ms,
-            data_start_ms=load_start_ms,
-            symbols=selection.selected,
-            required_warmup_bars=warmup,
-        )
-        bars = research.bars
-        if not bars:
+            reason, exit_code = "no_symbols_in_universe", 1
+        elif not research.bars:
             print("No symbols have sufficient verified coverage for this research window.", file=sys.stderr)
-            for symbol, reason in sorted(research.excluded.items())[:20]:
-                print(f"  {symbol}: {reason}", file=sys.stderr)
-            return 2
-        try:
-            history = await load_funding_history(
-                db, list(bars), start_ms, end_ms,
-                allow_snapshot_fallback=args.allow_snapshot_funding and args.funding_mode != "strict",
-            )
-        except FundingDataError as exc:
-            print(f"Funding history unavailable: {exc}", file=sys.stderr)
-            return 2
+            for symbol, exclusion in sorted(research.excluded.items())[:20]:
+                print(f"  {symbol}: {exclusion}", file=sys.stderr)
+            reason, exit_code = "insufficient_candle_coverage", 2
+        else:
+            try:
+                history = await load_funding_history(
+                    db, list(research.bars), start_ms, end_ms, allow_snapshot_fallback=allow_snapshot_fallback,
+                )
+            except FundingDataError as exc:
+                print(f"Funding history unavailable: {exc}", file=sys.stderr)
+                reason, exit_code = "funding_history_unavailable", 2
     finally:
         await db.stop()
 
+    inputs = ResearchInputs(candidates, selection, research, history)
+    result = None
+    metrics: dict[str, object] = {}
+    if history is not None:
+        result, metrics = _replay(config, strategy, window, inputs, history)
+        if result.insufficient_data:
+            reason, exit_code = "strict_funding_coverage", 2
+
+    if out is not None:
+        manifest = make_manifest(
+            started_at=started_at, config=config, strategy=strategy, window=window, inputs=inputs,
+            allow_snapshot_fallback=allow_snapshot_fallback, schema_revisions=schema_revisions,
+            result=result, reason=reason, exit_code=exit_code,
+        )
+        publish_report(out, manifest, result, metrics)
+        if result is None:
+            print(f"\nWrote manifest.json to {out}")
+        else:
+            print(f"\nWrote manifest.json, metrics.json, coverage.json, trades.csv and equity.csv to {out}")
+    return exit_code
+
+
+def _replay(
+    config: BacktestConfig, strategy: EmaCrossStrategy, window: ResearchWindow, inputs: ResearchInputs,
+    history: FundingHistory,
+) -> tuple[BacktestResult, dict[str, object]]:
+    selection = inputs.selection
+    research = inputs.candles
+    bars = research.bars
     funding = FundingSchedule(
         config.assumed_funding_8h, config.funding_interval_ms, history.settlements, strict=config.funding_mode == "strict",
         issues=history.issues,
     )
     if history.settlement_table_missing:
         print("WARNING: funding_settlements is missing; funding is snapshot-derived or assumed only.", file=sys.stderr)
-    result = Backtester(config, strategy, funding).run(bars, trade_from_ms=start_ms if warmup else None)
+    result = Backtester(config, strategy, funding).run(bars, trade_from_ms=window.start_ms if window.warmup_bars else None)
     # Everything reported below describes the symbols actually replayed (strict funding exclusions removed).
     replayed = {s: bars[s] for s in result.replayed_symbols}
     metrics = compute_metrics(result)
     metrics["funding_settlement_table_missing"] = history.settlement_table_missing
     metrics["warmup_bars"] = result.warmup_bars
-    metrics["buy_and_hold"] = buy_and_hold(replayed, start_ms)
+    metrics["buy_and_hold"] = buy_and_hold(replayed, window.start_ms)
     metrics["universe"] = {
         "name": selection.universe, "traded": len(replayed), "coverage_qualified": len(bars),
         "excluded": selection.excluded, "unclassified": selection.unclassified,
@@ -317,8 +280,8 @@ async def run(args: argparse.Namespace) -> int:
             coverage[symbol] = {**coverage[symbol], "funding_excluded": reason}
     metrics["coverage"] = coverage
     metrics["coverage_summary"] = {
-        "requested_start_ms": start_ms,
-        "requested_end_ms": end_ms,
+        "requested_start_ms": window.start_ms,
+        "requested_end_ms": window.end_ms,
         "universe_candidates": len(selection.selected),
         "coverage_qualified_symbols": len(bars),
         "funding_excluded_symbols": len(result.funding_excluded),
@@ -326,26 +289,17 @@ async def run(args: argparse.Namespace) -> int:
         "excluded_symbols": len(research.excluded),
     }
     print(format_report(metrics, config, selection))
-    if args.out:
-        manifest = _run_manifest(
-            args, selection, bars, replayed, history, start_ms=start_ms, end_ms=end_ms,
-            load_start_ms=load_start_ms, warmup=warmup,
-        )
-        write_outputs(Path(args.out), result, metrics, manifest)
     if result.insufficient_data:
         print(f"\nINSUFFICIENT DATA: {result.insufficient_data}", file=sys.stderr)
         for symbol, reason in sorted(result.funding_excluded.items())[:20]:
             print(f"  {symbol}: {reason}", file=sys.stderr)
-        return 2
-    if research.excluded:
+    elif research.excluded:
         print("\nCoverage exclusions (not replayed):")
         for symbol, reason in sorted(research.excluded.items())[:20]:
             print(f"  {symbol}: {reason}")
         if len(research.excluded) > 20:
             print(f"  ... and {len(research.excluded) - 20} more (see coverage.json)")
-    if args.out:
-        print(f"\nWrote manifest.json, metrics.json, coverage.json, trades.csv and equity.csv to {args.out}")
-    return 0
+    return result, metrics
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -376,7 +330,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stop-atr", type=float, default=2.0)
     p.add_argument("--target-atr", type=float, default=3.0)
     p.add_argument("--max-bars", type=int, default=48)
-    p.add_argument("--out", default=None, help="Directory for the manifest, metrics, coverage, trades and equity.")
+    p.add_argument("--out", default=None, help="Unused output path for the manifest and available report artifacts.")
     return p
 
 

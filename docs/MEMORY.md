@@ -40,7 +40,7 @@ eight checks, including all 15 tables, current candle and trade partition
 coverage, and the write/read round trip, which rolled back its writes.
 These results apply to the local database.
 
-**P0-D verification (2026-12-09):** Explicit collection confirmed the reported
+**Initial P0-D verification (2026-12-09):** Explicit collection confirmed the reported
 721-test baseline at `f7d6ee8`. Default discovery collected 723 tests entirely
 under `tests/`, with archived tests present under `reports/`. The full run on
 disposable PostgreSQL 18.6 at `d7e2b4f9a601` passed **723 tests in 39.53 s** with
@@ -52,7 +52,17 @@ P0-D adds commit-stamped release archives with SHA-256 checksums and backtest
 manifests. The installed `daevai-status` name is retained. Configuration docs
 identify the effective `PAPER_*` values and the reserved Phase 5 `MAX_*` values.
 Frontend docs describe the existing Tauri shell and the planned local API option.
-Production package installation, rollback and host resource qualification remain open.
+
+**P0-D final acceptance corrections:** PR #12 is canonical on
+`codex/phase-4-1-p0-d`. From the reviewed `42d5ab4` baseline, default collection
+rose from 723 to 744 tests. The full disposable PostgreSQL 18.6 suite at
+`d7e2b4f9a601` passed **744 tests in 40.63 s**, with zero failures or skips. Scoped Ruff,
+MyPy, Bash syntax and `git diff --check` passed. Manifest schema 2 records
+version provenance, effective configuration and research scope, explicit
+outcomes and artifact hashes. Every report attempt uses a fresh output path and
+publishes its manifest last. The [P0-D verification report](engineering/P0D_PROVENANCE_AND_REPRODUCIBILITY.md)
+records the coverage and reproducibility limits. Production package
+installation, rollback and host resource qualification remain open.
 
 **Last production status reported by the owner during P0-A:**
 
