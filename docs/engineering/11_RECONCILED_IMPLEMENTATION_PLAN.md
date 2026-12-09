@@ -53,7 +53,7 @@ Status key: **Fixed** = changed, tested, deployed by us. **Confirmed** = visible
 | **DAI-19 position-cap leaks** (new) | not in docs | **Fixed** | Same-bar exits and carried exits freed slots (+506 %, 64 concurrent → fix 1 +135.8 %/18 → fix 2 −0.9 %/10). Paper pending orders were not counted: `pending_entries` added | done |
 | **DAI-20 paper traded the TradFi/non-COIN universe** (new) | not in docs | **Fixed** | `paper_universe` setting + `restrict_to`; 655 → 519 eligible COIN perps; live since Nov 23 21:35 IST restart | done |
 | **DAI-21 provenance gaps** (new) | not in docs | **Confirmed, cause found** | `storage/run_log.py::detect_code_version` shells out to `git`; the server copy has no `.git`, so every row says `unknown`. One `crashed` run (Nov 5). No dataset fingerprint in backtest outputs | P0-D |
-| **DAI-22 lint/type debt in my own patch** (new) | n/a | **Fixed in the local repo** | In the Nov 26 zip `_open` returns `None` on all four early exits and `resolver.py` uses `def d`. Not confirmed on the server. `fix_lint_types.py` is still in the repo root and should be deleted afterwards | P0-D |
+| **DAI-22 lint/type debt** | n/a | **Fixed in the repo** | The engine and resolver incorporate the fixes. P0-D removes the obsolete `fix_lint_types.py` helper following local lint and type verification. Deployed source still requires qualification. | P0-D |
 
 ## 4. Existing functionality vs. what the docs propose
 
@@ -112,9 +112,9 @@ Acceptance is not inferred from code presence. Local automated checks, PostgreSQ
 - Deploy: run on the server at low priority with a pause between requests. Binance request budget is shared with the collector (same IP).
 
 **P0-D  Provenance and housekeeping (DAI-16, 21, 22; S).**
-- Fix `code_version`: have the deploy step write a `VERSION` file (git short hash from the local repo) and let `detect_code_version()` read it when git is absent; add a manifest file (commit, args, symbols hash, date range, row counts) to every `run_backtest.py` output directory.
-- Confirm the lint fix is on the server (`grep -c 'return None' backtest/engine.py`), delete `fix_lint_types.py` from the repo root; ruff and `mypy --explicit-package-bases` on touched files; README line 94 → `python main.py`.
-- Acceptance: ruff/mypy clean on touched files; full suite green on the current count (559 passed with the PostgreSQL tests enabled, owner-reported 2026-11-27).
+- `tools/build_release.py` packages an approved commit with a `VERSION` stamp and a SHA-256 checksum. The run log uses the stamp in an extracted release. The backtest manifest records the code version, arguments, resolved window, universe and input fingerprints, and row counts.
+- Restored the README entry point, canonicalized the status script source path while retaining the installed `daevai-status` command, and removed the one-time lint helper. Default pytest discovery uses `tests/` and the development requirements include `psutil`.
+- Local verification from `f7d6ee8` collected 721 baseline tests. P0-D collected and passed 723 tests on disposable PostgreSQL 18.6 at `d7e2b4f9a601` with no failures or skips. Scoped Ruff, MyPy and whitespace checks passed. Host qualification and deployment remain separate.
 
 ### P1 — research engine (offline, local machine; about 3–5 weeks)
 
@@ -129,6 +129,15 @@ Acceptance is not inferred from code presence. Local automated checks, PostgreSQ
 **P1-E  Three candidates (W10; M each).** Donchian breakout, regime-filtered trend, cross-sectional momentum, each with a pre-registered hypothesis and parameter range; EMA control unchanged. A rejection is a valid result. Report on both the whole universe and liquid subset; include no-trade and take-every-trade baselines.
 
 Acceptance for P1 as a whole: a decision report per candidate with net expectancy, a confidence interval, cost-stress result, concentration (top-10 trades and best day share; the cap-leak episode showed one day producing a fifth of the year's profit) and the explicit statement "pass / fail / insufficient sample".
+
+**Deferred research refinements.** Evaluate these in the existing research packages with measured cost and validation evidence.
+
+- Create bounded local Parquet snapshots for DuckDB queries and columnar feature processing. Keep snapshot dependencies off the collector.
+- Qualify funding coverage for historical and delisted symbols and report selection bias from listings, delistings, and coverage exclusions.
+- Record liquidation price, protection-trigger price and execution price separately. Report funding sensitivity when the exit and a funding boundary can occur in either order within a bar.
+- Report gross R before trading costs and risk-weighted R using initial risk as the weight. Evaluate bounded minute-level resolution for ambiguous barrier labels and preserve ambiguity where minute coverage is insufficient.
+- Compare simple volatility baselines with causal HMM filtering. Evaluate an aligned stationary bootstrap that resamples the same time blocks across portfolio inputs and register sample-overlap weighting before evaluation.
+- Report time-aligned mark-to-trade price deviation and measure bid-ask spread as a separate quantity.
 
 ### P2 — financial durability and Phase 5 risk (before any real-money step; about 3–4 weeks)
 

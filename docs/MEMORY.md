@@ -1,7 +1,7 @@
 # DaevAI project memory
 
-Last updated: **2026-12-06 (Asia/Calcutta)**. The current implementation checkpoint
-is main at `af29b8d`, after the P0-C follow-up merged in PR #11.
+Last updated **2026-12-09 (Asia/Calcutta)**. P0-C is merged on main. P0-D is
+locally verified for review on `codex/phase-4-1-p0-d`, based on `f7d6ee8`.
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -11,9 +11,9 @@ and dated evidence before treating a historical statement as current.
 
 ## Current development checkpoint
 
-Recorded: **2026-12-06 (Asia/Calcutta)**.
+Recorded **2026-12-09 (Asia/Calcutta)**.
 
-**Current work:** P0-C settled funding history and the correctness follow-up
+**Merged P0-C:** Settled funding history and the correctness follow-up
 (C-R01 to C-R09) are on main through PRs #10 and #11. The implementation adds
 `funding_settlements` (key: symbol, settlement time, source) and the small `funding_settlement_issues` table
 for conflicting or `Special` evidence, a bounded, validated, resumable backfill with its own no-retry client,
@@ -39,6 +39,20 @@ with no failures or skips. `python tools/check_database.py` passed all
 eight checks, including all 15 tables, current candle and trade partition
 coverage, and the write/read round trip, which rolled back its writes.
 These results apply to the local database.
+
+**P0-D verification (2026-12-09):** Explicit collection confirmed the reported
+721-test baseline at `f7d6ee8`. Default discovery collected 723 tests entirely
+under `tests/`, with archived tests present under `reports/`. The full run on
+disposable PostgreSQL 18.6 at `d7e2b4f9a601` passed **723 tests in 39.53 s** with
+zero failures or skips. Scoped Ruff, MyPy, Bash syntax and `git diff --check`
+passed. Local checks exercised release packaging, checksum and `VERSION` fallback,
+and verified that candle corrections change the backtest input hash.
+
+P0-D adds commit-stamped release archives with SHA-256 checksums and backtest
+manifests. The installed `daevai-status` name is retained. Configuration docs
+identify the effective `PAPER_*` values and the reserved Phase 5 `MAX_*` values.
+Frontend docs describe the existing Tauri shell and the planned local API option.
+Production package installation, rollback and host resource qualification remain open.
 
 **Last production status reported by the owner during P0-A:**
 
@@ -84,7 +98,8 @@ position protection and historical outcomes are preserved.
 The final B-R05 PostgreSQL-enabled suite passed **637 tests**. Scoped Ruff,
 MyPy and `git diff --check` passed.
 
-**Next work package after P0-C acceptance:** P0-D for release and run provenance.
+**Next work package after P0-D acceptance:** P1 research engine work in the
+[reconciled implementation plan](engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md).
 
 **Development boundaries:**
 
@@ -303,8 +318,8 @@ the missing API. Desktop development/build uses `npm run desktop:dev` and
    ledger failure handling are verified. Full ledger/outcome atomicity remains P2-A.
 3. **P0-C: merged in PRs #10 and #11.** Venue-history qualification and the
    corrected funding baseline rerun remain open.
-4. **Next after P0-C acceptance: P0-D.** Deployment version fallback, reproducible run manifests and housekeeping,
-   including the outdated README startup command and `fix_lint_types.py`.
+4. **P0-D: locally verified for review.** Release and run provenance and the audit
+   supplement are implemented. Host-side verification remains part of release qualification.
 5. **P1:** corrected mark-price liquidation, per-trade diagnostics, causal features,
    chronological walk-forward/robustness tooling and registered candidate research.
 6. **P2/P3:** financial durability, offline funding reconciliation, account/run

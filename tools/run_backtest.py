@@ -8,7 +8,7 @@ Run a backtest on stored candles and print a metrics report.
 Read-only: it only SELECTs. Run ``python tools/audit_gaps.py`` first so you know
 the data has no holes. The runner validates exact requested-window coverage
 before replay and excludes insufficient symbols. With ``--out DIR`` it also
-writes ``metrics.json``, ``coverage.json``, ``trades.csv`` and ``equity.csv``.
+writes a run manifest, metrics, coverage, trades and equity.
 See docs/BACKTESTING.md for the fill model
 and its assumptions.
 """
@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import hashlib
 import json
 import math
 import sys
@@ -30,6 +31,7 @@ sys.path.insert(0, str(ROOT))
 
 from backtest.data import (
     FundingDataError,
+    FundingHistory,
     available_symbols,
     load_funding_history,
     load_research_bars,
@@ -41,6 +43,8 @@ from backtest.models import BacktestConfig, BacktestResult
 from backtest.universe import UNIVERSES, UniverseSelection, select_universe
 from core.config import get_config
 from core.database import Database
+from storage.run_log import detect_code_version
+from strategy.base import Bar
 from strategy.ema_cross import EmaCrossStrategy
 
 
@@ -163,7 +167,66 @@ def _funding_provenance_lines(m: dict[str, object]) -> list[str]:
     return out
 
 
-def write_outputs(out: Path, result: BacktestResult, metrics: dict[str, object]) -> None:
+def _run_manifest(
+    args: argparse.Namespace,
+    selection: UniverseSelection,
+    bars: dict[str, list[Bar]],
+    replayed: dict[str, list[Bar]],
+    history: FundingHistory,
+    *,
+    start_ms: int,
+    end_ms: int,
+    load_start_ms: int,
+    warmup: int,
+) -> dict[str, object]:
+    selected = sorted(set(selection.selected))
+    input_digest = hashlib.sha256()
+
+    def hash_record(*values: object) -> None:
+        input_digest.update(json.dumps(values, separators=(",", ":")).encode("utf-8"))
+        input_digest.update(b"\n")
+
+    # Fingerprint normalized inputs without copying candle histories or querying the database again.
+    for symbol, series in sorted(bars.items()):
+        for bar in series:
+            hash_record("bar", symbol, bar.open_time_ms, bar.open, bar.high, bar.low,
+                        bar.close, bar.volume, bar.taker_buy_volume)
+    for symbol, settlements in sorted(history.settlements.items()):
+        for settlement in settlements:
+            hash_record("funding", symbol, *settlement)
+    for symbol, times in sorted(history.issues.items()):
+        for time_ms in times:
+            hash_record("funding_issue", symbol, time_ms)
+
+    return {
+        "schema_version": 1,
+        "code_version": detect_code_version(full=True),
+        "arguments": vars(args),
+        "requested_start_ms": start_ms,
+        "requested_end_ms_exclusive": end_ms,
+        "load_start_ms": load_start_ms,
+        "required_warmup_bars": warmup,
+        "universe_symbols": selected,
+        "universe_symbols_sha256": hashlib.sha256(
+            json.dumps(selected, separators=(",", ":")).encode("utf-8"),
+        ).hexdigest(),
+        "coverage_qualified_symbols": sorted(bars),
+        "replayed_symbols": sorted(replayed),
+        "row_counts": {
+            "coverage_qualified_candles": sum(map(len, bars.values())),
+            "replayed_candles": sum(map(len, replayed.values())),
+            "funding_observations": sum(map(len, history.settlements.values())),
+            "funding_issue_times": sum(map(len, history.issues.values())),
+        },
+        "funding_source": history.source,
+        "funding_settlement_table_missing": history.settlement_table_missing,
+        "inputs_sha256": input_digest.hexdigest(),
+    }
+
+
+def write_outputs(
+    out: Path, result: BacktestResult, metrics: dict[str, object], manifest: dict[str, object],
+) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str), encoding="utf-8")
     coverage = metrics.get("coverage")
@@ -178,6 +241,7 @@ def write_outputs(out: Path, result: BacktestResult, metrics: dict[str, object])
         curve_writer = csv.writer(fh)
         curve_writer.writerow(["time_ms", "equity"])
         curve_writer.writerows(result.equity_curve)
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -237,7 +301,7 @@ async def run(args: argparse.Namespace) -> int:
         print("WARNING: funding_settlements is missing; funding is snapshot-derived or assumed only.", file=sys.stderr)
     result = Backtester(config, strategy, funding).run(bars, trade_from_ms=start_ms if warmup else None)
     # Everything reported below describes the symbols actually replayed (strict funding exclusions removed).
-    replayed = {s: b for s, b in bars.items() if s in set(result.replayed_symbols)}
+    replayed = {s: bars[s] for s in result.replayed_symbols}
     metrics = compute_metrics(result)
     metrics["funding_settlement_table_missing"] = history.settlement_table_missing
     metrics["warmup_bars"] = result.warmup_bars
@@ -262,12 +326,16 @@ async def run(args: argparse.Namespace) -> int:
         "excluded_symbols": len(research.excluded),
     }
     print(format_report(metrics, config, selection))
+    if args.out:
+        manifest = _run_manifest(
+            args, selection, bars, replayed, history, start_ms=start_ms, end_ms=end_ms,
+            load_start_ms=load_start_ms, warmup=warmup,
+        )
+        write_outputs(Path(args.out), result, metrics, manifest)
     if result.insufficient_data:
         print(f"\nINSUFFICIENT DATA: {result.insufficient_data}", file=sys.stderr)
         for symbol, reason in sorted(result.funding_excluded.items())[:20]:
             print(f"  {symbol}: {reason}", file=sys.stderr)
-        if args.out:
-            write_outputs(Path(args.out), result, metrics)
         return 2
     if research.excluded:
         print("\nCoverage exclusions (not replayed):")
@@ -276,8 +344,7 @@ async def run(args: argparse.Namespace) -> int:
         if len(research.excluded) > 20:
             print(f"  ... and {len(research.excluded) - 20} more (see coverage.json)")
     if args.out:
-        write_outputs(Path(args.out), result, metrics)
-        print(f"\nWrote metrics.json, coverage.json, trades.csv and equity.csv to {args.out}")
+        print(f"\nWrote manifest.json, metrics.json, coverage.json, trades.csv and equity.csv to {args.out}")
     return 0
 
 
@@ -309,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stop-atr", type=float, default=2.0)
     p.add_argument("--target-atr", type=float, default=3.0)
     p.add_argument("--max-bars", type=int, default=48)
-    p.add_argument("--out", default=None, help="Directory for metrics.json, trades.csv, equity.csv.")
+    p.add_argument("--out", default=None, help="Directory for the manifest, metrics, coverage, trades and equity.")
     return p
 
 

@@ -506,17 +506,28 @@ smoke test, and a systemd service (`daevai`) that restarts after a crash and shu
 Sizing: 2 GiB RAM minimum and a 60 GB disk for 48 hours (defaults: `TRADES_RETENTION_DAYS=2`,
 `MARK_PRICE_SAMPLE_SECONDS=60`, about 35 GB). A guard stops the collector cleanly at 92% disk.
 
-```
-# from your PC, in the project folder (PowerShell), without .env / .venv / .git
-tar --exclude=.venv --exclude=.git --exclude=.env --exclude=__pycache__ -czf daevai.tgz .
-scp -i your-key.pem daevai.tgz ubuntu@<server-ip>:~
-# on the server
-mkdir DaevAI && tar -xzf daevai.tgz -C DaevAI && cd DaevAI
-sed -i 's/\r$//' deploy/*.sh deploy/*.txt     # only if the files came from Windows
+Build the approved commit locally with `python tools/build_release.py --revision <commit>`.
+It packages tracked files into `reports/releases/daevai-<full-commit>.tar.gz`, stamps
+the full commit into `VERSION` and writes a matching `.sha256` file. Local edits,
+untracked configuration and Git metadata stay out of the artifact. Keep the
+archive and checksum together. For updates, retain a complete backup of the
+previous installed application release, record its commit and follow the
+database backup and rollback checks in the rollout section below.
+
+For an approved fresh install, transfer both files and verify the received
+archive before extracting it. Stop if the checksum fails or `VERSION` differs
+from the approved commit. Replace `<commit>` with the full commit in these commands.
+
+```bash
+sha256sum --check daevai-<commit>.tar.gz.sha256
+mkdir DaevAI
+tar -xzf daevai-<commit>.tar.gz -C DaevAI
+cd DaevAI
+cat VERSION
 bash deploy/setup_ec2.sh
 ```
 
-Day to day: `daevai-status` (one-page health report), `sudo journalctl -u daevai -f` (live log),
+Day to day: `daevai-status` (one-page health report installed from `deploy/daevai-status.sh`), `sudo journalctl -u daevai -f` (live log),
 `sudo systemctl stop daevai` (clean stop), `sudo systemctl start daevai`. Binance blocks some regions (HTTP 451),
 which is why the script runs the smoke test before starting. Stop the instance when you are done; a stopped
 instance still bills for its disk.

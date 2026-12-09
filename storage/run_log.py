@@ -17,6 +17,7 @@ Run end states:
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import subprocess
 import time
@@ -38,22 +39,28 @@ END_CLEAN = "clean"
 END_CRASHED = "crashed"
 
 
-def detect_code_version() -> str:
-    """Short git commit (plus '-dirty' if there are local edits), or
-    'unknown' when git isn't available / this isn't a checkout."""
-    root = Path(__file__).resolve().parents[1]
+def detect_code_version(*, full: bool = False, root: Path | None = None) -> str:
+    """Use Git (including dirty state) or the commit stamped into a release."""
+    root = root if root is not None else Path(__file__).resolve().parents[1]
+    if (root / ".git").exists():
+        try:
+            revision = ["git", "rev-parse", "HEAD"] if full else ["git", "rev-parse", "--short", "HEAD"]
+            sha = subprocess.run(
+                revision, cwd=root, capture_output=True, text=True, timeout=5, check=True,
+            ).stdout.strip()
+            dirty = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=root, capture_output=True, text=True, timeout=5, check=True,
+            ).stdout.strip()
+            if sha:
+                return f"{sha}-dirty" if dirty else sha
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            pass
     try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=root, capture_output=True, text=True, timeout=5, check=True,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=root, capture_output=True, text=True, timeout=5, check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+        version = (root / "VERSION").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
         return "unknown"
-    return f"{sha}-dirty" if sha and dirty else (sha or "unknown")
+    return version if re.fullmatch(r"[0-9a-f]{7,40}|[0-9a-f]{64}", version) else "unknown"
 
 
 class RunLog:

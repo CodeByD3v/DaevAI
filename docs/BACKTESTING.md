@@ -13,8 +13,17 @@ python tools/run_backtest.py --timeframe 15m --start 2026-11-05 --symbols BTCUSD
 ```
 
 Read-only (SELECT only), so it is safe against the live database. `--out DIR` writes `metrics.json`,
-`trades.csv`, `equity.csv`, and a machine-readable `coverage.json`. `--universe usdt-perp-crypto` limits trading to USDT-margined crypto perpetuals (see below); `--no-warmup` turns the warm-up off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
+`trades.csv`, `equity.csv`, a machine-readable `coverage.json`, and `manifest.json`. `--universe usdt-perp-crypto` limits trading to USDT-margined crypto perpetuals (see below); `--no-warmup` turns the warm-up off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
 cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-positions --assumed-funding`) are flags.
+
+The manifest records the source commit (with `-dirty` for local Git edits), parsed
+flags, resolved UTC millisecond window with exclusive end, warmup, selected and
+replayed symbols, and input row counts. The selected universe hash is SHA-256 of
+the sorted unique symbol list as compact UTF-8 JSON. The input hash covers the
+coverage-qualified candle values, funding observations and unresolved funding
+timestamps supplied to the engine. Compare both hashes when rerunning against a
+mutable database. Retaining the input data and a clean source revision is needed
+to reproduce a run after either changes.
 
 **Memory:** a year of 1h bars for the whole universe is too much for the 2 GB server while the collector and the paper
 trader are running. Use `--symbols`, a shorter `--start`, or a bigger machine for those runs.

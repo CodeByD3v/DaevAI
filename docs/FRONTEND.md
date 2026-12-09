@@ -1,9 +1,11 @@
-# Frontend (web dashboard) — specification
+# Frontend (web dashboard and Tauri desktop) — specification
 
-Status: **starter built** (`web/`: shell, theme, Overview and Market pages on sample data; everything else planned). This is the full specification for DaevAI's web interface: what it must show, how it
-gets its data, how it is built, secured, tested and rolled out. It extends ROADMAP Phase 9 ("Dashboard & Monitoring"),
-which can start early because it is read-only. Nothing here changes the collector, backtester or paper trader; the
-frontend only *reads* what they already store.
+**Implemented:** the React dashboard starter and the Tauri 2 Windows shell in
+`web/src-tauri` share the same UI and run on mock data by default. The shell
+includes the Windows packaging targets, tray, and a notification permission bridge.
+See [DESKTOP.md](DESKTOP.md) for build and runtime details. The FastAPI dashboard,
+database-backed views and trading-event notifications below are planned work in
+ROADMAP Phase 9. This specification covers the proposed data and deployment contracts.
 
 Read §1–§3 for the shape, §5–§6 for the contract and pages, §15 for the build order.
 
@@ -81,8 +83,13 @@ Open questions the owner must answer are collected in §17.
 - **Web app** (`web/`, new): a single-page app. In development it runs on Vite's dev server and proxies `/api` to the
   API; in production it is the static `web/dist` folder served by the API.
 
-Why not put the API inside `main.py`? Because of D2. Why not run it on the laptop only? You can (§10), but the
-dashboard is most useful when it is always reachable, and the data lives on the server.
+The diagram shows the planned server-hosted API topology. Once the API exists,
+the browser or Tauri shell can instead talk to an API bound to loopback on the
+laptop. Hosting it locally moves the API process and UI resource use off the
+collector instance. With a remote database tunnel, PostgreSQL still performs the
+queries on the server and uses its CPU, memory, disk I/O and connections. Apply the
+same read-only role, bounded queries, timeouts and polling limits in both setups.
+A local database copy keeps the query load local and has the freshness of that copy.
 
 ### 3.1 Process and resource budget (server)
 
@@ -506,6 +513,10 @@ designed in a way that blocks them.
 ## 10. Development workflow (Windows, PowerShell)
 
 Prerequisites: Node 20 or 22 LTS, and the project's existing Python environment.
+Run `npm install` and `npm run dev` in `web` for browser mock mode, or follow
+[DESKTOP.md](DESKTOP.md) for the Tauri development command. With mock mode disabled,
+Tauri defaults to `http://127.0.0.1:8000/api/v1` and uses `VITE_API_BASE` if set.
+The API commands and database modes below apply once the backend is implemented.
 
 ```
 # one time
@@ -528,10 +539,10 @@ Three data modes, switchable without code changes:
    failed request, huge symbol lists, a `LOST` signal, a run with `crashed` end reason.
 2. **Local database mode:** the API reads your local Postgres. Only Nov 5–6 data exists, so "freshness" will show as
    stale (correct behaviour, useful for testing that state).
-3. **Server data mode (read-only):** tunnel the server's Postgres and use the read-only role:
-   `ssh -i C:\Users\LENOVO\Downloads\KEY\daevai-ec2-key.pem -L 5433:localhost:5432 ubuntu@3.107.162.62`
-   then point `DASHBOARD_DATABASE_URL` at `localhost:5433` as `daevai_ro`. Real data, no code on the server, zero risk
-   because the role cannot write. Keep sessions short and queries bounded (§5.1).
+3. **Remote database mode (read-only):** with an approved tunnel for PostgreSQL,
+   point `DASHBOARD_DATABASE_URL` at the local forwarded port as `daevai_ro`.
+   The API runs locally and the queries still execute on the server. Keep sessions
+   short and queries bounded (§5.1).
 
 Backend tests need no browser: `pytest tests/test_dashboard_*.py`. Frontend: `npm run lint`, `npm run typecheck`,
 `npm test`, `npm run e2e`.
@@ -542,6 +553,9 @@ Regenerating API types after a backend change: `npm run gen:api` (reads the runn
 ---
 
 ## 11. Build and deployment
+
+This section describes the planned server-hosted API. See [DESKTOP.md](DESKTOP.md)
+for the existing Windows build.
 
 One-time server setup (done once, by a script in `deploy/`):
 
@@ -650,16 +664,15 @@ health freshness**, because the paper run is the next real event and the collect
 
 ### 16.1 Backtest results
 
-`tools/run_backtest.py --out DIR` already writes `metrics.json`, `trades.csv` and `equity.csv`. The viewer needs a stable
-home and an index:
+`tools/run_backtest.py --out DIR` writes `manifest.json`, `metrics.json`,
+`coverage.json`, `trades.csv` and `equity.csv`. The viewer needs a stable home and an index:
 
 - Convention: `reports/backtests/<YYYYMMDD-HHMMSS>_<strategy>_<timeframe>/` (path configurable via
-  `DASHBOARD_REPORTS_DIR`), each folder containing the three files plus a `config.json` (all parameters and the code
-  version/revision) written by the tool. Small change to the tool; backwards-compatible.
+  `DASHBOARD_REPORTS_DIR`). Read the run parameters and code revision from `manifest.json`.
 - The API builds the index by scanning the folder (cached) and validates each `metrics.json` against a schema; invalid
   folders are listed as "unreadable" rather than hidden.
 - Later (optional): a `backtest_runs` table so results are queryable together with paper results.
-- Mark runs made before the Nov 15 target-gap fix (their `config.json` lacks the engine revision) with a visible badge.
+- Label reports without recorded engine provenance as legacy and show the recorded revision when it is available.
 
 ### 16.2 Paper equity history
 
@@ -751,8 +764,7 @@ this spec wins wherever they differ.
   execution scope; trading actions arrive only with the control phase (§9).
 - **Single-screen, panel-driven navigation.** DaevAI needs real routes (deep links, browser back button, a URL per
   symbol/run), because pages such as Data health and Backtests are long-lived views, not overlays.
-- **Desktop packaging (Tauri) and a PWA.** Not needed: the app is served by the API over the tunnel. Revisit only if a
-  stand-alone window becomes useful.
+- **PWA.** Deferred. Browser access and the existing Tauri shell are documented above.
 - **Web Worker tick pipeline.** Our rates (sampled mark prices, one-minute bars) do not need it.
 - **"Dynamic island" style notifications.** Cosmetic; alerts use the plain feed and bell in §6.9.
 

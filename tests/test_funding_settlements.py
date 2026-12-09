@@ -681,6 +681,7 @@ def test_cli_strict_reports_the_replayed_universe_and_benchmark_consistently(mon
     start_ms = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
     good = [Settlement(start_ms + 8 * H * i, 0.0001, EX, 100.0) for i in range(-2, 12)]
     rb, args, out, bars = _cli_setup(monkeypatch, tmp_path, {"AAAUSDT": good})
+    monkeypatch.setattr(rb, "detect_code_version", lambda *, full: "a" * 40 if full else "a" * 7)
     assert asyncio.run(rb.run(args)) == 0
     m = _json.loads((out / "metrics.json").read_text())
     assert m["universe"]["traded"] == 1 and m["universe"]["coverage_qualified"] == 2
@@ -689,6 +690,28 @@ def test_cli_strict_reports_the_replayed_universe_and_benchmark_consistently(mon
     assert m["buy_and_hold"] == buy_and_hold({"AAAUSDT": bars["AAAUSDT"]}, start_ms)
     assert m["buy_and_hold"]["btc_pct"] is None                       # the excluded BTC series is not benchmarked
     assert m["symbols"] == 1
+    manifest = _json.loads((out / "manifest.json").read_text())
+    assert manifest["code_version"] == "a" * 40
+    assert manifest["arguments"]["funding_mode"] == "strict"
+    assert manifest["requested_start_ms"] == manifest["load_start_ms"] == start_ms
+    assert manifest["requested_end_ms_exclusive"] == rb._parse_day("2026-01-04")
+    assert manifest["universe_symbols"] == ["AAAUSDT", "BTCUSDT"]
+    assert manifest["coverage_qualified_symbols"] == ["AAAUSDT", "BTCUSDT"]
+    assert manifest["replayed_symbols"] == ["AAAUSDT"]
+    assert manifest["row_counts"] == {
+        "coverage_qualified_candles": 120, "replayed_candles": 60,
+        "funding_observations": len(good), "funding_issue_times": 0,
+    }
+    assert asyncio.run(rb.run(args)) == 0
+    assert _json.loads((out / "manifest.json").read_text()) == manifest
+
+    from dataclasses import replace
+
+    bars["AAAUSDT"][0] = replace(bars["AAAUSDT"][0], volume=2.0)
+    assert asyncio.run(rb.run(args)) == 0
+    revised = _json.loads((out / "manifest.json").read_text())
+    assert revised["inputs_sha256"] != manifest["inputs_sha256"]
+    assert revised["universe_symbols_sha256"] == manifest["universe_symbols_sha256"]
 
 
 def test_cli_returns_explicit_insufficient_data_when_every_symbol_is_excluded(monkeypatch, tmp_path, capsys):
@@ -699,6 +722,8 @@ def test_cli_returns_explicit_insufficient_data_when_every_symbol_is_excluded(mo
     assert "INSUFFICIENT DATA" in capsys.readouterr().err
     m = _json.loads((out / "metrics.json").read_text())
     assert m["insufficient_data"] and m["replayed_symbols"] == []
+    manifest = _json.loads((out / "manifest.json").read_text())
+    assert manifest["replayed_symbols"] == [] and manifest["row_counts"]["replayed_candles"] == 0
 
 
 def test_cli_compat_keeps_every_symbol(monkeypatch, tmp_path):
