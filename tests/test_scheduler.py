@@ -12,7 +12,6 @@ import pytest
 
 from core.scheduler import Scheduler
 
-
 # ============================================================================
 # Job Registration
 # ============================================================================
@@ -226,7 +225,7 @@ class TestStartupJitter:
         """Deterministic check (no real-time waiting, no flakiness):
         patch random.uniform to a known value and confirm _run_loop
         actually sleeps that amount before the job's first call."""
-        import unittest.mock as mock
+        from unittest import mock
 
         import core.scheduler as scheduler_module
 
@@ -261,7 +260,7 @@ class TestStartupJitter:
     async def test_jobs_get_independently_randomized_jitter(self) -> None:
         """Each job should get its own random jitter value, not the
         same one -- otherwise the fix wouldn't actually stagger anything."""
-        import unittest.mock as mock
+        from unittest import mock
 
         import core.scheduler as scheduler_module
 

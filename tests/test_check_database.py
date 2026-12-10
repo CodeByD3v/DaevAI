@@ -64,7 +64,7 @@ class TestHelpers:
             text = f.read_text(encoding="utf-8")
             rev = re.search(r"^revision[^=]*=\s*['\"]([0-9a-f]+)['\"]", text, re.MULTILINE)
             down = re.search(r"^down_revision[^=]*=\s*['\"]([0-9a-f]+)['\"]", text, re.MULTILINE)
-            revs.add(rev.group(1))
+            revs.add(rev.group(1))  # type: ignore[union-attr]
             if down:
                 downs.add(down.group(1))
         assert revs - downs == {cd._alembic_head()}

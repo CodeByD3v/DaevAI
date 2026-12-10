@@ -94,7 +94,7 @@ def resolve_testnet(argv: list[str]) -> bool:
 async def check_rest() -> bool:
     print(f"[REST] GET {REST_URL} ...")
     try:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession() as session:  # noqa: SIM117
             async with session.get(REST_URL, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status != 200:
                     body = await resp.text()
@@ -104,7 +104,7 @@ async def check_rest() -> bool:
                 symbol_count = len(data.get("symbols", []))
                 print(f"[REST] OK -- got {symbol_count} symbols")
                 return symbol_count > 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # a smoke check reports any failure
         print(f"[REST] FAILED -- {exc!r}")
         return False
 
@@ -122,12 +122,12 @@ async def check_websocket() -> bool:
                 return True
             print(f"[WS]   FAILED -- unexpected message shape: {raw_str[:300]}")
             return False
-    except asyncio.TimeoutError:
+    except TimeoutError:
         print("[WS]   FAILED -- connected but no message arrived within 15s "
               "(connection succeeded, so the URL is probably right, but "
               "check whether BTCUSDT aggTrade is actually trading on this target right now)")
         return False
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # a smoke check reports any failure
         print(f"[WS]   FAILED -- {exc!r}")
         return False
 
@@ -137,7 +137,7 @@ async def check_premium_index() -> bool:
     alongside lastFundingRate -- the fields _poll_premium_index extracts."""
     print(f"[MARK-REST] GET {PREMIUM_INDEX_URL} ...")
     try:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession() as session:  # noqa: SIM117
             async with session.get(PREMIUM_INDEX_URL, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status != 200:
                     print(f"[MARK-REST] FAILED -- HTTP {resp.status}: {(await resp.text())[:300]}")
@@ -153,7 +153,7 @@ async def check_premium_index() -> bool:
                 print(f"[MARK-REST] OK -- {len(data)} symbols, e.g. {data[0]['symbol']} "
                       f"markPrice={data[0]['markPrice']} indexPrice={data[0]['indexPrice']}")
                 return True
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # a smoke check reports any failure
         print(f"[MARK-REST] FAILED -- {exc!r}")
         return False
 
@@ -171,7 +171,7 @@ async def _try_mark_route(route: str) -> bool:
                 return True
             print(f"[MARK-WS] /{route} connected but payload not as expected: {str(msg)[:300]}")
             return False
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # a smoke check reports any failure
         print(f"[MARK-WS] /{route} failed -- {exc!r}")
         return False
 
@@ -213,7 +213,7 @@ async def check_liquidation_ws() -> bool:
         async with websockets.connect(url, open_timeout=10) as ws:
             try:
                 raw = await asyncio.wait_for(ws.recv(), timeout=_LIQUIDATION_WAIT_S)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 print("[LIQ-WS] OK -- connected; no liquidation in the window (normal, they are sporadic)")
                 return True
             msg = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)

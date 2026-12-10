@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
 from market.events import (
     CandleClosedEvent,
@@ -14,7 +15,6 @@ from market.events import (
     OpenInterestEvent,
     OrderBookUpdateEvent,
 )
-
 
 # ── MarketTickEvent ──────────────────────────────────────────────────────────
 
@@ -47,16 +47,16 @@ def test_market_tick_event_is_frozen() -> None:
         trade_id=1,
         timestamp_ms=1,
     )
-    with pytest.raises(Exception):
-        event.price = Decimal("99999")  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        event.price = Decimal(99999)  # type: ignore[misc]
 
 
 def test_market_tick_event_has_event_id_and_correlation_id() -> None:
     """event_id and correlation_id are auto-generated UUIDs."""
     event = MarketTickEvent(
         symbol="ETHUSDT",
-        price=Decimal("3000"),
-        quantity=Decimal("1"),
+        price=Decimal(3000),
+        quantity=Decimal(1),
         is_buyer_maker=False,
         trade_id=42,
         timestamp_ms=100,
@@ -73,19 +73,19 @@ def test_market_tick_event_has_event_id_and_correlation_id() -> None:
 
 def _candle_kwargs() -> dict:
     """Shared kwargs for candle event tests."""
-    return dict(
-        symbol="BTCUSDT",
-        timeframe="1m",
-        open_time_ms=123400000,
-        open=Decimal("50000.00"),
-        high=Decimal("50200.00"),
-        low=Decimal("49900.00"),
-        close=Decimal("50100.00"),
-        volume=Decimal("1000.50"),
-        quote_volume=Decimal("50050000.00"),
-        trade_count=150,
-        timestamp_ms=123456789,
-    )
+    return {
+        "symbol": "BTCUSDT",
+        "timeframe": "1m",
+        "open_time_ms": 123400000,
+        "open": Decimal("50000.00"),
+        "high": Decimal("50200.00"),
+        "low": Decimal("49900.00"),
+        "close": Decimal("50100.00"),
+        "volume": Decimal("1000.50"),
+        "quote_volume": Decimal("50050000.00"),
+        "trade_count": 150,
+        "timestamp_ms": 123456789,
+    }
 
 
 def test_candle_closed_event_creation() -> None:
@@ -157,12 +157,12 @@ def test_open_interest_event_creation() -> None:
 def test_order_book_update_event_creation() -> None:
     """OrderBookUpdateEvent stores bids/asks as nested tuples."""
     bids = (
-        (Decimal("50000"), Decimal("1.5")),
-        (Decimal("49999"), Decimal("2.0")),
+        (Decimal(50000), Decimal("1.5")),
+        (Decimal(49999), Decimal("2.0")),
     )
     asks = (
-        (Decimal("50001"), Decimal("0.8")),
-        (Decimal("50002"), Decimal("1.2")),
+        (Decimal(50001), Decimal("0.8")),
+        (Decimal(50002), Decimal("1.2")),
     )
     event = OrderBookUpdateEvent(
         symbol="BTCUSDT",
@@ -173,9 +173,9 @@ def test_order_book_update_event_creation() -> None:
     )
     assert event.symbol == "BTCUSDT"
     assert len(event.bids) == 2
-    assert event.bids[0] == (Decimal("50000"), Decimal("1.5"))
+    assert event.bids[0] == (Decimal(50000), Decimal("1.5"))
     assert len(event.asks) == 2
-    assert event.asks[1] == (Decimal("50002"), Decimal("1.2"))
+    assert event.asks[1] == (Decimal(50002), Decimal("1.2"))
     assert event.last_update_id == 42
 
 
@@ -186,16 +186,16 @@ def test_events_have_unique_event_ids() -> None:
     """Two independently created events must have distinct event_ids."""
     e1 = MarketTickEvent(
         symbol="BTCUSDT",
-        price=Decimal("1"),
-        quantity=Decimal("1"),
+        price=Decimal(1),
+        quantity=Decimal(1),
         is_buyer_maker=False,
         trade_id=1,
         timestamp_ms=1,
     )
     e2 = MarketTickEvent(
         symbol="BTCUSDT",
-        price=Decimal("1"),
-        quantity=Decimal("1"),
+        price=Decimal(1),
+        quantity=Decimal(1),
         is_buyer_maker=False,
         trade_id=2,
         timestamp_ms=2,

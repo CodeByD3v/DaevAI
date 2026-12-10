@@ -64,7 +64,7 @@ def _candle_event(**overrides) -> CandleClosedEvent:
         "timestamp_ms": 1_700_000_003_600_000,
     }
     defaults.update(overrides)
-    return CandleClosedEvent(**defaults)
+    return CandleClosedEvent(**defaults)  # type: ignore[arg-type]
 
 
 class TestSchemaCreatesOnSqlite:

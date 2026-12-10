@@ -42,7 +42,7 @@ def _candle_event(**overrides) -> CandleClosedEvent:
         "volume": Decimal(1), "quote_volume": Decimal(1), "trade_count": 1, "timestamp_ms": 1000,
     }
     defaults.update(overrides)
-    return CandleClosedEvent(**defaults)
+    return CandleClosedEvent(**defaults)  # type: ignore[arg-type]
 
 
 def _tick_event(**overrides) -> MarketTickEvent:
@@ -51,7 +51,7 @@ def _tick_event(**overrides) -> MarketTickEvent:
         "is_buyer_maker": True, "trade_id": 1, "timestamp_ms": 1000,
     }
     defaults.update(overrides)
-    return MarketTickEvent(**defaults)
+    return MarketTickEvent(**defaults)  # type: ignore[arg-type]
 
 
 def _funding_event(**overrides) -> FundingRateEvent:
@@ -60,7 +60,7 @@ def _funding_event(**overrides) -> FundingRateEvent:
         "funding_time_ms": 1000, "next_funding_time_ms": 2000, "timestamp_ms": 1000,
     }
     defaults.update(overrides)
-    return FundingRateEvent(**defaults)
+    return FundingRateEvent(**defaults)  # type: ignore[arg-type]
 
 
 def _oi_event(**overrides) -> OpenInterestEvent:
@@ -69,7 +69,7 @@ def _oi_event(**overrides) -> OpenInterestEvent:
         "open_interest_value": Decimal(1), "timestamp_ms": 1000,
     }
     defaults.update(overrides)
-    return OpenInterestEvent(**defaults)
+    return OpenInterestEvent(**defaults)  # type: ignore[arg-type]
 
 
 @pytest.fixture()
@@ -78,7 +78,7 @@ def service(monkeypatch: pytest.MonkeyPatch) -> ps.StorageService:
     monkeypatch.setattr(ps.repository, "upsert_trades", AsyncMock(return_value=0))
     monkeypatch.setattr(ps.repository, "upsert_funding_rates", AsyncMock(return_value=0))
     monkeypatch.setattr(ps.repository, "upsert_open_interest", AsyncMock(return_value=0))
-    return ps.StorageService(EventBus(), _FakeDatabase(), max_buffer_size=3)
+    return ps.StorageService(EventBus(), _FakeDatabase(), max_buffer_size=3)  # type: ignore[arg-type]
 
 
 class TestEventHandlersBuffer:
@@ -102,7 +102,7 @@ class TestEventHandlersBuffer:
 class TestFlush:
     async def test_empty_flush_does_not_open_a_session(self, service: ps.StorageService) -> None:
         await service.flush()
-        assert service._database.session_entries == 0
+        assert service._database.session_entries == 0  # type: ignore[attr-defined]
 
     async def test_flush_calls_upsert_with_buffered_events_and_clears_buffer(self, service: ps.StorageService) -> None:
         await service._on_candle_closed(_candle_event())
@@ -110,18 +110,18 @@ class TestFlush:
 
         await service.flush()
 
-        ps.repository.upsert_candles.assert_awaited_once()
-        _, called_batch = ps.repository.upsert_candles.call_args.args
+        ps.repository.upsert_candles.assert_awaited_once()  # type: ignore[attr-defined]
+        _, called_batch = ps.repository.upsert_candles.call_args.args  # type: ignore[attr-defined]
         assert len(called_batch) == 2
         assert service._candles == []  # drained
 
     async def test_flush_is_a_noop_second_time_with_nothing_new(self, service: ps.StorageService) -> None:
         await service._on_candle_closed(_candle_event())
         await service.flush()
-        ps.repository.upsert_candles.reset_mock()
+        ps.repository.upsert_candles.reset_mock()  # type: ignore[attr-defined]
 
         await service.flush()
-        ps.repository.upsert_candles.assert_not_called()
+        ps.repository.upsert_candles.assert_not_called()  # type: ignore[attr-defined]
 
     async def test_threshold_triggers_immediate_flush(self, service: ps.StorageService) -> None:
         # max_buffer_size=3 in the fixture
@@ -130,10 +130,10 @@ class TestFlush:
 
         # The threshold-triggered flush should have already drained the buffer.
         assert service._trades == []
-        ps.repository.upsert_trades.assert_awaited_once()
+        ps.repository.upsert_trades.assert_awaited_once()  # type: ignore[attr-defined]
 
     async def test_flush_failure_is_logged_and_swallowed_not_raised(self, service: ps.StorageService) -> None:
-        ps.repository.upsert_candles.side_effect = RuntimeError("db unreachable")
+        ps.repository.upsert_candles.side_effect = RuntimeError("db unreachable")  # type: ignore[attr-defined]
         await service._on_candle_closed(_candle_event())
 
         await service.flush()  # must not raise
@@ -159,7 +159,7 @@ class TestHealth:
     async def test_unhealthy_after_flush_error(self, service: ps.StorageService) -> None:
         await service.start()
         try:
-            ps.repository.upsert_candles.side_effect = RuntimeError("boom")
+            ps.repository.upsert_candles.side_effect = RuntimeError("boom")  # type: ignore[attr-defined]
             await service._on_candle_closed(_candle_event())
             await service.flush()
 
@@ -176,7 +176,7 @@ class TestStopFlushesRemainingBuffer:
         await service._on_candle_closed(_candle_event())
         await service.stop()
 
-        ps.repository.upsert_candles.assert_awaited_once()
+        ps.repository.upsert_candles.assert_awaited_once()  # type: ignore[attr-defined]
 
 
 class TestFlushIsolatesTables:
@@ -192,21 +192,21 @@ class TestFlushIsolatesTables:
         await service._on_open_interest(_oi_event())
 
     async def test_failing_table_does_not_block_the_others(self, service: ps.StorageService) -> None:
-        ps.repository.upsert_open_interest.side_effect = RuntimeError("numeric field overflow")
+        ps.repository.upsert_open_interest.side_effect = RuntimeError("numeric field overflow")  # type: ignore[attr-defined]
         await self._load_all(service)
 
         await service.flush()
 
-        ps.repository.upsert_candles.assert_awaited_once()
-        ps.repository.upsert_trades.assert_awaited_once()
-        ps.repository.upsert_funding_rates.assert_awaited_once()
-        ps.repository.upsert_open_interest.assert_awaited_once()  # attempted, failed
+        ps.repository.upsert_candles.assert_awaited_once()  # type: ignore[attr-defined]
+        ps.repository.upsert_trades.assert_awaited_once()  # type: ignore[attr-defined]
+        ps.repository.upsert_funding_rates.assert_awaited_once()  # type: ignore[attr-defined]
+        ps.repository.upsert_open_interest.assert_awaited_once()  # type: ignore[attr-defined]  # attempted, failed
         assert set(service._last_flush_counts) == {"candles", "trades", "funding_rates"}
 
     async def test_error_names_the_failing_table_and_health_reports_it(self, service: ps.StorageService) -> None:
         await service.start()
         try:
-            ps.repository.upsert_open_interest.side_effect = RuntimeError("numeric field overflow")
+            ps.repository.upsert_open_interest.side_effect = RuntimeError("numeric field overflow")  # type: ignore[attr-defined]
             await self._load_all(service)
             await service.flush()
 
@@ -219,18 +219,18 @@ class TestFlushIsolatesTables:
             await service.stop()
 
     async def test_error_clears_when_that_table_next_succeeds(self, service: ps.StorageService) -> None:
-        ps.repository.upsert_open_interest.side_effect = RuntimeError("boom")
+        ps.repository.upsert_open_interest.side_effect = RuntimeError("boom")  # type: ignore[attr-defined]
         await service._on_open_interest(_oi_event())
         await service.flush()
         assert service._last_flush_error is not None
 
-        ps.repository.upsert_open_interest.side_effect = None
+        ps.repository.upsert_open_interest.side_effect = None  # type: ignore[attr-defined]
         await service._on_open_interest(_oi_event(timestamp_ms=2000))
         await service.flush()
         assert service._last_flush_error is None
 
     async def test_unrelated_table_success_does_not_clear_another_tables_error(self, service: ps.StorageService) -> None:
-        ps.repository.upsert_open_interest.side_effect = RuntimeError("boom")
+        ps.repository.upsert_open_interest.side_effect = RuntimeError("boom")  # type: ignore[attr-defined]
         await service._on_open_interest(_oi_event())
         await service.flush()
 
@@ -240,6 +240,6 @@ class TestFlushIsolatesTables:
 
     async def test_each_table_gets_its_own_session(self, service: ps.StorageService) -> None:
         await self._load_all(service)
-        before = service._database.session_entries
+        before = service._database.session_entries  # type: ignore[attr-defined]
         await service.flush()
-        assert service._database.session_entries - before == 4  # candles, trades, funding, oi
+        assert service._database.session_entries - before == 4  # type: ignore[attr-defined]  # candles, trades, funding, oi

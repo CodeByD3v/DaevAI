@@ -153,7 +153,7 @@ class BinanceRestClient:
                         self._circuit.record_failure()
                         raise MarketDataError(f"Binance {resp.status}: {body[:200]}")
 
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            except (TimeoutError, aiohttp.ClientError) as exc:
                 last_exc = MarketDataError(f"network error calling {path}: {exc}")
                 self._circuit.record_failure()
 

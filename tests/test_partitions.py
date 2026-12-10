@@ -4,7 +4,7 @@ exercised only against real Postgres -- see docs/ROADMAP.md Phase 2)."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import pairwise
 
 from storage.partitions import (
@@ -29,19 +29,19 @@ class TestMonthBoundsMs:
             assert end_ms == next_start_ms
 
     def test_suffix_format(self) -> None:
-        anchor = datetime(2026, 3, 15, tzinfo=timezone.utc)
+        anchor = datetime(2026, 3, 15, tzinfo=UTC)
         bounds = month_bounds_ms(months_back=0, months_ahead=0, anchor=anchor)
         assert bounds[0][2] == "2026_03"
 
     def test_each_bound_covers_the_right_number_of_days(self) -> None:
-        anchor = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        anchor = datetime(2026, 1, 1, tzinfo=UTC)
         bounds = month_bounds_ms(months_back=0, months_ahead=3, anchor=anchor)
         for start_ms, end_ms, suffix in bounds:
             year, month = (int(p) for p in suffix.split("_"))
             assert _days_in_bound(start_ms, end_ms) == _expected_days(year, month)
 
     def test_handles_december_year_rollover(self) -> None:
-        anchor = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        anchor = datetime(2026, 12, 10, tzinfo=UTC)
         bounds = month_bounds_ms(months_back=0, months_ahead=1, anchor=anchor)
         suffixes = [b[2] for b in bounds]
         assert suffixes == ["2026_12", "2027_01"]
@@ -62,7 +62,7 @@ class TestDdlHelpers:
 
 class TestMonthBoundsBetween:
     def _ms(self, y, m, d=1):
-        return int(datetime(y, m, d, tzinfo=timezone.utc).timestamp() * 1000)
+        return int(datetime(y, m, d, tzinfo=UTC).timestamp() * 1000)
 
     def test_covers_every_month_across_years(self) -> None:
         # Regression: backfilling years of history needs partitions far
@@ -94,8 +94,8 @@ class TestEnsurePartitionsCovering:
 
         monkeypatch.setattr(partitions, "list_partitions", _none)
         session = AsyncMock()
-        start = int(datetime(2025, 11, 5, tzinfo=timezone.utc).timestamp() * 1000)
-        end = int(datetime(2026, 2, 5, tzinfo=timezone.utc).timestamp() * 1000)
+        start = int(datetime(2025, 11, 5, tzinfo=UTC).timestamp() * 1000)
+        end = int(datetime(2026, 2, 5, tzinfo=UTC).timestamp() * 1000)
         n = await ensure_partitions_covering(session, table="candles", start_ms=start, end_ms=end)
         assert n == 4 and session.execute.await_count == 4
         sql = " ".join(str(c.args[0]) for c in session.execute.await_args_list)

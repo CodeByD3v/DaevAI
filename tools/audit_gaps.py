@@ -36,7 +36,7 @@ import asyncio
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 
@@ -165,18 +165,18 @@ def repair_command(timeframe: str, incidents: list[Incident]) -> str | None:
     if not incidents:
         return None
     earliest = min(i.first_ms for i in incidents)
-    start_day = datetime.fromtimestamp(earliest / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    start_day = datetime.fromtimestamp(earliest / 1000, tz=UTC).strftime("%Y-%m-%d")
     symbols = sorted({s for i in incidents for s in i.symbols})
     sym_arg = ",".join(symbols) if len(symbols) <= 20 else "all"
     return f"python tools/backfill_history.py --symbols {sym_arg} --timeframe {timeframe} --start {start_day}"
 
 
 def fmt_ms(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).strftime("%Y-%m-%d %H:%M")
 
 
 def _parse_day(value: str) -> int:
-    return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
+    return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000)
 
 
 # ── database access ──────────────────────────────────────────────────────────
