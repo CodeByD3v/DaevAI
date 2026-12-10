@@ -123,7 +123,7 @@ class TestUpsertSql:
                 captured.append(stmt)
 
         n = await repository.upsert_symbols(  # type: ignore[arg-type]
-            _Session(), [SymbolsRefreshedEvent(symbols=syms, timestamp_ms=1)],
+            _Session(), [SymbolsRefreshedEvent(symbols=syms, timestamp_ms=1)],  # type: ignore[arg-type]
         )
         assert n == 1200 and len(captured) == 3  # 500 + 500 + 200
 
@@ -155,7 +155,7 @@ def service(monkeypatch) -> ps.StorageService:
     for name in ("upsert_candles", "upsert_trades", "upsert_funding_rates",
                  "upsert_open_interest", "upsert_mark_prices", "upsert_symbols"):
         monkeypatch.setattr(ps.repository, name, AsyncMock(return_value=0))
-    return ps.StorageService(EventBus(), _FakeDatabase())
+    return ps.StorageService(EventBus(), _FakeDatabase())  # type: ignore[arg-type]
 
 
 class TestStorageService:
@@ -163,7 +163,7 @@ class TestStorageService:
         ev = SymbolsRefreshedEvent(symbols=(_sym(),), timestamp_ms=1)
         await service._on_symbols_refreshed(ev)
         await service.flush()
-        ps.repository.upsert_symbols.assert_awaited_once()
+        ps.repository.upsert_symbols.assert_awaited_once()  # type: ignore[attr-defined]
         assert service._last_flush_counts == {"symbols": 1}
 
     async def test_newer_snapshot_replaces_an_unflushed_older_one(self, service) -> None:
@@ -171,22 +171,22 @@ class TestStorageService:
         await service._on_symbols_refreshed(SymbolsRefreshedEvent(symbols=(_sym("B"),), timestamp_ms=2))
         assert len(service._symbols) == 1
         await service.flush()
-        _, batch = ps.repository.upsert_symbols.call_args.args
+        _, batch = ps.repository.upsert_symbols.call_args.args  # type: ignore[attr-defined]
         assert [e.timestamp_ms for e in batch] == [2]
 
     async def test_symbols_failure_does_not_block_other_tables(self, service) -> None:
         from tests.test_persistence_service import _tick_event
 
-        ps.repository.upsert_symbols.side_effect = RuntimeError("boom")
+        ps.repository.upsert_symbols.side_effect = RuntimeError("boom")  # type: ignore[attr-defined]
         await service._on_market_tick(_tick_event())
         await service._on_symbols_refreshed(SymbolsRefreshedEvent(symbols=(_sym(),), timestamp_ms=1))
         await service.flush()
-        ps.repository.upsert_trades.assert_awaited_once()
+        ps.repository.upsert_trades.assert_awaited_once()  # type: ignore[attr-defined]
         assert "symbols: boom" in (service._last_flush_error or "")
 
     async def test_subscribes_on_start(self, monkeypatch) -> None:
         bus = EventBus()
-        svc = ps.StorageService(bus, _FakeDatabase())
+        svc = ps.StorageService(bus, _FakeDatabase())  # type: ignore[arg-type]
         await svc.start()
         try:
             await bus.publish(SymbolsRefreshedEvent(symbols=(_sym(),), timestamp_ms=1))

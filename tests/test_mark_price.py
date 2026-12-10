@@ -297,7 +297,7 @@ def _mark_event(**overrides) -> MarkPriceUpdateEvent:
     d = {"symbol": "BTCUSDT", "mark_price": Decimal(100), "index_price": Decimal(99),
          "estimated_settle_price": Decimal(100), "timestamp_ms": 1000}
     d.update(overrides)
-    return MarkPriceUpdateEvent(**d)
+    return MarkPriceUpdateEvent(**d)  # type: ignore[arg-type]
 
 
 class _FakeDb:
@@ -319,8 +319,8 @@ class TestStorageServiceMarkPrices:
         await storage._on_mark_price_update(_mark_event())
         await storage._on_mark_price_update(_mark_event(timestamp_ms=2000))
         await storage.flush()
-        ps.repository.upsert_mark_prices.assert_awaited_once()
-        assert len(ps.repository.upsert_mark_prices.call_args.args[1]) == 2
+        ps.repository.upsert_mark_prices.assert_awaited_once()  # type: ignore[attr-defined]
+        assert len(ps.repository.upsert_mark_prices.call_args.args[1]) == 2  # type: ignore[attr-defined]
         assert storage._mark_prices == []
 
     async def test_mark_prices_alone_trigger_a_flush(self, storage) -> None:
@@ -328,7 +328,7 @@ class TestStorageServiceMarkPrices:
         # include mark_prices, or a mark-price-only buffer never persists
         await storage._on_mark_price_update(_mark_event())
         await storage.flush()
-        ps.repository.upsert_mark_prices.assert_awaited_once()
+        ps.repository.upsert_mark_prices.assert_awaited_once()  # type: ignore[attr-defined]
 
     async def test_threshold_flush(self, storage) -> None:
         for i in range(3):

@@ -71,7 +71,7 @@ class Runtime:
             try:
                 await service.stop()
                 log.info("service.stopped", service=name)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 # A failure to stop one service must not prevent the others
                 # from being given a chance to shut down cleanly too.
                 log.error("service.stop_failed", service=name)

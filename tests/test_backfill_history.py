@@ -271,7 +271,7 @@ class TestBackfillAgainstRealPostgres:
             fake = self._FakeBinance(forming_open)
 
             # 1. simulate live data already present
-            await _backfill_symbol(fake, db, symbol="ZZBACKFILL", timeframe="1m",
+            await _backfill_symbol(fake, db, symbol="ZZBACKFILL", timeframe="1m",  # type: ignore[arg-type]
                                    start_ms=live_first, end_ms=now)
             async with db.session() as session:
                 stored = await repository.get_candle_time_range(session, symbol="ZZBACKFILL", timeframe="1m")
@@ -282,7 +282,7 @@ class TestBackfillAgainstRealPostgres:
             assert windows[0] == (window_start, live_first - 1)
             fake.calls.clear()
             for lo, hi in windows:
-                await _backfill_symbol(fake, db, symbol="ZZBACKFILL", timeframe="1m", start_ms=lo, end_ms=hi)
+                await _backfill_symbol(fake, db, symbol="ZZBACKFILL", timeframe="1m", start_ms=lo, end_ms=hi)  # type: ignore[arg-type]
             assert all(hi < live_first or lo > newest_closed for lo, hi in fake.calls)
 
             first_bar, last_bar, expected = expected_bar_count(window_start, now, BAR)

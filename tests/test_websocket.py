@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
 from core.events import EventBus
 from market.events import CandleClosedEvent, CandleUpdateEvent, MarketTickEvent
 from market.websocket import WebSocketManager, _ConnectionGroup
-
 
 # ── Mock EventBus ────────────────────────────────────────────────────────────
 
@@ -22,7 +21,7 @@ class MockEventBus:
     def __init__(self) -> None:
         self.events: list = []
 
-    async def publish(self, event) -> None:  # noqa: ANN001
+    async def publish(self, event) -> None:
         self.events.append(event)
 
 
@@ -484,7 +483,7 @@ class TestReconnectStaleGroups:
         )
 
         with patch.object(_ConnectionGroup, "stop", new=AsyncMock()) as mock_stop, \
-             patch.object(_ConnectionGroup, "start", new=lambda self: None) as mock_start:
+             patch.object(_ConnectionGroup, "start", new=lambda self: None):
             await group.force_reconnect()
 
         mock_stop.assert_awaited_once()

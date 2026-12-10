@@ -9,9 +9,9 @@ import pytest
 
 from core.exceptions import MarketDataError, RateLimitError
 from market.rest_client import (
-    BinanceRestClient,
     MAINNET_BASE_URL,
     TESTNET_BASE_URL,
+    BinanceRestClient,
 )
 
 
@@ -171,9 +171,11 @@ async def test_get_429_exhausted(client: BinanceRestClient) -> None:
     mock_get.__aexit__ = AsyncMock(return_value=None)
 
     # All retries fail with 429 (max_retries = 2, so 3 attempts total)
-    with patch.object(client._session, "get", return_value=mock_get):
-        with pytest.raises(RateLimitError, match="Binance rate limit hit"):
-            await client.get("/fapi/v1/ping")
+    with (
+        patch.object(client._session, "get", return_value=mock_get),
+        pytest.raises(RateLimitError, match="Binance rate limit hit"),
+    ):
+        await client.get("/fapi/v1/ping")
 
     await client.stop()
 
@@ -211,9 +213,11 @@ async def test_get_5xx_retries_and_recovers(client: BinanceRestClient) -> None:
 async def test_get_network_error_retries_and_exhausts(client: BinanceRestClient) -> None:
     await client.start()
 
-    with patch.object(client._session, "get", side_effect=aiohttp.ClientError("connection refused")):
-        with pytest.raises(MarketDataError, match="network error calling"):
-            await client.get("/fapi/v1/ping")
+    with (
+        patch.object(client._session, "get", side_effect=aiohttp.ClientError("connection refused")),
+        pytest.raises(MarketDataError, match="network error calling"),
+    ):
+        await client.get("/fapi/v1/ping")
 
     await client.stop()
 

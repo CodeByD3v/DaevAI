@@ -16,17 +16,16 @@ import sys
 from logging.config import fileConfig
 from pathlib import Path
 
+from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import create_async_engine
-
-from alembic import context
 
 # Make the project root importable (this file lives in storage/migrations/).
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from core.config import get_config  # noqa: E402
-from core.database import Base  # noqa: E402
-import storage.models  # noqa: E402,F401  -- ensures models are registered on Base.metadata
+import storage.models  # noqa: F401  -- ensures models are registered on Base.metadata
+from core.config import get_config
+from core.database import Base
 
 config = context.config
 

@@ -122,7 +122,7 @@ class TestRetentionJob:
         return ps.StorageService(EventBus(), _FakeDb(), trades_retention_days=days, clock_ms=clock)
 
     async def test_cutoff_is_now_minus_n_days_and_only_trades_are_touched(self, monkeypatch) -> None:
-        seen = {}
+        seen = {}  # type: ignore[var-annotated]
 
         async def fake_drop(session, *, table, cutoff_ms, now_ms=None):
             seen.update(table=table, cutoff_ms=cutoff_ms, now_ms=now_ms)
@@ -147,7 +147,7 @@ class TestRetentionJob:
 
     async def test_job_is_only_scheduled_when_retention_is_enabled(self) -> None:
         for days, expected in ((0, False), (14, True)):
-            svc = ps.StorageService(EventBus(), _FakeDb(), trades_retention_days=days)
+            svc = ps.StorageService(EventBus(), _FakeDb(), trades_retention_days=days)  # type: ignore[arg-type]
             await svc.start()
             try:
                 names = [j.name for j in svc._scheduler._jobs]

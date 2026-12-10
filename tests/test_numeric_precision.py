@@ -60,11 +60,11 @@ class TestOrmPrecision:
         for table, names in cols.items():
             for name in names:
                 t = Base.metadata.tables[table].columns[name].type
-                assert (t.precision, t.scale) == (38, 10), f"{table}.{name} is {t.precision},{t.scale}"
+                assert (t.precision, t.scale) == (38, 10), f"{table}.{name} is {t.precision},{t.scale}"  # type: ignore[attr-defined]
 
     def test_funding_rate_stays_narrow(self) -> None:
         t = Base.metadata.tables["funding_rates"].columns["funding_rate"].type
-        assert (t.precision, t.scale) == (12, 10)
+        assert (t.precision, t.scale) == (12, 10)  # type: ignore[attr-defined]
 
     def test_ddl_renders_38_10_for_postgres(self) -> None:
         ddl = str(CreateTable(Base.metadata.tables["open_interest"]).compile(dialect=postgresql.dialect()))

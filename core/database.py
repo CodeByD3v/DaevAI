@@ -84,7 +84,7 @@ class Database:
             async with self._engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
             return HealthStatus(name="database", healthy=True)
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - a health probe reports any failure
             return HealthStatus(name="database", healthy=False, detail=str(exc))
 
     async def ready(self) -> bool:

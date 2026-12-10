@@ -168,7 +168,7 @@ async def main() -> None:
         "confirmed receiving" if got_new_data else "NO DATA RECEIVED",
     ))
 
-    print(f"\n[4/5] Confirming untouched symbols kept working the whole time...")
+    print("\n[4/5] Confirming untouched symbols kept working the whole time...")
     for symbol in ("BTCUSDT", "SOLUSDT"):
         ok = recorder.counts[symbol] > 0
         results.append((
@@ -177,7 +177,7 @@ async def main() -> None:
             f"{recorder.counts[symbol]} total messages",
         ))
 
-    print(f"\n[5/5] Shutting down cleanly...")
+    print("\n[5/5] Shutting down cleanly...")
     await manager.stop()
     results.append(("clean shutdown completed", True, "stop() returned without error"))
 

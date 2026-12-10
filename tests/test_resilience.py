@@ -7,7 +7,6 @@ token consumption, refill behaviour, and capacity validation.
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +17,6 @@ from core.resilience import (
     CircuitState,
     TokenBucketRateLimiter,
 )
-
 
 # ============================================================================
 # CircuitBreaker
@@ -192,7 +190,7 @@ class TestTokenBucketAcquire:
         # We give it a generous timeout but expect it to finish much sooner.
         try:
             await asyncio.wait_for(acquired.wait(), timeout=2.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pytest.fail("acquire() did not unblock within the expected time")
         finally:
             if not task.done():
