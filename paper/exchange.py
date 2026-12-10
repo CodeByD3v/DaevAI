@@ -272,7 +272,7 @@ class PaperExchange:
         for symbol in list(self.ledger.positions):
             pos = self.ledger.positions[symbol]
             mark = self._marks.get(symbol, pos.entry_price)
-            await self._exit_position(pos, mark, self.config.taker_fee, True, reason, now)
+            await self._exit_position(pos, mark, self.config.taker_fee, True, reason, now, trigger_mark=mark)
             closed += 1
         log.warning("paper_exchange.flattened", reason=reason, positions=closed)
         return closed
@@ -405,7 +405,7 @@ class PaperExchange:
             cumulative_quantity=order.filled, order_quantity=order.quantity, reduce_only=order.reduce_only,
         ))
         if trade is not None:
-            await self._publish_closed(trade, ts_ms)
+            await self._publish_closed(trade, ts_ms, trigger_mark=price)
         await self._persist()
 
     async def _check_protection(self, pos: LedgerPosition, price: Decimal, ts_ms: int) -> None:
@@ -418,7 +418,7 @@ class PaperExchange:
                 trade = self.ledger.liquidate(pos.symbol, liq, ts_ms)
                 self._mark_ledger_dirty()
                 self._cancel_pending(pos.symbol, ts_ms)
-                await self._publish_closed(trade, ts_ms)
+                await self._publish_closed(trade, ts_ms, trigger_mark=price)
                 await self._persist()
                 return
             # Not liquidated, and the stop (if any) lies beyond the liquidation price so it can never
@@ -427,7 +427,7 @@ class PaperExchange:
             assert pos.stop_loss is not None
             # A protective stop wins even while a manual/expiry exit is still in flight.
             if s * (price - pos.stop_loss) <= 0:
-                await self._exit_position(pos, price, self.config.taker_fee, True, STOP, ts_ms)
+                await self._exit_position(pos, price, self.config.taker_fee, True, STOP, ts_ms, trigger_mark=price)
                 return
         if pos.symbol in self._specs and any(o.reduce_only for o in self._pending.get(pos.symbol, [])):
             return                                   # an exit order is already on its way
@@ -436,10 +436,13 @@ class PaperExchange:
         if pos.take_profit is not None:
             through = s * (price - pos.take_profit)
             if through > 0 or (through == 0 and not self.config.target_must_trade_through):
-                await self._exit_position(pos, pos.take_profit, self.config.maker_fee, False, TARGET, ts_ms)
+                await self._exit_position(
+                    pos, pos.take_profit, self.config.maker_fee, False, TARGET, ts_ms, trigger_mark=price,
+                )
 
     async def _exit_position(
         self, pos: LedgerPosition, raw_price: Decimal, fee_rate: Decimal, slip: bool, reason: str, ts_ms: int,
+        trigger_mark: Decimal | None = None,
     ) -> None:
         spec = self._specs.get(pos.symbol)
         tick = spec.tick_size if spec else _ZERO
@@ -460,7 +463,7 @@ class PaperExchange:
             order_quantity=qty, reduce_only=True,
         ))
         if trade is not None:
-            await self._publish_closed(trade, ts_ms)
+            await self._publish_closed(trade, ts_ms, trigger_mark=trigger_mark)
         await self._persist()
 
     # ── helpers ─────────────────────────────────────────────────────────────
@@ -549,8 +552,19 @@ class PaperExchange:
     async def _publish(self, event: Event) -> None:
         await self._bus.publish(event)
 
-    async def _publish_closed(self, trade: ClosedTrade, ts_ms: int) -> None:
+    async def _publish_closed(self, trade: ClosedTrade, ts_ms: int, trigger_mark: Decimal | None = None) -> None:
         self.stats["positions_closed"] += 1
+        # Audit trail: the mark price that caused this close, so any paper exit can be reconciled
+        # against stored prices afterwards. Marks are sampled sparsely in the database.
+        log.info(
+            "paper_exchange.position_closed", symbol=trade.symbol, reason=trade.reason, tag=trade.tag,
+            direction=trade.direction.value, quantity=str(trade.quantity), entry_price=str(trade.entry_price),
+            exit_price=str(trade.exit_price), trigger_mark=None if trigger_mark is None else str(trigger_mark),
+            trigger_ts_ms=ts_ms, stop_loss=None if trade.stop_loss is None else str(trade.stop_loss),
+            take_profit=None if trade.take_profit is None else str(trade.take_profit),
+            net_pnl=str(trade.net_pnl), fees=str(trade.fees), funding=str(trade.funding),
+            balance_after=str(self.ledger.balance),
+        )
         await self._publish(PositionClosedEvent(
             timestamp_ms=ts_ms, correlation_id=trade.tag or trade.symbol, symbol=trade.symbol,
             direction=trade.direction, quantity=trade.quantity, entry_price=trade.entry_price,

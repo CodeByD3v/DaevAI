@@ -444,3 +444,33 @@ async def test_failed_state_save_is_flagged_not_hidden():
     assert ex.persist_ok
     await open_long(ex, clock)
     assert not ex.persist_ok
+
+
+async def test_every_close_logs_the_triggering_mark_for_reconciliation():
+    from structlog.testing import capture_logs
+
+    # Stop: the exit trigger is the mark that crossed it, not the slipped fill price.
+    ex, _, clock = make(cfg(slippage=D("0.001")))
+    await open_long(ex, clock)
+    with capture_logs() as logs:
+        await px(ex, "94", clock.t + 10)
+    [stop] = [e for e in logs if e["event"] == "paper_exchange.position_closed"]
+    assert stop["reason"] == STOP and stop["tag"] == "o1" and stop["symbol"] == "AAAUSDT"
+    assert stop["trigger_mark"] == "94" and stop["exit_price"] == "93.90" and stop["trigger_ts_ms"] == clock.t + 10
+    assert stop["stop_loss"] == "95" and stop["take_profit"] == "110" and stop["balance_after"] == str(ex.ledger.balance)
+
+    # Target: filled at the target price, but the log keeps the mark that passed through it.
+    ex, _, clock = make()
+    await open_long(ex, clock)
+    with capture_logs() as logs:
+        await px(ex, "110.01", clock.t + 6)
+    [target] = [e for e in logs if e["event"] == "paper_exchange.position_closed"]
+    assert target["reason"] == TARGET and target["exit_price"] == "110" and target["trigger_mark"] == "110.01"
+
+    # Kill switch: closed at the last mark.
+    ex, _, clock = make()
+    await open_long(ex, clock)
+    with capture_logs() as logs:
+        await ex.flatten_all()
+    [flat] = [e for e in logs if e["event"] == "paper_exchange.position_closed"]
+    assert flat["reason"] == KILL_SWITCH and flat["trigger_mark"] == "100"
