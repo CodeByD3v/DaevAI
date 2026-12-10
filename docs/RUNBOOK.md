@@ -653,7 +653,7 @@ before the migration, and paper warm-up is read only at service start.
    change, start a new checkpoint. Run the paper-warmup backfill with the collector running,
    `--max-request-weight` and a checkpoint; repeat the same command to resume.
 4. **Verify current trailing coverage.** After the backfill, check the report's
-   insufficient-warm-up list and `deavai-status`: each symbol intended to trade needs the
+   insufficient-warm-up list and `daevai-status`: each symbol intended to trade needs the
    minimum trailing contiguous `COMPLETE` bars, running through the latest closed bar (the
    live collector supplies bars after the cutoff). Live collection also rebuilds this
    history on its own: once a running symbol has accumulated the minimum clean bars its
@@ -662,7 +662,7 @@ before the migration, and paper warm-up is read only at service start.
    restart would load and the running service would not already have, and only at a planned
    4h boundary (+5 min). If coverage is not verified, do not restart: resume the backfill
    with a new cutoff and checkpoint, or wait for live bars.
-6. Verify with `deavai-status` and the first recovery report.
+6. Verify with `daevai-status` and the first recovery report.
 
 A runtime socket gap leaves that symbol's `PAPER_TIMEFRAME` bar `INCOMPLETE`, and there
 is no live repair. The symbol's entries resume after a repair backfill plus the restart
@@ -671,7 +671,7 @@ default; 4.5 days if the deployment uses `4h`). Before the migration, do not loo
 `quality` values: the column does not exist yet. Use `tools/audit_gaps.py` and the existing
 `stream_gaps` rows (liquidation-stream disconnects only before P0-A) for pre-migration
 reconnect evidence. After activation, count `INCOMPLETE` bars per day from the new
-`quality` column or `deavai-status`. Mark-freshness checks (15 s) assume server clock
+`quality` column or `daevai-status`. Mark-freshness checks (15 s) assume server clock
 sync; confirm `timedatectl` reports NTP synchronized.
 
 ### Deployment activation time and the evaluation epoch
@@ -827,13 +827,13 @@ PGOPTIONS='-c lock_timeout=5s' .venv/bin/alembic upgrade head
 sudo systemctl start daevai
 sudo systemctl status daevai --no-pager
 sudo journalctl -u daevai --since '-30 min' --no-pager | grep -E 'candle_recovery|daevai.ready'
-sudo /usr/local/bin/deavai-status
+sudo /usr/local/bin/daevai-status
 ```
 
 Expected startup logs include `market_service.candle_recovery_complete` or
 `market_service.candle_recovery_partial`. A partial result means the REST budget,
 venue response, or stored coverage left at least one explicit gap; check
-`deavai-status` for per-symbol freshness and recent gap recovery states. Missing and
+`daevai-status` for per-symbol freshness and recent gap recovery states. Missing and
 legacy `UNKNOWN` candles remain unusable for paper decisions and backtests. The
 startup recovery cap is 1,000 Binance request-weight units, with 250 reserved for
 the post-socket handoff and the remainder shared with the initial pass. New paper
