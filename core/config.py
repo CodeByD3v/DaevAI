@@ -131,7 +131,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: str = "json"
 
-    # -- Risk limits (Phase 5+, but validated here so bad values fail at boot) --
+    # -- Reserved Phase 5 risk settings (validated at boot, unused by paper sizing) --
     max_risk_per_trade_pct: Decimal = Decimal("1.0")
     max_daily_loss_pct: Decimal = Decimal("3.0")
     max_concurrent_positions: int = 5
@@ -265,6 +265,9 @@ class Settings(BaseSettings):
             "binance_execution_key": "set" if self.binance_execution_api_key.get_secret_value() else "not set (ok before Phase 6)",
             "database": "set" if (self.postgres_password.get_secret_value() or self.database_url.get_secret_value()) else "MISSING",
             "paper_trading": f"on ({self.paper_timeframe})" if self.paper_trading_enabled else "off",
+            "paper_risk_per_trade": str(self.paper_risk_per_trade),
+            "paper_leverage": str(self.paper_leverage),
+            "paper_max_positions": str(self.paper_max_positions),
             "liquidations": "collected" if self.collect_liquidations else "off",
             "trades_retention": (
                 f"{self.trades_retention_days} days" if self.trades_retention_days else "keep forever"

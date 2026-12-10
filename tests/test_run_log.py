@@ -4,6 +4,7 @@ runs a crashed process left open."""
 from __future__ import annotations
 
 import re
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from core.database import Base
+from core.database import Base, Database
 from storage.models import CollectionRunRecord
 from storage.run_log import END_CLEAN, END_CRASHED, RunLog
 
@@ -21,7 +22,7 @@ _MIGRATION = (
 )
 
 
-class _Db:
+class _Db(Database):
     """Minimal stand-in for core.database.Database over in-memory SQLite."""
 
     def __init__(self, factory) -> None:
@@ -102,6 +103,7 @@ class TestRunLifecycle:
         clock.t = 5_000
         await first.heartbeat()
         # process dies here: stop() never runs, the heartbeat task just vanishes
+        assert first._task is not None
         first._task.cancel()
 
         clock.t = 90_000
@@ -127,6 +129,26 @@ class TestRunLifecycle:
 
 
 class TestNeverBreaksTheApp:
+    async def test_version_probe_runs_off_the_event_loop(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
+        from storage import run_log
+
+        event_loop_thread = threading.get_ident()
+        probe_threads: list[int] = []
+
+        def probe() -> run_log.CodeProvenance:
+            probe_threads.append(threading.get_ident())
+            return run_log.CodeProvenance("unknown")
+
+        monkeypatch.setattr(run_log, "detect_code_provenance", probe)
+        log = RunLog(db, network="mainnet")
+        await log.start()
+        try:
+            assert len(probe_threads) == 1 and probe_threads[0] != event_loop_thread
+            (row,) = await _rows(db)
+            assert row.code_version == "unknown"
+        finally:
+            await log.stop()
+
     async def test_missing_table_is_a_warning_not_an_exception(self) -> None:
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")  # no tables created
         bad = _Db(async_sessionmaker(engine, expire_on_commit=False))
@@ -154,11 +176,11 @@ class TestNeverBreaksTheApp:
 class TestMigrationMatchesOrm:
     def test_migration_declares_every_orm_column(self) -> None:
         sql = _MIGRATION.read_text()
-        for column in CollectionRunRecord.__table__.columns:
+        for column in CollectionRunRecord.__table__.c:
             assert re.search(rf"^\s+{column.name}\s", sql, re.MULTILINE), column.name
 
     def test_primary_key_is_run_id(self) -> None:
-        assert [c.name for c in CollectionRunRecord.__table__.primary_key.columns] == ["run_id"]
+        assert [c.name for c in CollectionRunRecord.__table__.primary_key] == ["run_id"]
         assert "PRIMARY KEY (run_id)" in _MIGRATION.read_text()
 
 

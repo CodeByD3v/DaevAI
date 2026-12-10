@@ -629,7 +629,7 @@ def test_strict_run_reports_only_replayed_symbols_and_all_excluded_is_insufficie
     assert Backtester(cfg(), Scripted({})).run({}).insufficient_data                    # nothing supplied
 
 
-def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict"):
+def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict", issues=None):
     from backtest.data import FundingHistory, ResearchBars
     from backtest.universe import UniverseSelection
     from strategy.base import Bar
@@ -655,11 +655,14 @@ def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict"):
     async def select(db, candidates, name):
         return UniverseSelection(name, list(candidates))
 
-    async def research(*_a, **_k):
-        return ResearchBars(bars=dict(bars), coverage={}, excluded={})
+    async def research(*_a, symbols, **_k):
+        return ResearchBars(bars={symbol: bars[symbol] for symbol in symbols}, coverage={}, excluded={})
 
     async def funding(db, symbols, s, e, *, allow_snapshot_fallback=False):
-        return FundingHistory({k: list(v) for k, v in settlements.items()}, issues={})
+        return FundingHistory({k: list(v) for k, v in settlements.items()}, issues=issues or {})
+
+    async def schema(db):
+        return ["d7e2b4f9a601"]
 
     monkeypatch.setattr(rb, "Database", FakeDb)
     monkeypatch.setattr(rb, "get_config", lambda: SimpleNamespace(resolved_database_url="x"))
@@ -667,6 +670,7 @@ def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict"):
     monkeypatch.setattr(rb, "select_universe", select)
     monkeypatch.setattr(rb, "load_research_bars", research)
     monkeypatch.setattr(rb, "load_funding_history", funding)
+    monkeypatch.setattr(rb, "read_schema_revisions", schema)
     out = tmp_path / "out"
     args = rb.build_parser().parse_args(
         ["--start", "2026-01-01", "--end", "2026-01-04", "--no-warmup", "--funding-mode", mode, "--out", str(out)])
@@ -674,21 +678,70 @@ def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict"):
 
 
 def test_cli_strict_reports_the_replayed_universe_and_benchmark_consistently(monkeypatch, tmp_path):
-    import json as _json
+    import hashlib
+    import json
+    from dataclasses import asdict
 
     from backtest.metrics import buy_and_hold
+    from backtest.models import BacktestConfig
+    from storage.run_log import CodeProvenance
+    from tools import backtest_report
 
     start_ms = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
     good = [Settlement(start_ms + 8 * H * i, 0.0001, EX, 100.0) for i in range(-2, 12)]
     rb, args, out, bars = _cli_setup(monkeypatch, tmp_path, {"AAAUSDT": good})
+    monkeypatch.setattr(backtest_report, "detect_code_provenance", lambda *, full: CodeProvenance("git", "a" * 40, False))
+    args.symbols = "AAAUSDT,BTCUSDT"
+    args.allow_snapshot_funding = True  # explicit flag is overridden by strict mode
     assert asyncio.run(rb.run(args)) == 0
-    m = _json.loads((out / "metrics.json").read_text())
+    m = json.loads((out / "metrics.json").read_text())
     assert m["universe"]["traded"] == 1 and m["universe"]["coverage_qualified"] == 2
     assert set(m["universe"]["funding_excluded"]) == {"BTCUSDT"} and m["replayed_symbols"] == ["AAAUSDT"]
     assert m["coverage_summary"]["qualified_symbols"] == 1 and m["coverage_summary"]["funding_excluded_symbols"] == 1
     assert m["buy_and_hold"] == buy_and_hold({"AAAUSDT": bars["AAAUSDT"]}, start_ms)
     assert m["buy_and_hold"]["btc_pct"] is None                       # the excluded BTC series is not benchmarked
     assert m["symbols"] == 1
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["schema_version"] == 2
+    assert manifest["code_version"] == "a" * 40
+    assert manifest["code_provenance"] == {"source": "git", "revision": "a" * 40, "dirty": False}
+    assert manifest["database_schema_revisions"] == ["d7e2b4f9a601"]
+    assert manifest["runtime"]["python"] and manifest["runtime"]["dependencies"]["SQLAlchemy"]
+    assert datetime.fromisoformat(manifest["started_at_utc"]).tzinfo == UTC
+    assert manifest["configuration"]["backtest"] == asdict(BacktestConfig(funding_mode="strict"))
+    assert manifest["configuration"]["strategy"] == {"identifier": "ema_cross", "parameters": {
+        "fast": 12, "slow": 26, "atr_period": 14, "stop_atr": 2.0, "target_atr": 3.0, "max_bars": 48,
+    }}
+    assert manifest["configuration"]["funding_policy"] == {
+        "mode": "strict", "allow_snapshot_fallback": False, "interval_ms": 8 * H, "assumed_rate_8h": None,
+    }
+    scope = manifest["research_scope"]
+    assert scope["requested_start_ms"] == scope["load_start_ms"] == start_ms
+    assert scope["requested_end_ms_exclusive"] == rb._parse_day("2026-01-04")
+    assert scope["requested_symbols"] == scope["selected_symbols"] == scope["candle_qualified_symbols"] == [
+        "AAAUSDT", "BTCUSDT",
+    ]
+    assert scope["replayed_symbols"] == ["AAAUSDT"]
+    assert scope["funding_exclusions"] == m["universe"]["funding_excluded"]
+    assert scope["funding_source"] == MAIN
+    assert manifest["outcome"] == {"status": "completed", "reason": None, "exit_code": 0}
+    assert manifest["row_counts"] == {
+        "coverage_qualified_candles": 120, "replayed_candles": 60,
+        "funding_observations": len(good), "funding_issue_times": 0,
+    }
+    assert set(manifest["artifacts"]) == {"metrics.json", "coverage.json", "trades.csv", "equity.csv"}
+    for name, integrity in manifest["artifacts"].items():
+        artifact = (out / name).read_bytes()
+        assert integrity == {"sha256": hashlib.sha256(artifact).hexdigest(), "size_bytes": len(artifact)}
+    rerun = tmp_path / "reordered"
+    args.out = str(rerun)
+    args.symbols = "BTCUSDT,AAAUSDT"
+    assert asyncio.run(rb.run(args)) == 0
+    equivalent = json.loads((rerun / "manifest.json").read_text())
+    assert equivalent["run_id"] != manifest["run_id"]
+    for key in ("inputs_sha256", "configuration_sha256", "research_scope_sha256", "universe_symbols_sha256"):
+        assert equivalent[key] == manifest[key]
+    assert equivalent["artifacts"] == manifest["artifacts"]
 
 
 def test_cli_returns_explicit_insufficient_data_when_every_symbol_is_excluded(monkeypatch, tmp_path, capsys):
@@ -699,6 +752,10 @@ def test_cli_returns_explicit_insufficient_data_when_every_symbol_is_excluded(mo
     assert "INSUFFICIENT DATA" in capsys.readouterr().err
     m = _json.loads((out / "metrics.json").read_text())
     assert m["insufficient_data"] and m["replayed_symbols"] == []
+    manifest = _json.loads((out / "manifest.json").read_text())
+    assert manifest["research_scope"]["replayed_symbols"] == [] and manifest["row_counts"]["replayed_candles"] == 0
+    assert manifest["outcome"] == {"status": "insufficient_data", "reason": "strict_funding_coverage", "exit_code": 2}
+    assert len(manifest["artifacts"]) == 4
 
 
 def test_cli_compat_keeps_every_symbol(monkeypatch, tmp_path):
@@ -708,6 +765,195 @@ def test_cli_compat_keeps_every_symbol(monkeypatch, tmp_path):
     assert asyncio.run(rb.run(args)) == 0
     m = _json.loads((out / "metrics.json").read_text())
     assert m["universe"]["traded"] == 2 and not m["universe"]["funding_excluded"]
+
+
+@pytest.mark.parametrize("mutation", ["candle", "funding_rate", "settlement_mark", "funding_issue", "configuration"])
+def test_manifest_fingerprints_track_distinct_changes(monkeypatch, tmp_path, mutation):
+    import json
+    from dataclasses import replace
+
+    start_ms = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    settlements = {"AAAUSDT": [Settlement(start_ms + 8 * H, 0.001, EX, 100.0)]}
+    issues = {"AAAUSDT": []}
+    rb, args, out, bars = _cli_setup(monkeypatch, tmp_path, settlements, mode="compat", issues=issues)
+    assert asyncio.run(rb.run(args)) == 0
+    original = json.loads((out / "manifest.json").read_text())
+
+    if mutation == "candle":
+        bars["AAAUSDT"][0] = replace(bars["AAAUSDT"][0], volume=2.0)
+    elif mutation == "funding_rate":
+        settlements["AAAUSDT"][0] = settlements["AAAUSDT"][0]._replace(rate=0.002)
+    elif mutation == "settlement_mark":
+        settlements["AAAUSDT"][0] = settlements["AAAUSDT"][0]._replace(mark_price=101.0)
+    elif mutation == "funding_issue":
+        issues["AAAUSDT"].append(start_ms + 16 * H)
+    else:
+        args.leverage = 4.0
+
+    revised_out = tmp_path / "revised"
+    args.out = str(revised_out)
+    assert asyncio.run(rb.run(args)) == 0
+    revised = json.loads((revised_out / "manifest.json").read_text())
+    assert (revised["inputs_sha256"] != original["inputs_sha256"]) == (mutation != "configuration")
+    assert (revised["configuration_sha256"] != original["configuration_sha256"]) == (mutation == "configuration")
+    assert (revised["research_scope_sha256"] != original["research_scope_sha256"]) == (mutation == "funding_issue")
+    assert revised["universe_symbols_sha256"] == original["universe_symbols_sha256"]
+    if mutation == "funding_issue":
+        assert revised["research_scope"]["unresolved_funding_issue_times_ms"] == {"AAAUSDT": [start_ms + 16 * H]}
+
+
+def test_research_scope_fingerprint_tracks_coverage_metadata(monkeypatch, tmp_path):
+    import json
+    from dataclasses import replace
+
+    from backtest.data import ResearchBars, assess_symbol_coverage
+
+    rb, args, out, bars = _cli_setup(monkeypatch, tmp_path, {}, mode="compat")
+    del bars["BTCUSDT"]
+    series = bars["AAAUSDT"]
+    series.extend(replace(series[-1], open_time_ms=series[0].open_time_ms + i * H) for i in range(60, 72))
+    start_ms = series[0].open_time_ms
+    report = assess_symbol_coverage("AAAUSDT", series, requested_start_ms=start_ms,
+                                    requested_end_ms=start_ms + 72 * H, data_start_ms=start_ms, bar_ms=H)
+    assert report.sufficient
+    coverage = {"AAAUSDT": report}
+
+    async def research(*args, **kwargs):
+        return ResearchBars(bars, coverage, {})
+
+    monkeypatch.setattr(rb, "load_research_bars", research)
+    assert asyncio.run(rb.run(args)) == 0
+    original = json.loads((out / "manifest.json").read_text())
+    coverage["AAAUSDT"] = replace(report, onboard_date_ms=start_ms - H)
+    revised_out = tmp_path / "revised"
+    args.out = str(revised_out)
+    assert asyncio.run(rb.run(args)) == 0
+    revised = json.loads((revised_out / "manifest.json").read_text())
+    assert revised["inputs_sha256"] == original["inputs_sha256"]
+    assert revised["configuration_sha256"] == original["configuration_sha256"]
+    assert revised["research_scope_sha256"] != original["research_scope_sha256"]
+
+
+@pytest.mark.parametrize(("reason", "exit_code"), [
+    ("no_symbols_in_universe", 1), ("insufficient_candle_coverage", 2), ("funding_history_unavailable", 2),
+])
+def test_early_return_publishes_only_the_attempt_manifest(monkeypatch, tmp_path, reason, exit_code):
+    import json
+
+    from backtest.data import ResearchBars
+    from backtest.universe import UniverseSelection
+
+    rb, args, out, _ = _cli_setup(monkeypatch, tmp_path, {})
+
+    async def no_eligible_symbols(db, candidates, universe):
+        return UniverseSelection(universe, [], excluded=candidates)
+
+    async def absent_candles(*args, **kwargs):
+        return ResearchBars({}, {}, {"AAAUSDT": "missing_complete_bars"})
+
+    async def funding_unavailable(*args, **kwargs):
+        raise FundingDataError("Settlement table is missing")
+
+    if exit_code == 1:
+        monkeypatch.setattr(rb, "select_universe", no_eligible_symbols)
+    elif reason == "insufficient_candle_coverage":
+        monkeypatch.setattr(rb, "load_research_bars", absent_candles)
+    else:
+        monkeypatch.setattr(rb, "load_funding_history", funding_unavailable)
+    assert asyncio.run(rb.run(args)) == exit_code
+    assert {f.name for f in out.iterdir()} == {"manifest.json"}
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["outcome"] == {"status": "insufficient_data", "reason": reason, "exit_code": exit_code}
+    assert manifest["artifacts"] == {} and manifest["research_scope"]["replayed_symbols"] == []
+    if reason == "insufficient_candle_coverage":
+        assert manifest["research_scope"]["candle_exclusions"] == {"AAAUSDT": "missing_complete_bars"}
+
+
+def test_cli_rejects_reusing_a_report_directory_before_starting_a_run(monkeypatch, tmp_path, capsys):
+    rb, args, out, _ = _cli_setup(monkeypatch, tmp_path, {}, mode="compat")
+    assert asyncio.run(rb.run(args)) == 0
+    original = {file.name: file.read_bytes() for file in out.iterdir()}
+
+    def unexpected_access():
+        pytest.fail("An existing output directory should be rejected before database access")
+
+    monkeypatch.setattr(rb, "get_config", unexpected_access)
+    assert asyncio.run(rb.run(args)) == 1
+    assert "No run started" in capsys.readouterr().err
+    assert {file.name: file.read_bytes() for file in out.iterdir()} == original
+
+
+@pytest.mark.parametrize("phase", ["staged_write", "publish"])
+def test_report_interruption_cannot_leave_a_completed_manifest(monkeypatch, tmp_path, phase):
+    rb, args, out, _ = _cli_setup(monkeypatch, tmp_path, {}, mode="compat")
+    original_open, original_rename = Path.open, Path.rename
+
+    def interrupted_write(path, *args, **kwargs):
+        if path.name == "equity.csv":
+            raise OSError("interrupted stage write")
+        return original_open(path, *args, **kwargs)
+
+    def interrupted_publish(path, target):
+        if path.name == "equity.csv":
+            raise OSError("interrupted publication")
+        return original_rename(path, target)
+
+    if phase == "staged_write":
+        monkeypatch.setattr(Path, "open", interrupted_write)
+    else:
+        monkeypatch.setattr(Path, "rename", interrupted_publish)
+    with pytest.raises(OSError, match="interrupted"):
+        asyncio.run(rb.run(args))
+    assert out.is_dir() and not (out / "manifest.json").exists()
+    assert (out / "metrics.json").exists() == (phase == "publish")
+    assert asyncio.run(rb.run(args)) == 1  # the interrupted path stays reserved
+
+
+def test_cli_manifest_excludes_credentials_and_does_not_change_financial_results(monkeypatch, tmp_path):
+    import csv
+    import json
+
+    from backtest.metrics import compute_metrics
+    from backtest.models import BacktestConfig
+    from strategy.base import Bar
+    from strategy.ema_cross import EmaCrossStrategy
+
+    start_ms = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    exact = [Settlement(start_ms + 8 * H * i, 0.001, EX, 105.0) for i in range(1, 9)]
+    settlements = {"AAAUSDT": exact}
+    rb, args, out, bars = _cli_setup(monkeypatch, tmp_path, settlements, mode="compat")
+    del bars["BTCUSDT"]
+    prices = [100.0 + (i % 24 if i % 24 < 12 else 24 - i % 24) for i in range(72)]
+    bars["AAAUSDT"] = [Bar(start_ms + i * H, p, p + 1, p - 1, p, 1.0) for i, p in enumerate(prices)]
+    args.fast, args.slow, args.stop_atr, args.target_atr, args.max_bars = 2, 4, 5.0, 300.0, 10
+    options = {k: getattr(args, k) for k in ("fast", "slow", "stop_atr", "target_atr", "max_bars")}
+    config = BacktestConfig()
+    expected = Backtester(config, EmaCrossStrategy(**options), FundingSchedule(
+        config.assumed_funding_8h, config.funding_interval_ms, settlements,
+    )).run(bars)
+    assert expected.trades and expected.funding_actual
+
+    database_url = "postgresql+asyncpg://private-user:private-password@private-host/private-db"
+    monkeypatch.setattr(rb, "get_config", lambda: SimpleNamespace(resolved_database_url=database_url))
+    monkeypatch.setenv("BINANCE_API_SECRET", "test-secret-outside-manifest")
+    args.database_url = database_url
+    args.credentials = "test-secret-not-a-backtest-option"
+    assert asyncio.run(rb.run(args)) == 0
+    raw_manifest = (out / "manifest.json").read_text()
+    for secret in (database_url, "private-password", "test-secret-outside-manifest", args.credentials):
+        assert secret not in raw_manifest
+        assert all(secret not in file.read_text() for file in out.iterdir())
+    metrics = json.loads((out / "metrics.json").read_text())
+    expected_metrics = compute_metrics(expected)
+    for field in ("final_equity", "total_return_pct", "funding_paid_stored", "funding_paid_assumed"):
+        assert metrics[field] == expected_metrics[field]
+    assert json.loads(raw_manifest)["funding_applied"] == {
+        "rate_source_counts": expected.funding_counts, "price_source_counts": expected.funding_price_counts,
+    }
+    with (out / "equity.csv").open(newline="") as fh:
+        assert [(int(row["time_ms"]), float(row["equity"])) for row in csv.DictReader(fh)] == expected.equity_curve
+    with (out / "trades.csv").open(newline="") as fh:
+        assert [float(row["net_pnl"]) for row in csv.DictReader(fh)] == [t.net_pnl for t in expected.trades]
 
 
 # ── C-R09: conflicts and unsupported evidence ──────────────────────────────
@@ -803,12 +1049,14 @@ async def test_postgres_store_conflicts_sources_resume_loader_and_schema():
         FundingSettlementIssueRecord,
         FundingSettlementRecord,
     )
+    from tools.backtest_report import read_schema_revisions
 
     sym = "FUNDT" + uuid4().hex[:8].upper()
     db = Database(get_config().resolved_database_url)
     await db.start()
     t0 = START
     try:
+        assert await read_schema_revisions(db) == ["d7e2b4f9a601"]
         async with db.session() as session:
             version = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
             cols = (await session.execute(text(

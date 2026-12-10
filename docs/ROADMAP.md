@@ -357,10 +357,15 @@ the remaining item is a multi-day run on the server.
 - [x] Gate new paper entries per symbol until startup handoff and verified live coverage are complete; existing-position protection remains active while a limited symbol is reconciled.
 - [x] Make paper-warmup use 120 closed `PAPER_TIMEFRAME` bars and report insufficient trailing strategy warmup rather than treating 1m restart reconstruction as strategy history.
 - [x] Report requested/actual research coverage, known listing and delivery boundaries, missing intervals, and explicit symbol exclusions; do not label a delivery-truncated run as a verified complete run.
-- [x] Add bounded candle-quality, per-symbol freshness, recovery and stream-gap diagnostics to `deploy/deavai-status.sh`.
+- [x] Add bounded candle-quality, per-symbol freshness, recovery and stream-gap diagnostics to `deploy/daevai-status.sh`.
 - [ ] Apply migration `f4a1c9d2e730`, restart at a planned 4h boundary, and verify the first live recovery report and status output on the deployed host.
 
 **Status (2026-11-27):** P0-A implementation and corrective files are merged through `6418e00`; the owner reports 559 passed, 0 failed/skipped on isolated PostgreSQL 18.6 (`daevai_p0a_test`, head `f4a1c9d2e730`). Production backup, restore rehearsal, ARM/Linux resource qualification, complete rollback qualification (startup, restored-position protection, entry behaviour) and AWS deployment remain pending; no AWS/database migration or service restart has been performed. Record two separate timestamps at deployment: the *deployment activation time* and, later, the *evaluation epoch start* (after rehabilitation and verified warm-up readiness); the paper ledger and carried positions are not reset (see `RUNBOOK.md`).
+
+### Phase 4.1 funding and release follow-ups
+
+- [x] **P0-C** merged through PRs #10 and #11. Stored settlements, funding issue evidence and strict research coverage are implemented. Venue-history qualification and the corrected baseline rerun remain open.
+- [x] **P0-D** locally verified for review. Releases carry a commit stamp and SHA-256 checksum, backtests write input manifests, and default pytest discovery excludes report archives. The full disposable PostgreSQL suite passed **723 tests** with zero failures or skips, up from the verified baseline of 721. Scoped Ruff, MyPy and `git diff --check` passed.
 
 ## Phase 5 — Risk & Portfolio Engine
 **Goal:** The gatekeeper that makes autonomous trading survivable.

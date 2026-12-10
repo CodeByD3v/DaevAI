@@ -9,12 +9,28 @@ baseline measured here.
 ```powershell
 python tools/audit_gaps.py                       # first: know whether the data has holes
 python tools/run_backtest.py --timeframe 1h --start 2026-11-05 --end 2026-11-07
-python tools/run_backtest.py --timeframe 15m --start 2026-11-05 --symbols BTCUSDT,ETHUSDT --out reports/run1
+python tools/run_backtest.py --timeframe 15m --start 2026-11-05 --end 2026-11-07 --symbols BTCUSDT,ETHUSDT --out reports/ema-run-001
 ```
 
-Read-only (SELECT only), so it is safe against the live database. `--out DIR` writes `metrics.json`,
-`trades.csv`, `equity.csv`, and a machine-readable `coverage.json`. `--universe usdt-perp-crypto` limits trading to USDT-margined crypto perpetuals (see below); `--no-warmup` turns the warm-up off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
+The runner uses SELECT queries. Use a fresh `--out DIR` for each attempt.
+The runner reserves the path before replay and refuses existing paths, including
+empty directories. `--universe usdt-perp-crypto` limits trading to USDT-margined
+crypto perpetuals (see below). `--no-warmup` turns warmup off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
 cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-positions --assumed-funding`) are flags.
+
+`manifest.json` records the attempt status, code provenance, runtime versions,
+effective configuration and research scope. It is published after the completed
+artifact bytes are hashed. Expect `metrics.json`, `coverage.json`, `trades.csv`
+and `equity.csv` when replay reaches the engine, including a strict run that
+excludes every symbol. If selection, candle coverage or funding availability
+ends the run sooner, the manifest records that outcome with an empty artifact
+map. A directory without a final manifest is incomplete. Use another output
+path when retrying.
+
+Specify a fixed `--end` for repeatable CLI windows. Compare the input,
+configuration and research-scope fingerprints and retain the source and data
+needed to reproduce the run. The full manifest also contains a unique run ID
+and UTC start time. See the [P0-D reproducibility report](engineering/P0D_PROVENANCE_AND_REPRODUCIBILITY.md).
 
 **Memory:** a year of 1h bars for the whole universe is too much for the 2 GB server while the collector and the paper
 trader are running. Use `--symbols`, a shorter `--start`, or a bigger machine for those runs.

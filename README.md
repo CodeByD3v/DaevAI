@@ -91,7 +91,7 @@ alembic upgrade head
 python tools/check_database.py
 
 # 7. Run the market data ingestion service (first working component)
-python -m market.market_service
+python main.py
 ```
 
 ## Database setup

@@ -18,6 +18,13 @@ PAPER_MAX_POSITIONS=10
 PAPER_LATENCY_MS=300
 ```
 
+`PAPER_RISK_PER_TRADE` (equity fraction), `PAPER_LEVERAGE` (multiplier) and
+`PAPER_MAX_POSITIONS` (position count) supply the paper risk engine's current
+settings. The `daevai.config_loaded` log includes these values and the paper
+trading status. `MAX_RISK_PER_TRADE_PCT`, `MAX_DAILY_LOSS_PCT`,
+`MAX_CONCURRENT_POSITIONS` and `MAX_LEVERAGE` are parsed and reserved for
+Phase 5. The `MAX_*_PCT` settings use percentage points (`1.0` means 1%).
+
 `PAPER_TIMEFRAME` currently defaults to **1h**. The first research coverage
 priority is **4h** across the configured COIN perpetual universe; that research
 priority does not change the paper setting.

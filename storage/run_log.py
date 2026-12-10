@@ -17,12 +17,15 @@ Run end states:
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import subprocess
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from sqlalchemy import insert, update
 
@@ -36,24 +39,57 @@ log = get_logger(__name__)
 HEARTBEAT_INTERVAL_S = 60.0
 END_CLEAN = "clean"
 END_CRASHED = "crashed"
+_REVISION = re.compile(r"[0-9a-f]{7,40}|[0-9a-f]{64}")
 
 
-def detect_code_version() -> str:
-    """Short git commit (plus '-dirty' if there are local edits), or
-    'unknown' when git isn't available / this isn't a checkout."""
-    root = Path(__file__).resolve().parents[1]
+@dataclass(frozen=True, slots=True)
+class CodeProvenance:
+    source: Literal["git", "release_stamp", "unknown"]
+    revision: str | None = None
+    dirty: bool | None = None
+
+    @property
+    def version(self) -> str:
+        if self.revision is None:
+            return "unknown"
+        if self.source == "git" and self.dirty is None:
+            return f"{self.revision}-unknown"
+        return f"{self.revision}-dirty" if self.dirty else self.revision
+
+
+def detect_code_provenance(*, full: bool = False, root: Path | None = None) -> CodeProvenance:
+    """Establish checkout provenance or read the identity of an extracted release."""
+    root = root if root is not None else Path(__file__).resolve().parents[1]
     try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=root, capture_output=True, text=True, timeout=5, check=True,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=root, capture_output=True, text=True, timeout=5, check=True,
+        (root / ".git").lstat()
+    except FileNotFoundError:
+        try:
+            version = (root / "VERSION").read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            return CodeProvenance("unknown")
+        return CodeProvenance("release_stamp", version) if _REVISION.fullmatch(version) else CodeProvenance("unknown")
+    except OSError:
+        return CodeProvenance("unknown")
+
+    revision = ["git", "rev-parse", "HEAD"] if full else ["git", "rev-parse", "--short", "HEAD"]
+    try:
+        head = subprocess.run(revision, cwd=root, capture_output=True, timeout=5, check=True)
+        sha = head.stdout.strip().decode("ascii")
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return CodeProvenance("unknown")
+    if not _REVISION.fullmatch(sha):
+        return CodeProvenance("unknown")
+    try:
+        changes = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=root, capture_output=True, timeout=5, check=True,
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return "unknown"
-    return f"{sha}-dirty" if sha and dirty else (sha or "unknown")
+        return CodeProvenance("git", sha)
+    return CodeProvenance("git", sha, bool(changes))
+
+
+def detect_code_version(*, full: bool = False, root: Path | None = None) -> str:
+    return detect_code_provenance(full=full, root=root).version
 
 
 class RunLog:
@@ -82,10 +118,11 @@ class RunLog:
         return self._run_id
 
     async def start(self) -> None:
-        version = self._code_version if self._code_version is not None else detect_code_version()
         now = self._clock_ms()
         run_id = str(uuid.uuid4())
         try:
+            provenance = await asyncio.to_thread(detect_code_provenance) if self._code_version is None else None
+            version = provenance.version if provenance is not None else self._code_version
             async with self._database.session() as session:
                 # Close runs a previous process never closed.
                 await session.execute(
@@ -101,7 +138,7 @@ class RunLog:
                         run_id=run_id,
                         network=self._network,
                         environment=self._environment,
-                        code_version=version[:64],
+                        code_version=(version if version is not None else "unknown")[:64],
                         host=socket.gethostname()[:128],
                         started_ms=now,
                         last_heartbeat_ms=now,
@@ -115,7 +152,9 @@ class RunLog:
                         hint="has `alembic upgrade head` been run?")
             return
         self._run_id = run_id
-        log.info("run_log.started", run_id=run_id, network=self._network, code_version=version)
+        log.info("run_log.started", run_id=run_id, network=self._network, code_version=version,
+                 code_version_source=provenance.source if provenance is not None else "explicit",
+                 code_dirty=provenance.dirty if provenance is not None else None)
         self._task = asyncio.create_task(self._heartbeat_loop())
 
     async def stop(self) -> None:
