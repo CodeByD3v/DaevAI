@@ -21,7 +21,11 @@ export function CandleChart({ candles, precision, className }: { candles: Candle
         if (!host.current) return;
         const c = createChart(host.current, {
             autoSize: true,
-            layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--muted"), fontFamily: "Inter Variable, sans-serif" },
+            layout: {
+                background: { type: ColorType.Solid, color: "transparent" },
+                textColor: css("--muted"),
+                fontFamily: getComputedStyle(host.current).fontFamily,
+            },
             grid: { vertLines: { visible: false }, horzLines: { visible: false } },
             rightPriceScale: { borderColor: css("--line"), scaleMargins: { top: 0.06, bottom: 0.24 } },
             timeScale: { borderColor: css("--line"), timeVisible: true },

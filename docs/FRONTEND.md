@@ -818,7 +818,7 @@ Its engineering ideas are useful; its density is exactly what DaevAI must **not*
    (§18). No all-caps abbreviation soup, no cryptic 3-letter statuses.
 6. **Readable by default.** Body text ≥ 14 px, labels ≥ 12 px, never 9–11 px. Generous spacing. Browser zoom is never
    disabled. Tap targets ≥ 44 px on touch. Numbers use tabular figures so they do not jump.
-7. **Few, consistent controls.** One navigation (left sidebar, max 8 items, each with a text label, not icon-only). Same
+7. **Few, consistent controls.** One navigation dock at the bottom, with up to 8 text links and a shortcut to search. Same
    layout on every page: title, one-line summary, then panels. Icon-only buttons are avoided; where used they have a visible
    text label on hover **and** an accessible name.
 8. **Defaults that work.** Opening the app lands on Overview with sensible selections (BTCUSDT, 1h, last 7 days). Nothing

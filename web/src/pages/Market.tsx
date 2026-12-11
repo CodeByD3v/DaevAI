@@ -32,10 +32,10 @@ export function Market() {
                             </select>
                         </label>
                         {row && (
-                            <div>
-                                <span className="text-3xl font-semibold text-ink">${formatPrice(row.last, precision)}</span>
-                                <span className={clsx("ml-3 text-lg", row.change24hPct >= 0 ? "text-up" : "text-down")}>
-                                    {row.change24hPct >= 0 ? "▲" : "▼"} {formatPct(row.change24hPct)} <span className="text-sm text-muted">24 h</span>
+                            <div className="flex flex-wrap items-baseline gap-x-2">
+                                <strong className="price-value text-ink">${formatPrice(row.last, precision)}</strong>
+                                <span className={clsx("price-change", row.change24hPct >= 0 ? "text-up" : "text-down")}>
+                                    {row.change24hPct >= 0 ? "▲" : "▼"} {formatPct(row.change24hPct)} <span className="font-normal text-muted">24 h</span>
                                 </span>
                             </div>
                         )}
