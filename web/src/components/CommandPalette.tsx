@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSymbols } from "@/api/hooks";
 import { NAV } from "@/components/nav";
@@ -10,61 +10,72 @@ interface Item { id: string; label: string; hint: string; go: string }
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
     const [q, setQ] = useState("");
     const [active, setActive] = useState(0);
+    const dialog = useRef<HTMLDialogElement>(null);
     const input = useRef<HTMLInputElement>(null);
+    const selected = useRef<HTMLLIElement>(null);
     const nav = useNavigate();
     const symbols = useSymbols().data?.rows ?? [];
+    const resultsId = "terminal-search-results";
 
-    const items = useMemo<Item[]>(() => {
-        const all: Item[] = [
-            ...NAV.map((n) => ({ id: `p-${n.to}`, label: n.label, hint: "Page", go: n.to })),
-            ...symbols.map((s) => ({ id: `s-${s.symbol}`, label: s.symbol, hint: "Symbol", go: `/market?symbol=${s.symbol}` })),
-        ];
-        const needle = q.trim().toLowerCase();
-        return needle ? all.filter((i) => i.label.toLowerCase().includes(needle)) : all;
-    }, [q, symbols]);
+    const needle = q.trim().toLowerCase();
+    const items: Item[] = [
+        ...NAV.map((n) => ({ id: `p-${n.to}`, label: n.label, hint: "Page", go: n.to })),
+        ...symbols.map((s) => ({ id: `s-${s.symbol}`, label: s.symbol, hint: "Symbol", go: `/market?symbol=${s.symbol}` })),
+    ].filter((item) => item.label.toLowerCase().includes(needle));
 
-    useEffect(() => { if (open) { setQ(""); setActive(0); input.current?.focus(); } }, [open]);
-    useEffect(() => { setActive(0); }, [q]);
+    useEffect(() => {
+        const element = dialog.current;
+        if (!element) return;
+        if (open) {
+            setQ("");
+            setActive(0);
+            if (!element.open) element.showModal();
+            input.current?.focus();
+        } else if (element.open) {
+            element.close();
+        }
+    }, [open]);
 
-    if (!open) return null;
+    useEffect(() => {
+        if (open) selected.current?.scrollIntoView({ block: "nearest" });
+    }, [active, open, q]);
 
     const choose = (i: Item | undefined) => { if (i) { nav(i.go); onClose(); } };
-    const onKey = (e: React.KeyboardEvent) => {
-        if (e.key === "Escape") onClose();
-        else if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, items.length - 1)); }
-        else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
-        else if (e.key === "Enter") choose(items[active]);
+    const onKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const step = event.key === "ArrowDown" ? 1 : -1;
+            setActive((index) => Math.max(0, Math.min(index + step, items.length - 1)));
+        } else if (event.key === "Enter") {
+            choose(items[active]);
+        }
     };
 
     return (
-        <div className="fixed inset-0 z-50 grid place-items-start justify-items-center bg-black/60 px-4 pt-[12vh]" onMouseDown={onClose}>
-            <div
-                role="dialog" aria-modal="true" aria-label="Search pages and symbols"
-                className="panel w-full max-w-xl p-3" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}
-            >
-                <div className="flex items-center gap-3 px-3">
-                    <Icon name="search" className="text-muted" />
-                    <input
-                        ref={input} value={q} onChange={(e) => setQ(e.target.value)}
-                        placeholder="Type a symbol or a page name"
-                        aria-label="Search" className="h-12 w-full bg-transparent text-base text-ink outline-none placeholder:text-faint"
-                    />
-                </div>
-                <ul className="mt-2 max-h-80 overflow-auto border-t border-line pt-2">
-                    {items.length === 0 && <li className="px-3 py-4 text-sm text-muted">Nothing matches “{q}”.</li>}
-                    {items.map((i, idx) => (
-                        <li key={i.id}>
-                            <button
-                                onClick={() => choose(i)} onMouseEnter={() => setActive(idx)}
-                                className={`flex min-h-11 w-full items-center justify-between rounded-2xl px-3 text-left ${idx === active ? "bg-panel-2" : ""}`}
-                            >
-                                <span className="text-ink">{i.label}</span>
-                                <span className="text-sm text-faint">{i.hint}</span>
-                            </button>
+        <dialog id="terminal-search" ref={dialog} className="terminal-search-dialog" aria-label="Search pages and symbols"
+            onCancel={(event) => { event.preventDefault(); onClose(); }}
+            onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+            <div className="terminal-search-field">
+                <Icon name="search" />
+                <input ref={input} type="text" role="combobox" aria-label="Search pages and symbols"
+                    aria-expanded={open} aria-controls={resultsId} aria-autocomplete="list"
+                    aria-activedescendant={items[active] ? `${resultsId}-${active}` : undefined}
+                    value={q} onChange={(event) => { setQ(event.target.value); setActive(0); }} onKeyDown={onKey}
+                    placeholder="Search pages or symbols" />
+                <button type="button" onClick={onClose} aria-label="Close search"><kbd>Esc</kbd></button>
+            </div>
+            <div className="terminal-search-results">
+                {items.length === 0 && <p role="status">Nothing matches “{q}”.</p>}
+                <ul id={resultsId} role="listbox" aria-label="Search results">
+                    {items.map((item, index) => (
+                        <li key={item.id} id={`${resultsId}-${index}`} role="option" aria-selected={index === active}
+                            ref={index === active ? selected : null} onPointerMove={() => setActive(index)} onClick={() => choose(item)}>
+                            <span>{item.label}</span><span>{item.hint}</span>
                         </li>
                     ))}
                 </ul>
             </div>
-        </div>
+        </dialog>
     );
 }

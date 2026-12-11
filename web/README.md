@@ -56,8 +56,8 @@ the SSH tunnel in production.
 ```
 src/
   styles/index.css      THE THEME: colours, fonts, the .panel / .pill look. Change the design here.
-  components/           Layout (sidebar + top bar), Panel, StatusBadge, Ring, Sparkline, CandleChart,
-                        CommandPalette (Ctrl+K), Controls (UTC/IST, theme, Simple/Detailed), nav.ts (the 8 pages)
+  components/           Layout (bottom dock and top bar), Panel, StatusBadge, Ring, Sparkline, CandleChart,
+                        CommandPalette (Ctrl+K opens search above the dock), Controls, nav.ts (the 8 pages)
   pages/                Overview, Market, Settings (built); Planned.tsx (placeholder used by the rest)
   api/                  types.ts (response shapes), client.ts (fetch or sample data), hooks.ts (queries), mock.ts (sample data)
   lib/                  format.ts (numbers/time), status.ts (the shared status words + the "is everything OK" sentence),

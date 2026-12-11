@@ -109,7 +109,10 @@ export function Overview() {
                 </div>
                 <div className="market-toolbar">
                     <div className="symbol-select" aria-label="Selected perpetual contract"><strong>{activeSymbol} Perpetual</strong></div>
-                    <div className="market-price"><strong>${formatPrice(row?.last, row?.pricePrecision ?? 2)}</strong>{row && <span className={row.change24hPct >= 0 ? "positive" : "negative"}>{formatPct(row.change24hPct)} ▲</span>}</div>
+                    <div className="market-price">
+                        <strong className="price-value">${formatPrice(row?.last, row?.pricePrecision ?? 2)}</strong>
+                        {row && <span className={`price-change ${row.change24hPct >= 0 ? "positive" : "negative"}`}>{formatPct(row.change24hPct)} ▲</span>}
+                    </div>
                     <div className="timeframe-tabs">{FRAMES.map((value) => <button key={value} onClick={() => changeFrame(value)} className={frame === value ? "selected" : ""}>{value.toUpperCase()}</button>)}<button className="frame-day" disabled title="Daily candles are not currently supplied by the API">1D</button><button className="expand-button" onClick={async () => {
                         if (document.fullscreenElement === chartCard.current) { await document.exitFullscreen(); return; }
                         if (chartExpanded) { setChartExpanded(false); return; }
