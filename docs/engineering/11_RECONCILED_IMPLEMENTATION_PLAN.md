@@ -5,6 +5,8 @@
 
 ---
 
+> **2026-12-13 — HEAD reconciliation (operative planning update).** At audited main `d3745d213dcad788c1bea340b1862cf635a07861`, P0-A through P0-D implementation is merged (PR #18 is HEAD). The original dates, findings, test results and handoffs below are historical records; they do not represent current deployment status. See [13 — HEAD audit and remediation](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) for pinned source evidence, failure scenarios, detailed tests and closure criteria. Section 6A below is the canonical mapping of the new audit labels to **existing** work packages. It supersedes conflicting schedules in docs 01–10 and earlier status language here, not research governance in doc 12 or owner approval gates. No new phase, P0-E, DAI ID, or production authorization is introduced.
+
 ## 1. Verdict
 
 The ten documents are a good backlog but were written against a **stale snapshot** and a **stale baseline**. Three consequences:
@@ -167,6 +169,52 @@ These are research specifications, not runtime authorization. P0-A deployment ga
 ### P5 — dashboard API (parallel when convenient)
 
 Read-only FastAPI with a read-only DB role and visible freshness/mock labels (spec F0 in ROADMAP). Not on the critical path.
+
+## 6A. HEAD audit integration — canonical work ownership (2026-12-13)
+
+The F labels are audit references in [13 §3](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#3-finding-register), not duplicate backlog items. Detailed requirements and source links remain there. Each row has one closure owner; consumers may depend on its outcome but must not reimplement it. Status is OPEN (F13 deferred); no fix or test run is claimed by this documentation change.
+
+| Audit ID | Closure owner / existing IDs | Required result and timing | Technical specification |
+|---|---|---|---|
+| F01 | P2-A / DAI-05, W03 | Atomic fill, ledger, signal and outcome transition; durable identities and one writer; before integrated model paper | [03](03_BACKTEST_AND_PAPER_TRADING_V2.md), [04](04_ARCHITECTURE_EVOLUTION.md) |
+| F02 | P2-A / DAI-04,15, W02/W03 | Settlement replay against historical fill exposure, same-transaction dedup; unresolved evidence gates financial readiness | [03](03_BACKTEST_AND_PAPER_TRADING_V2.md) |
+| F03 | P2-A / DAI-18, W04/W11 | Account/run-scoped reads, writes and identity; before first independent challenger, not offline research | [04](04_ARCHITECTURE_EVOLUTION.md), [03](03_BACKTEST_AND_PAPER_TRADING_V2.md) |
+| F04 | P1-A / DAI-01 | Aligned mark-price liquidation, strict coverage, labelled trade compatibility | [02](02_QUANTITATIVE_RESEARCH_ENGINE.md), [03](03_BACKTEST_AND_PAPER_TRADING_V2.md) |
+| F05 | P0 operational qualification / Q02 | Backup/restore, retained-schema rollback, ARM/Linux and live provenance; before production rollout | [13 F05](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#f05--production-migration-rollback-and-host-qualification-operational), [RUNBOOK](../RUNBOOK.md) |
+| F06 | P0-C empirical qualification / Q03 | Venue-history evidence, strict coverage and frozen corrected EMA baseline or INSUFFICIENT DATA | [02](02_QUANTITATIVE_RESEARCH_ENGINE.md), [P0-C report](P0C_FUNDING_SETTLEMENTS.md) |
+| F07 | P1 data qualification (P1-A/D prerequisite; Q03) | Durable historical coverage evidence or reproducible persisted audit; preserve bounded operational recovery; choose approach before broad research | [02](02_QUANTITATIVE_RESEARCH_ENGINE.md), [04](04_ARCHITECTURE_EVOLUTION.md) |
+| F08 | P2-A / DAI-12, W03 | Scoped keyset pagination for startup and resolver; no starvation or false scoring | [03](03_BACKTEST_AND_PAPER_TRADING_V2.md) |
+| F09 | P2-A / decision audit foundation (P4 consumes) | Durable sanitized invalid-intent envelope, no fake typed prices or scoring; preserve mandatory validation | [03](03_BACKTEST_AND_PAPER_TRADING_V2.md), [08](08_AI_ML_INTELLIGENCE_ARCHITECTURE.md) |
+| F10 | P3-A / W07 | Explicit timing, trigger and fill domains; measured parity, ambiguity and tolerance policy | [03](03_BACKTEST_AND_PAPER_TRADING_V2.md), [07](07_STATISTICAL_MODELING_ENGINE.md) |
+| F11 | P2-A / W03/W11 (P3 and Phase 6 consume) | Durable paper pending-order terminal/recovery state and reservation release; remote reconciliation separately in Phase 6 | [03](03_BACKTEST_AND_PAPER_TRADING_V2.md) |
+| F12 | P1-D / W10 | Retained consistent bounded research inputs with versioned checksums and access enforcement | [02](02_QUANTITATIVE_RESEARCH_ENGINE.md), [12](12_RESEARCH_PREREGISTRATION_PROTOCOL.md) |
+| F13 | Phase 6 / execution adapter (deferred) | Minimal common execution capability boundary, testnet reconciliation, no simulator-specific shared orchestration | [04](04_ARCHITECTURE_EVOLUTION.md) |
+| F14 | P2-A / W02/W03 | Durable funding identity authoritative; bounded dedup cache with safe eviction | [03](03_BACKTEST_AND_PAPER_TRADING_V2.md) |
+| F15 | Immediate documentation maintenance / Q01 | Correct current operator docs, status and docstrings; retain historical evidence | [13 F15](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#f15--documentation-drift-immediate-docs-only-follow-up) |
+
+### Investigations (not reproduced defects)
+
+| Investigation | Owner | Closure evidence |
+|---|---|---|
+| Pending capital/stop-risk reservations | P2-C | Burst/partial fill/cancel/restart tests; atomic check and reserve |
+| Out-of-order mark expiry | P3-A (reproduce during Q01; escalate to current safety fix if reproduced) | Accepted mark clock vs raw event; stale/future marks and reduce-only fill timing |
+| Out-of-order funding snapshots | P2-A | Old event cannot regress settlement cursor or cause duplicate payment |
+| Concurrent funding ingestion | P0-C qualification (targeted fix only if reproduced) | Isolated PG concurrent conflict test; issue evidence preserved |
+| Persistence/event-bus telemetry | P2-B / DAI-07,13 | Accepted/persisted/dropped/failed counts reconcile; bounded diagnostics |
+| Release authenticity | P0-D operational qualification | Trusted expected checksum and source; distinguish integrity from signing/attestation |
+
+### Entry and exit gates by package
+
+- **P0 / immediate:** Q01 fresh exact-HEAD isolated PostgreSQL test evidence, static checks and F15 docs; Q02 host qualification and approval before production migration; Q03 bounded candle/funding qualification. The final earlier P0-D acceptance was 744 passed/0 skipped. The supplied exact-HEAD report was 725 passed/20 skipped/0 failures; 745 is collected/reported total, not passing. Do not reopen accepted packages wholesale. A reproduced safety regression is triaged immediately.
+- **P1-A:** qualify mark coverage before strict liquidation replay; record trigger and fill domains, exclusions, source and compatibility mode. **P1-B:** include initial risk, MFE/MAE only during holding, delay/duration, gross/fees/funding/net R, trigger/fill attribution and equity reconciliation; do not double-charge slippage. **P1-C:** causal features and explicit missingness. **P1-D:** F07/F12 evidence, local snapshot retention, doc 12 preregistration/holdout enforcement; >=3 chronological folds, purge/embargo, dependence-aware uncertainty and registered cost stress. **P1-E:** frozen candidates and controls; pass/fail/insufficient is valid. Offline work requires applicable data/label gates, not P2 account migration.
+- **P2-A:** use doc 03 Option A, one transaction and one writer per account; F01/F02/F08 are necessary even for integrated single-account model paper. F03 must precede a separate challenger; implement F09/F11/F14 as shared durability work, not model-specific copies. Keep legacy state and protect exposure during persistence degradation. **P2-B:** telemetry. **P2-C:** deterministic persisted risk constraints and atomic reservations; no model override.
+- **P3-A:** F10 recorded-stream parity, known timing differences and cost/trigger measurements. No unbudgeted BBO expansion. **Phase 6:** F13 boundary plus durable remote order identity/reconciliation, testnet and independent kill switch. Production orders require separate owner approval.
+- **P4:** reuse P1 data/labels, P2 financial and risk contracts and P3 parity. Offline baseline ML is permissible after applicable research prerequisites, not evidence of deployment safety. Integrated promotion requires financial durability, risk, parity, resource and economic gates; independent challenger requires isolation. **P5:** read-only backend and truthful UI can proceed in parallel; display coverage, stale/mock data and account scope; no write/control endpoint by default.
+- **Q04:** approved paper control deployment and multi-day evidence; preserve carried state, record deployment activation and later evaluation epoch separately, never reset balance or count historical outcomes as new evidence. This is not model promotion.
+
+### Mandatory work-package handoff and completion
+
+Before coding: recheck HEAD and applicable F evidence; record objective, existing behavior, reproduction or confirmed limitation, proposed contract, affected files, DB/schema and backward compatibility, dependencies, bounded resource cost, edge/failure cases, test matrix, acceptance criteria, rollback and excluded scope. Resolve relevant owner decisions before changing behavior. Reproduce inferred defects before declaring them fixed. For each PR preserve redacted before/after evidence using [13 §7](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#7-evidence-retention-and-closure-contract); retain raw logs/artifacts via checksum/reference when too large. Record actual collection/pass/skip/failure counts and environment; zero unexplained failures/skips, not a fixed test count. Update status only after applicable local/merge/operational acceptance. No destructive data changes, retroactive fabricated fills/funding, hidden fallback, holdout tuning or unapproved production actions.
 
 ## 7. Deployment rules
 
