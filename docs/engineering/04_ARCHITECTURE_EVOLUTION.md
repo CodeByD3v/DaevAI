@@ -161,3 +161,22 @@ Dashboard integration in parallel: proposed authenticated endpoints `GET /health
 7. Add read-only UI integration; later model registry and live adapter only under separate approvals.
 
 Acceptance: module dependency boundaries, no cyclic service imports, shared calculation fixtures, idempotent events, deterministic replay, no future feature leakage, scoped accounts, migration compatibility, recovery after forced termination in staging, bounded resource use, no collector throughput regression, complete metrics/report provenance. No production migrations, restarts or trades without authorization. The proposed architecture is intentionally incremental and may be simplified after profiling.
+
+---
+
+## 9. HEAD integration: durable boundaries and scoped ownership (2026-12-13)
+
+[11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) owns package order; [13 F01/F03/F07/F09/F11/F12/F13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#3-finding-register) is evidence. Existing P0-A–D components are the baseline, not candidates for replacement.
+
+| Boundary | Owner | Invariant / verification |
+|---|---|---|
+| Financial transaction | P2-A | Doc 03 Option A; shared unit of work, durable revision and unique event identity, one writer per account; atomic fault tests |
+| Account/run identity | P2-A | Immutable account and separate run/epoch, scoped joins/keys, additive legacy mapping, no state-key truncation collisions; two-account restart tests |
+| Invalid decisions and order state | P2-A | Typed financial rows stay valid; sanitized decision envelope and recoverable/terminal order evidence; no retroactive fills |
+| Historical coverage | P1 data qualification | Durable interval evidence or equivalent persisted audit; distinguish operational 48h readiness, unknown and historical coverage; bounded reads, restart/repair tests |
+| Research snapshot | P1-D | Consistent bounded extraction, input bytes/checksums and retention; no unbounded transaction on collector; doc 12 access control |
+| Risk reservation | P2-C | Atomic independent account limits including pending exposure; persistent daily-loss/drawdown locks; release once on cancel/fill/expiry/restart |
+| Exchange boundary | Phase 6 (F13 deferred) | Inventory common versus simulation-specific capabilities before extracting minimal protocols; contract tests, durable remote identity and reconciliation, testnet only pending approval |
+| Dashboard | P5 | Read-only DB role/API, account scope, stale/unknown/mock labels; no direct financial writes, no automatic controls |
+
+Additive migrations: inventory actual schema and sizes, avoid long locks and destructive downgrades, prove legacy row/equity preservation with isolated PostgreSQL and rollback-compatible retained schema. Do not introduce an independent event-sourcing platform, extra service or broad refactor unless existing design cannot meet measured requirements. No new infrastructure for P2-B telemetry. Phase 6 may reuse P2-A identities but must not assume local exactly-once equals remote exactly-once. Owner decisions and operational qualifications remain open.

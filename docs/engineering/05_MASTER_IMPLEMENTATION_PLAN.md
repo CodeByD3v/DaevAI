@@ -1,5 +1,7 @@
 # DaevAI — Master Implementation Plan & Engineering Handoff
 
+> **2026-12-13 sequencing reconciliation:** This is the original W-ID register and historical handoff, not the current execution schedule. [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) is canonical for P0–P5 and Phase 6 ownership, dependencies and gates; [13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) preserves audit evidence. P0-A–D code is merged, qualification remains open. Tickets A–F and W IDs are retained, not reopened wholesale. Ticket B's paper settlement accounting and Ticket C financial atomicity/pagination belong to P2-A; mark liquidation and diagnostics to P1-A/B, research to P1-C/D/E. Offline research can proceed after its own data/label gates, without financial migration. Ticket F requires P2-A durability and account isolation, P2-C risk, P3-A parity and owner approval. Doc 12 governs trial budget/holdout. No additional remediation phase or production authorization.
+
 **Date:** 2026-11-24 | **Status:** proposed backlog; requires owner approval and deployed revision verification
 
 ## 1. Executive decision

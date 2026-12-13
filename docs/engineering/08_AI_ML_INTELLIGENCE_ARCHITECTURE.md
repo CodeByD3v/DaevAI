@@ -126,3 +126,14 @@ Proposed logical modules: `features/`, `intelligence/{scanner,regime,ranker,orch
 - Inference output bounds, stale/NaN/schema mismatch, resource timeout, unavailable model and duplicate event tests.
 - Deterministic risk cannot be bypassed; no live orders, no automatic self-modification. No hard-coded illustrative predictions shown as live.
 - AWS deployment and actual profitability remain unverified in this package.
+
+---
+
+## 9. HEAD integration: shared safety and decision evidence (2026-12-13)
+
+[11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) owns remediation scheduling; [13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) F01/F02/F03/F09/F10/F11/F12 describes evidence. P4 consumes, not reimplements, P1 features/labels/snapshots, P2-A durable transactions/funding/decision identity, P2-C reservations and P3-A parity.
+
+- A decision record links account/run/epoch, strategy/model/version/hash, input snapshot/freshness, event/decision times, normalized prediction/abstention/rejection, risk reservation and eventual order/fill/outcome identity. Reuse F09 sanitized invalid-intent envelope; no arbitrary repr or secret, no fake numeric labels, no scoring rejected malformed intent. Model traces do not substitute for financial journal.
+- Offline work requires causal corrected inputs/labels and doc 12 protocol; it need not wait for independent accounts. Shadow outputs are non-executing. Integrated model paper requires F01/F02/F08 financial correctness even with one account. Independent challenger requires F03 isolation; preserve 1h EMA control and carried balances, distinguish run from account.
+- Final hard risk checks and reservation must be atomic P2-C; missing financial readiness, invalid features, stale data or missing model means abstention for affected strategy, no override. F11 policy preserves pending/fill audit; F10 parity evidence before promotion.
+- Acceptance: trace accepted, abstained, malformed and rejected decisions end-to-end; scope two accounts and restart; demonstrate model failure cannot bypass risk/persistence gates; verify snapshot hash/access and no secret. Use 10 and 12 for promotion and experiments. No automatic promotion, paid inference or live authorization.

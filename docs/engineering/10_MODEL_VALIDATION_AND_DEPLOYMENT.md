@@ -98,3 +98,19 @@ Implementation deliverables: `dataset_manifest`, `experiment_manifest`, fold and
 ## 9. Decisions pending owner / empirical evidence
 
 Initial horizons, acceptable risk/drawdown and capacity, minimum effective sample, external API budget and retention, exact model providers, training compute and deployment autonomy require explicit approval or measured evidence. All proposed library/model choices remain candidates. No promise of profits; abstention and rejection are valid outcomes. See updated 05/06 for work sequence and references.
+
+---
+
+## 10. HEAD integration: release evidence and promotion prerequisites (2026-12-13)
+
+[11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) governs sequencing; [13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) F01/F02/F03/F05/F06/F09/F10/F11/F12/F13 gives source evidence. Historical P0-D acceptance (744 pass/0 skip) differs from reported exact-HEAD 725 pass/20 skip; fresh exact-HEAD PostgreSQL run is pending. No model or release qualification claimed.
+
+| Stage | Required evidence |
+|---|---|
+| Offline research | P1 corrected input/label/coverage, retained consistent normalized dataset and checksum, doc 12 registered split/access/trials, matched controls and cost-stressed uncertainty |
+| Non-executing shadow | Verified artifact/version and trusted loader, bounded inference resource test, decision/abstention trace, no order side effects |
+| Integrated model paper | P2-A atomic accounting, restart funding and pagination even with one account; P2-C deterministic risk/reservations, P3-A parity, resource/economic gates |
+| Independent challenger | F03 account/run isolation before creation, separate balance/positions and scoped evidence, unchanged EMA control; explicit activation/evaluation epoch |
+| Serving/testnet/live | Approved release provenance, F05 backup/restore and retained-schema rollback, ARM/Linux measured budget, F13 remote reconciliation and testnet controls; separate owner approval for live, not granted here |
+
+Registry must reference retained data manifests, actual artifact bytes/checksums, clean/dirty/unknown release provenance, code/dependency/config versions, exact validation results and limitations. A hash is not a retained dataset or source authenticity; verify expected checksum through trusted source. Record post-commit financial evidence vs provisional telemetry separately. Before promotion, simulate persistence loss, duplicate restart, missing funding evidence, stale marks, wrong-account access and model unavailable: block new exposure where required and preserve exits. Rollback stops new candidate exposure without resetting balances or deleting history; no schema downgrade by default. Record activation UTC and evaluation epoch after verified readiness separately. Evidence packet per 13 §7. Do not conflate local, merged, operational and research acceptance.
