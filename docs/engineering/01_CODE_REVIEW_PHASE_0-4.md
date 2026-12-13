@@ -1,5 +1,7 @@
 # DaevAI — Engineering Code Review & Phase 4.1 Hardening Plan
 
+> **2026-12-13 historical-review notice:** This review describes the November snapshot, not current HEAD. Preserve its original DAI IDs, reproduction evidence and conclusions as historical records. P0-A–D implementation is now merged at `d3745d2`; production qualification and later-package limitations remain open. See [13 — HEAD audit](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) for current pinned evidence and [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) for closure owners. Earlier priority labels and rollout order are superseded by doc 11; DAI-04/05/12/15/18 remain P2-A financial work, DAI-01 belongs to P1-A, DAI-10's November rerun is historical (new strict-funding qualification F06 is open). Do not infer a reproduced failure or current server state from this historical review.
+
 **Review date:** 2026-11-24  
 **Source:** `DaevAI-main (3).zip` (uploaded repository snapshot)  
 **Scope:** Phases 0–4, with dependencies and interfaces relevant to Phase 5  
