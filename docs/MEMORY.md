@@ -1,7 +1,7 @@
 # DaevAI project memory
 
-Last updated **2026-12-09 (Asia/Calcutta)**. P0-C is merged on main. P0-D is
-locally verified for review on `codex/phase-4-1-p0-d`, based on `f7d6ee8`.
+Last updated **2026-12-13 (Asia/Calcutta)**. P0-A to P0-D are merged on main. The server has run
+main `d20e82d` since 2026-12-11 16:05 UTC (see the 2026-12-13 checkpoint below).
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -10,6 +10,19 @@ unavailable conversations or certify the current AWS runtime. Recheck the code
 and dated evidence before treating a historical statement as current.
 
 ## Current development checkpoint
+
+**2026-12-13 checkpoint.** Main `d3745d2` (Python is unchanged since `d20e82d`). The server (AWS t4g.small)
+runs `d20e82d` from a release tarball: `VERSION` and `collection_runs.code_version` carry the full commit, service
+active, 0 restarts, health OK, 0 error-level logs, ledger restored on boot. Funding settlements were backfilled
+for BTCUSDT, ETHUSDT and SOLUSDT (1,095 rows each, 0 issues) and their 1h candles re-verified (9,434 `COMPLETE`
+bars each; a few old partial bars were corrected, originals saved in a server backup CSV). A strict-funding
+3-symbol, 1-year backtest ran end to end with exact-settlement charges and a stamped manifest; it is a pipeline
+check, not a strategy claim. Exact-head checks on `d3745d2` (Python 3.13, PostgreSQL 16): 745 tests collected,
+725 passed and 20 skipped in the standard run, 745 passed with `DAEVAI_RUN_DB_TESTS=1`; Ruff and MyPy clean.
+Still open: restore rehearsal, snapshot confirmation, ARM resource evidence, rollback qualification, collector
+memory growth (about 13 MB/h, recorded every 10 min), disk recheck about 2026-12-23, first live
+`paper_exchange.position_closed` line, and the P2-A items (cross-store exit atomicity, durable funding
+idempotency, paged signal resolution, invalid-intent persistence, paper/exchange port).
 
 Recorded **2026-12-09 (Asia/Calcutta)**.
 

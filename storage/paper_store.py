@@ -79,13 +79,19 @@ class PostgresSignalStore:
         ]
 
 
+_MAX_KEY_LENGTH = 32  # PaperStateRecord.key is String(32)
+
+
 class PostgresStateStore:
     """One JSON document per ``key``. Use a key that names the network and timeframe so two setups
     sharing a database never restore each other's positions (max 32 characters)."""
 
     def __init__(self, database: Database, key: str = "ledger") -> None:
         self._db = database
-        self._key = key[:32]
+        if not key or len(key) > _MAX_KEY_LENGTH:
+            # Truncating would let two long keys collide on one row and restore each other's positions.
+            raise ValueError(f"state key must be 1-{_MAX_KEY_LENGTH} characters, got {len(key)}: {key!r}")
+        self._key = key
 
     async def load(self) -> dict[str, Any] | None:
         async with self._db.session() as session:

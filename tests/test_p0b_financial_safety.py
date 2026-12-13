@@ -144,3 +144,14 @@ async def test_postgres_invalid_signal_stays_auditable_and_is_excluded_from_scor
         async with db.session() as session:
             await session.execute(delete(SignalRecord).where(SignalRecord.signal_id.in_(ids)))
         await db.stop()
+
+
+def test_state_store_rejects_keys_longer_than_the_column():
+    """A silent key[:32] truncation could make two long keys share one ledger row."""
+    import pytest
+
+    with pytest.raises(ValueError):
+        PostgresStateStore(None, "k" * 33)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        PostgresStateStore(None, "")  # type: ignore[arg-type]
+    assert PostgresStateStore(None, "k" * 32)._key == "k" * 32  # type: ignore[arg-type]

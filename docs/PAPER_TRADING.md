@@ -31,7 +31,11 @@ priority does not change the paper setting.
 
 1. `alembic upgrade head` before restarting the collector. For the P0-A migration and rollback sequence, see [`RUNBOOK.md`](RUNBOOK.md#phase-41-p0-a-rollout).
 2. Restart the service just after a 4h boundary (see the runbook). It refuses to start if `ENVIRONMENT=live`.
-3. Boot log shows `paper_trading.started` and `paper_trading.warmed_up`.
+3. Boot log shows `paper_exchange.restored` (saved balance and open positions) and `paper_trading.started`
+   (with `restored_positions`). There is no single "warmed up" line: each symbol's strategy history is rebuilt in the
+   background (`warmup_reload`), and `paper_trading.entry_readiness` records when new entries open for a symbol.
+   Until then the health detail reads `strategy continuity/warmup pending: N symbols`. After a restart that list can
+   be long and then shrinks as symbols are re-warmed. Existing positions stay protected throughout.
 
 ## What happens
 
@@ -73,7 +77,10 @@ FROM signal_outcomes WHERE verification_source = 'paper_exchange' GROUP BY outco
   this in any report that spans a restart.
 - The saved ledger is keyed by network and timeframe (`ledger:mainnet:1h`), so different setups sharing a database do not
   restore each other's positions.
-- If saving the ledger fails, the service's health turns red (the trade continues; check the log for `persist_failed`).
+- If saving the ledger fails (`paper_exchange.persist_failed` in the log), the exchange fails closed: pending
+  non-reduce-only entry orders are cancelled (`persistence_degraded`) and new entries are blocked, health turns red, and
+  the save is retried every 15-120 s. Stops, targets, liquidations and expiry/manual closes keep working. Entries reopen
+  once the latest ledger revision has been saved.
 - Memory: it adds a small per-symbol indicator state; watch swap on the 2 GB server.
 - Startup recovery covers the prior and current 4h windows. One shared 1,000 Binance request-weight cap includes the initial pass and a 250-unit reserve for the post-socket handoff. Missing observations remain explicit and make market health degraded. The current official USDⓈ-M kline weights are 1 for limits below 100, 2 for limits 100–499, and 5 for limits 500–1,000 ([Binance kline documentation](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)).
 - The bounded replay examines at most 479 closed 1m opens per active symbol and works one symbol at a time. After replay, only constituents for still-forming aggregate bars remain in aggregator memory; the current 4h bucket is naturally retained until it closes or its late-arrival grace expires.

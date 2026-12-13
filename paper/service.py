@@ -13,8 +13,11 @@ Nothing here knows the exchange is fake except the constructor argument, which i
 exit criterion in docs/ROADMAP.md Phase 4.
 
 Timing matches the backtester: a signal is made on a CLOSED bar and the order is sent immediately, so
-it fills at the first price after the latency, i.e. at about the next bar's open. A position is closed
-at the close of its ``max_bars``-th bar after entry (EXPIRED) by a market order.
+it fills at the first price after the latency, i.e. at about the next bar's open. A position expires
+(EXPIRED) once ``opened_at_ms + max_bars * bar_ms`` has passed and a fresh mark price (at most
+``PAPER_EXPIRY_MARK_MAX_AGE_SECONDS`` old) arrives after that deadline; the exit is then a market order at
+that mark. Held bars are still counted on closed candles, but counting never closes a position, and the
+backtester (which expires at the close of the Nth processed bar) differs from this by design.
 
 Restart safety: the ledger (and each position's bookkeeping, kept in ``LedgerPosition.meta``) is saved
 by the exchange, so after a restart ``start()`` rebuilds what the service was tracking and carries on.
