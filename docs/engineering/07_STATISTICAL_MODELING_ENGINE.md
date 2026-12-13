@@ -76,3 +76,13 @@ Proposed `research/{folds,robustness,statistics}.py`, `models/statistical/`, `mo
 - Resource load and bounded jobs on AWS; no collector interruption. No production changes or new model results asserted.
 
 References for further research (not a fresh verification): Bailey et al., *The Probability of Backtest Overfitting*; Bailey & López de Prado, *The Deflated Sharpe Ratio*; Politis & Romano, *The Stationary Bootstrap*. See 08 for model contracts and 10 for release gates.
+
+---
+
+## 8. HEAD integration: validated data and execution uncertainty (2026-12-13)
+
+[11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) defines ownership; [13 F04/F06/F07/F10/F12](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#3-finding-register) identifies evidence limitations. Statistical estimates must consume P1-A corrected liquidation and qualified settled funding/coverage, P1-B diagnostics and P1-D retained consistent input snapshot; no retrospective coverage or exact-price claim from an exact-rate label. Register estimated price and intrabar ambiguity sensitivity before evaluation. No assumed missing returns/zero fill, no treating excluded symbols as successful trades; cash periods follow registered portfolio rules.
+
+For P1-D retain aligned portfolio time blocks for dependence-aware bootstrap, preserve cross-symbol dependence, record seeds, effective sample adequacy and undefined metrics; doc 12 controls trials and untouched holdout. Test concurrent input repair through snapshot consistency and stable rerun; no further access to protected data without registration.
+
+P3-A supplies measured delay, spread, trigger/fill and expiry differences; register conservative ordering and tolerances, compare matched exposure and funding boundaries rather than assume OHLC/tick equivalence. Risk estimates remain advisory to P2-C hard independent limits and atomic reservations. No new model required to fix these defects; optional models remain conditional. Expected evidence: comparable samples, reproducible uncertainty and explicit insufficient-data decisions, not guaranteed edge.
