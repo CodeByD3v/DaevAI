@@ -163,3 +163,23 @@ Start logistic/ridge models under the E00–E04 budget. One boosted family is co
 - [ ] AWS workloads benchmarked and bounded; ingestion remains priority.
 
 No new strategy is asserted profitable. The precise root causes of current AWS losses remain unknown until trade-level exports are inspected.
+
+---
+
+## 9. HEAD integration: P1 research contracts and acceptance (2026-12-13)
+
+Use [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) for sequencing and [13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) F04/F06/F07/F12 for pinned evidence and detailed regression cases. The November baseline in this document is historical; the corrected Nov 24 figures are 15 majors 4h −30.9%, 1h −96.9%, zero-cost 4h −1.4%, 519-symbol COIN 4h −0.9%. They do not establish strict-funding performance or a net edge.
+
+### P1-A — Liquidation and input coverage (F04, F07)
+- `backtest/data.py`: load aligned closed mark_price_klines on identical UTC grid, symbol and interval as trade bars; validate coverage, listing boundary, positivity and finite OHLC. Do not forward-fill. Strict replay explicitly excludes unsupported scope, records exclusions in actual replayed universe and returns INSUFFICIENT DATA if none remain. Keep labelled trade compatibility mode per doc 11.
+- `backtest/engine.py::_exit_level`: separate mark liquidation trigger from trade stop/target and execution reference; specify conservative same-bar precedence, gap and entry-bar cases, long/short symmetry. Record trigger source/price separately from fill price. Paper uses mark events and is not automatically equivalent (P3-A).
+- F07: operational health and 48h process-local recovery are not history certification. Before broad research choose a durable interval inventory or retained coverage audit with equivalent restart/repair evidence; use half-open intervals, network/symbol/timeframe, COMPLETE committed data, and explicit unknown bounds. Preserve P0-A priority and workload limits.
+- Acceptance: mark-only/trade-only crossings, missing/misaligned bars, same-bar protection/liquidation, repaired partial interval and restart evidence; manifest exclusions agree with replay; no silent fallback.
+
+### P0-C empirical prerequisite and P1-B diagnostics (F06)
+Qualify actual venue history using bounded dry run and capped repair; preserve source conflicts and Special issues. Strict exact-rate coverage is distinct from exact price coverage; disclose estimated settlement marks and amounts, register sensitivity. Frozen EMA control: same scope/cost/config, preserve historical reports, run strict baseline or report INSUFFICIENT DATA, rerun after P1-A if liquidation source changes. Do not tune on prospective holdout. P1-B must capture initial risk, MFE/MAE only during actual holding interval, delay, duration, gross executed PnL, fees, funding, net R and trigger/execution prices; reconcile equity with realized and any open-position components explicitly, never double-subtract embedded slippage. Hand-calculated trades, zero-trade schema and open-position reconciliation fixtures required.
+
+### P1-C/D/E — causal features, snapshots and experiments (F12)
+Causal feature contract includes actual availability time, quality and version; missing required data yields abstention/exclusion, not zero. Prefix invariance, batch/incremental equivalence and hand fixtures. For P1-D retain the exact normalized inputs via bounded consistent read/export; cover trade/mark/funding/metadata/quality, stable ordering, checksums and extraction revision. P0-D hashes alone cannot reconstruct rows. Test concurrent repair and deterministic rerun, corruption and missing snapshot failure. Use doc 12 loader-enforced holdout rules before extraction or inspection; November 2025–November 2026 is inspected, not holdout. Keep ≥3 chronological folds, purge/embargo, registered trial budget and dependence-aware uncertainty. P1-E uses registered Donchian, regime-trend and cross-sectional momentum hypotheses and matched no-trade/take-all/EMA controls. Record pass/fail/insufficient; no profitability guarantee.
+
+Do not introduce a new research phase or require P2-A financial migration for offline research. Integrated paper and independent challengers retain separate gates in 11/10. Evidence packets per 13 §7 required before closure.
