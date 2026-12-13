@@ -102,3 +102,15 @@ Retain manifests, code/data hashes, registered and actual trials, all outcomes (
 ## 8. Open decisions
 
 No specific numerical trial cap, search grid, minimum effect, power target, placebo replication count, holdout end, sample requirement or model has yet been registered. Choose these with the data and statistical justification before each batch; the suggested alpha and stress above are protocol defaults to be explicitly frozen, not evidence that any candidate passes. Preserve P0-A release gates and existing P0 work order; this document does not authorize implementation or deployment.
+
+---
+
+## 9. HEAD integration: retained data and qualification evidence (2026-12-13)
+
+This section extends the existing approval/access protocol, not its trial budget, endpoint or stopping rules. [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) owns implementation; [13 F04/F06/F07/F12](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#3-finding-register) provides pinned evidence. P0-D manifest hashes are not immutable row snapshots.
+
+Before a registered run, specify extraction scope, source/network, schema/revision, normalized format, stable ordering, complete input list (trade/mark/funding/metadata/quality), actual availability, consistent read/export strategy, checksum, retention location and access policy. Capture coverage/exclusions and exact-rate vs estimated-price counts/amounts; retain the historical coverage audit and actual replayed universe. Never treat repaired or unavailable data as known earlier. If input cannot be retained or verified, report INSUFFICIENT or explicitly non-confirmatory exploratory evidence; do not silently substitute rows.
+
+Develop and test snapshot loaders using synthetic or approved development intervals; enforce prospective holdout access at loader/export level before any protected data is read. Snapshot creation itself can expose data: access authorization, freeze candidate/protocol and actual uninspected interval first, log every access and preserve denial tests. Nov 2025–Nov 2026 is already inspected; Dec 2026 onward is only eligible if actually uninspected after freeze. Do not export a whole future window as a convenience.
+
+P1-D acceptance: simultaneous repair cannot create mixed inputs; same retained snapshot/config yields equivalent registered output; changed row changes hash; corrupt/missing bytes fail explicitly; no secrets, bounded resource use off collector, stable manifest-last publication. Archive failed/insufficient trials too. Before freeze define price-quality/ambiguity and cost sensitivity, scope rules and primary comparison; do not select tolerances from holdout. Offline work does not authorize paper/live deployment; doc 10 and 11 gates remain. Evidence records follow 13 §7 without modifying prior reports.
