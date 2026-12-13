@@ -3,7 +3,7 @@
 **Date:** 2026-11-24  
 **Status:** Proposed implementation specification; verify against deployed revision before editing.  
 **Scope:** Phase 0–4 corrections, Phase 4.1–4.5 research extensions, Phase 5 risk, and subsequent integration.  
-**Companion:** [Master implementation plan](05_MASTER_IMPLEMENTATION_PLAN.md). This document describes how to solve the problems; Document 05 remains the authoritative proposed sequence and work-ID register.
+**Companion:** [Master implementation plan](05_MASTER_IMPLEMENTATION_PLAN.md). This document describes how to solve the problems; Document 05 retains the historical work-ID register; Document 11 §6A governs current sequencing and gates.
 
 ## 1. Engineering decision
 
@@ -255,3 +255,18 @@ This extension resolves the decisions from the subsequent model architecture dis
 **Precedence clarification:** repository MODELING.md explicitly avoids hand-weighted composite scores and keyword-adjusted sentiment. Any illustrative weighted scanner in earlier documents is superseded by single-factor/independent transparent baselines or learned, validated weights. The registry ship gate remains beating take-every-trade and Phase 3 controls with positive cost-stressed confidence interval; PF/Sharpe floors are supplemental proposals. Store research artifacts separately from approved serving registry. No automatic promotion. Missing required features mean abstain, not zero-fill. Keep all-active collection, long/short and multiple horizons; first horizons and budgets are owner decisions.
 
 **End goal:** human-supervised autonomous quantitative trading and research workstation, always-on AWS backend, explainable predictions and decisions, independent hard risk gates, no live capital without explicit authorization. No new runtime verification, model training, external provider connection or dependency security review was performed for this extension.
+
+---
+
+## 14. HEAD integration: use shared contracts, not duplicate fixes (2026-12-13)
+
+Doc 05 retains W IDs; [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) supersedes earlier sequencing statements here. [13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) is the source-evidence/closure register. Current HEAD P0-A–D implementation is merged; the following are later-package contracts, not instructions to redo P0.
+
+- W06/P1-B: MFE/MAE bounded to holding, initial risk, actual delay/duration, gross executed/net R, fees/funding and trigger-vs-fill attribution. Reconcile equity (including any open exposure) without charging slippage twice. Use F06 qualified frozen EMA baseline; do not overwrite November evidence.
+- P1-A/F04 and P1-D/F07/F12: use 02 §9 for aligned mark liquidation, strict coverage and durable historical evidence; retain exact normalized inputs with consistent extraction and manifest checksums; doc 12 protects holdout. Unknown is not zero.
+- W02/W03/W04/P2-A F01/F02/F03/F08/F09/F11/F14: 03 §9 owns single transaction, historical exposure funding replay, scoped identities, pagination, safe invalid-decision envelope, restart-order policy and bounded durable dedup. Existing P0-B ledger lock is not a cross-store transaction. No competing journal architecture; use Option A unless separately approved.
+- W12/P2-C: aggregate pending reservations must be included atomically in stop-risk, margin, position, notional and correlated-group caps. Define account equity reference, persistent daily loss/drawdown and reservation release per fill/cancel/expiry/restart. Test burst across symbols and partial quantities, crash/recovery, rejected order and concurrent risk checks; no overcommit. Owner sets limits; estimated ES/covariance are advisory.
+- W07/P3-A F10: recorded-stream parity, separate trigger/execution domains and expiry clocks, explicit ambiguity and cost measurements. Do not change protective semantics to fit replay. F13 exchange abstraction is Phase 6, not a speculative rewrite.
+- P2-B: per-table accepted/persisted/dropped counters and handler failure counts, reconcile with bounded diagnostics, no new infrastructure. P5 read-only UI reports quality/freshness and actual scope; mock data is explicit.
+
+Use 13 §4 for targeted investigations; reproduce before calling them defects. Each closure requires 13 §7 evidence, migration preservation/rollback when relevant, applicable PostgreSQL and performance tests. No production writes or model promotion authorized.
