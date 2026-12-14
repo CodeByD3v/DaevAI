@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
 
 HOUR_MS = 3_600_000
 
@@ -37,6 +38,7 @@ class BacktestConfig:
     # "strict": charge only exact settlements and exclude symbols whose settlement coverage is not
     # supported by evidence (research). See backtest/funding.py.
     funding_mode: str = "compat"
+    liquidation_source: str = "trade"
 
     def __post_init__(self) -> None:
         if self.timeframe not in TIMEFRAME_MS:
@@ -47,6 +49,19 @@ class BacktestConfig:
             raise ValueError("risk_per_trade must be in (0, 0.5]")
         if self.funding_mode not in ("compat", "strict"):
             raise ValueError("funding_mode must be 'compat' or 'strict'")
+        if self.liquidation_source not in ("mark", "trade"):
+            raise ValueError("liquidation_source must be 'mark' or 'trade'")
+        if self.liquidation_source == "mark":
+            fees = (self.taker_fee, self.maker_fee, self.liquidation_fee)
+            if (
+                not isfinite(self.initial_equity) or not isfinite(self.leverage)
+                or not isfinite(self.assumed_funding_8h)
+                or type(self.funding_interval_ms) is not int or self.funding_interval_ms <= 0
+                or not 0 <= self.maintenance_margin < 1 / self.leverage
+                or not 0 <= self.slippage < 1
+                or not all(isfinite(fee) and fee >= 0 for fee in fees)
+            ):
+                raise ValueError("mark replay requires finite equity, leverage, and usable margin and cost parameters")
 
     @property
     def bar_ms(self) -> int:
@@ -73,6 +88,26 @@ class TradeRecord:
     bars_held: int
     exit_reason: str               # TARGET, STOP, EXPIRED, LIQUIDATED, END
     rationale: str = ""
+    liquidation_source: str = "trade"
+    trigger_source: str | None = None
+    trigger_kind: str | None = None
+    trigger_price: float | None = None
+    execution_reference: float | None = None
+    execution_convention: str | None = None
+    exit_boundary_ms: int | None = None
+    exit_interval_start_ms: int | None = None
+    exit_interval_end_ms: int | None = None
+    competing_exits: tuple[str, ...] = ()
+    confirming_mark_extreme: float | None = None
+    mark_to_trade_delta: float | None = None
+    mark_to_trade_bps: float | None = None
+    proxy_price_pnl: float | None = None
+    positive_proxy_price_pnl: bool | None = None
+    positive_simulated_liquidation_net: bool | None = None
+    stress_price: float | None = None
+    stress_price_only_net: float | None = None
+    stress_cost_only_net: float | None = None
+    stress_joint_net: float | None = None
 
 
 @dataclass(slots=True)
@@ -101,3 +136,6 @@ class BacktestResult:
     symbols: int = 0
     bars: int = 0                                  # bars replayed with trading enabled
     warmup_bars: int = 0                           # earlier bars fed to the strategy only, never traded
+    mark_coverage: dict[str, dict[str, object]] = field(default_factory=dict)
+    mark_excluded: dict[str, str] = field(default_factory=dict)
+    input_classification: str = "legacy_comparison_only"

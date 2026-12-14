@@ -14,7 +14,8 @@ Usage:
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Protocol
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -35,6 +36,10 @@ class Base(DeclarativeBase):
 
 class DatabaseError(DaevAIError):
     """Connection or session-level database failure."""
+
+
+class SessionProvider(Protocol):
+    def session(self) -> AbstractAsyncContextManager[AsyncSession]: ...
 
 
 class Database:

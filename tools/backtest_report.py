@@ -8,20 +8,24 @@ import hashlib
 import json
 import math
 import platform
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from backtest.data import FundingHistory, ResearchBars
-from backtest.models import BacktestConfig, BacktestResult
+from backtest.mark import _QualifiedMarks
+from backtest.metrics import liquidation_diagnostics
+from backtest.models import BacktestConfig, BacktestResult, TradeRecord
 from backtest.universe import UniverseSelection
-from core.database import Database
+from core.database import SessionProvider
 from storage.run_log import detect_code_provenance
 from strategy.ema_cross import EmaCrossStrategy
 
@@ -43,9 +47,12 @@ class ResearchInputs:
     selection: UniverseSelection
     candles: ResearchBars
     funding: FundingHistory | None
+    marks: _QualifiedMarks | None = None
+    dataset: dict[str, object] | None = None
+    closed_through_ms: int | None = None
 
 
-async def read_schema_revisions(db: Database) -> list[str] | None:
+async def read_schema_revisions(db: SessionProvider) -> list[str] | None:
     """Read Alembic heads in a separate, bounded session. Older databases may lack the table."""
     try:
         async with asyncio.timeout(2), db.session() as session:
@@ -78,9 +85,10 @@ def _hash_json(value: object) -> str:
 
 def _fingerprint_inputs(inputs: ResearchInputs) -> str:
     digest = hashlib.sha256()
+    encode = json.JSONEncoder(separators=(",", ":")).encode
 
     def hash_record(*values: object) -> None:
-        digest.update(json.dumps(values, separators=(",", ":")).encode("utf-8"))
+        digest.update(encode(values).encode("utf-8"))
         digest.update(b"\n")
 
     # Preserve the normalized input stream and its ordering without copying the histories.
@@ -95,13 +103,49 @@ def _fingerprint_inputs(inputs: ResearchInputs) -> str:
         for symbol, times in sorted(inputs.funding.issues.items()):
             for time_ms in times:
                 hash_record("funding_issue", symbol, time_ms)
+    if inputs.marks is not None:
+        _hash_mark_rows(inputs, hash_record)
     return digest.hexdigest()
+
+
+def _hash_mark_rows(inputs: ResearchInputs, hash_record: Callable[..., None]) -> None:
+    assert inputs.marks is not None and inputs.dataset is not None
+    network, timeframe = inputs.dataset["network"], inputs.dataset["timeframe"]
+    for symbol, mark_series in sorted(inputs.marks.matched.items()):
+        for mark in mark_series:
+            hash_record("mark_bar", network, symbol, timeframe, mark.open_time_ms,
+                        mark.open, mark.high, mark.low, mark.close)
+
+
+def intake_scope(
+    window: ResearchWindow, inputs: ResearchInputs, config: BacktestConfig, *, snapshot_fallback: bool,
+    funding_coverage: dict[str, dict[str, object]], funding_excluded: dict[str, str],
+) -> dict[str, object]:
+    return {
+        "requested_start_ms": window.start_ms, "requested_end_ms_exclusive": window.end_ms,
+        "warmup_start_ms": window.load_start_ms, "closed_through_ms": inputs.closed_through_ms,
+        "timeframe": config.timeframe, "funding_mode": config.funding_mode, "snapshot_fallback": snapshot_fallback,
+        "requested_symbols": sorted(set(window.requested_symbols)) if window.requested_symbols is not None else None,
+        "candidates": sorted(inputs.candidates), "selected": sorted(inputs.selection.selected),
+        "universe": inputs.selection.universe, "universe_excluded": sorted(inputs.selection.excluded),
+        "unclassified": sorted(inputs.selection.unclassified),
+        "trade_coverage": inputs.candles.coverage_dict(), "trade_qualified": sorted(inputs.candles.bars),
+        "trade_excluded": inputs.candles.excluded,
+        "mark_coverage": inputs.marks.coverage if inputs.marks is not None else {},
+        "mark_qualified": sorted(inputs.marks.bars) if inputs.marks is not None else [],
+        "mark_excluded": inputs.marks.excluded if inputs.marks is not None else {},
+        "funding_coverage": funding_coverage, "funding_excluded": funding_excluded,
+        "funding_source": inputs.funding.source if inputs.funding is not None else None,
+        "funding_settlement_table_missing": inputs.funding.settlement_table_missing if inputs.funding else None,
+        "dataset": inputs.dataset,
+    }
 
 
 def make_manifest(
     *, started_at: datetime, config: BacktestConfig, strategy: EmaCrossStrategy, window: ResearchWindow,
     inputs: ResearchInputs, allow_snapshot_fallback: bool, schema_revisions: list[str] | None,
     result: BacktestResult | None, reason: str | None, exit_code: int,
+    input_sha256: str | None = None, intake_scope_sha256: str | None = None, pins_matched: bool | None = None,
 ) -> dict[str, object]:
     provenance = detect_code_provenance(full=True)
     history = inputs.funding
@@ -124,6 +168,13 @@ def make_manifest(
             "stop_atr": strategy.stop_atr, "target_atr": strategy.target_atr, "max_bars": strategy.max_bars,
         })},
         "funding_policy": funding_policy,
+        "liquidation_policy": {
+            "source": config.liquidation_source,
+            "execution": "trade_price_compatibility" if config.liquidation_source == "trade"
+            else "open_or_adverse_trade_extreme_proxy",
+            "mark_policy_revision": 1 if config.liquidation_source == "mark" else None,
+            "sensitivity_liquidation_fee_multiplier": 1.5 if config.liquidation_source == "mark" else None,
+        },
         "warmup_enabled": window.warmup_bars > 0,
     }
     scope = {
@@ -145,9 +196,16 @@ def make_manifest(
         "unresolved_funding_issue_times_ms": funding_issues,
         "funding_source": history.source if history is not None else None,
         "funding_settlement_table_missing": history.settlement_table_missing if history is not None else None,
+        "mark_coverage": inputs.marks.coverage if inputs.marks is not None else {},
+        "mark_qualified_symbols": sorted(inputs.marks.bars) if inputs.marks is not None else [],
+        "mark_exclusions": inputs.marks.excluded if inputs.marks is not None else {},
+        "funding_assessed_symbols": sorted(result.funding_coverage) if result is not None else [],
+        "funding_retained_symbols": replayed,
+        "dataset": inputs.dataset,
+        "closed_through_ms": inputs.closed_through_ms,
     }
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "run_id": str(uuid4()),
         "started_at_utc": started_at.isoformat(),
         "code_version": provenance.version,
@@ -156,8 +214,12 @@ def make_manifest(
         "database_schema_revisions": schema_revisions,
         "configuration": configuration,
         "research_scope": scope,
-        "outcome": {"status": "completed" if exit_code == 0 else "insufficient_data",
+        "outcome": {"status": "completed" if exit_code == 0 else (
+            "rejected" if reason in {"mark_source_unverified", "mark_row_limit_exceeded", "mark_input_integrity_error",
+                                     "invalid_liquidation_options", "invalid_mark_window"} else "insufficient_data"
+        ),
                     "reason": reason, "exit_code": exit_code},
+        "liquidation": liquidation_diagnostics(result) if result is not None else None,
         "funding_applied": {
             "rate_source_counts": result.funding_counts,
             "price_source_counts": result.funding_price_counts,
@@ -167,9 +229,17 @@ def make_manifest(
             "replayed_candles": sum(len(bars[symbol]) for symbol in replayed),
             "funding_observations": sum(map(len, history.settlements.values())) if history is not None else 0,
             "funding_issue_times": sum(map(len, funding_issues.values())),
+            "mark_rows_read": sum(cast(int, report["rows_read"]) for report in inputs.marks.coverage.values())
+            if inputs.marks is not None else 0,
+            "mark_matched_rows": sum(map(len, inputs.marks.matched.values())) if inputs.marks is not None else 0,
+            "mark_qualified_rows": sum(map(len, inputs.marks.bars.values())) if inputs.marks is not None else 0,
+            "mark_replayed_rows": sum(len(inputs.marks.bars[s]) for s in replayed) if inputs.marks is not None else 0,
         },
         "universe_symbols_sha256": _hash_json(selected),
-        "inputs_sha256": _fingerprint_inputs(inputs),
+        "replayed_symbols_sha256": _hash_json(replayed),
+        "inputs_sha256": input_sha256 if input_sha256 is not None else _fingerprint_inputs(inputs),
+        "intake_scope_sha256": intake_scope_sha256,
+        "dataset_pins_matched": pins_matched,
         "configuration_sha256": _hash_json(configuration),
         "research_scope_sha256": _hash_json(scope),
     }
@@ -179,10 +249,10 @@ def _write_artifacts(stage: Path, result: BacktestResult, metrics: dict[str, obj
     (stage / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str), encoding="utf-8")
     (stage / "coverage.json").write_text(json.dumps(metrics["coverage"], indent=2, default=str), encoding="utf-8")
     with (stage / "trades.csv").open("w", newline="", encoding="utf-8") as fh:
-        rows = [asdict(trade) for trade in result.trades]
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0]) if rows else ["symbol"])
+        names = [f.name for f in fields(TradeRecord)]
+        writer = csv.DictWriter(fh, fieldnames=names)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows({name: getattr(trade, name) for name in names} for trade in result.trades)
     with (stage / "equity.csv").open("w", newline="", encoding="utf-8") as fh:
         curve_writer = csv.writer(fh)
         curve_writer.writerow(["time_ms", "equity"])

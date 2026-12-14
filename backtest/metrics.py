@@ -83,6 +83,56 @@ def _group(trades: list[TradeRecord], key: str) -> dict[str, dict[str, float]]:
     }
 
 
+def liquidation_diagnostics(result: BacktestResult) -> dict[str, object]:
+    trades = [t for t in result.trades if t.exit_reason == "LIQUIDATED"]
+    price_gains = [t.proxy_price_pnl for t in trades if t.positive_proxy_price_pnl and t.proxy_price_pnl is not None]
+    net_gains = [t.net_pnl for t in trades if t.positive_simulated_liquidation_net]
+    problems: set[str] = set()
+    if price_gains or net_gains:
+        problems.add("blocked_unverified_liquidation_profit")
+    deltas = {}
+    if result.config.liquidation_source == "mark":
+        for case in ("price_only", "cost_only", "joint"):
+            delta = 0.0
+            for trade in trades:
+                stress = getattr(trade, f"stress_{case}_net")
+                if stress is None or not math.isfinite(stress):
+                    problems.add("liquidation_sensitivity_unavailable")
+                    continue
+                if stress > trade.net_pnl:
+                    problems.add("liquidation_sensitivity_nonconservative")
+                delta += stress - trade.net_pnl
+            deltas[case] = delta
+    if result.insufficient_data:
+        problems.add("insufficient_data")
+    if result.input_classification in ("engineering_only", "legacy_comparison_only"):
+        problems.add(result.input_classification)
+    if result.config.funding_mode != "strict":
+        problems.add("exploratory_funding_policy")
+    ambiguity: dict[str, int] = defaultdict(int)
+    for trade in result.trades:
+        if trade.competing_exits:
+            ambiguity[f"{trade.trigger_kind}:{trade.exit_reason}"] += 1
+    return {
+        "source": result.config.liquidation_source,
+        "liquidations": len(trades),
+        "positive_proxy_price_count": len(price_gains),
+        "positive_proxy_price_pnl": math.fsum(price_gains),
+        "positive_raw_net_count": len(net_gains),
+        "positive_raw_net_pnl": math.fsum(net_gains),
+        "sensitivity_net_deltas": deltas,
+        "ambiguity_counts": dict(sorted(ambiguity.items())),
+        "research_screen": {
+            "status": (
+                "blocked_unverified_liquidation_profit" if "blocked_unverified_liquidation_profit" in problems
+                else "blocked" if problems else "individual_screen_clear"
+            ),
+            "input_classification": result.input_classification,
+            "reasons": sorted(problems),
+        },
+    }
+
+
 def compute_metrics(result: BacktestResult) -> dict[str, object]:
     cfg = result.config
     trades = result.trades
@@ -158,6 +208,7 @@ def compute_metrics(result: BacktestResult) -> dict[str, object]:
             sum(result.funding_amounts.values()) - sum(t.funding for t in trades)
         ),
         "funding_mode": cfg.funding_mode,
+        "liquidation": liquidation_diagnostics(result),
         "replayed_symbols": list(result.replayed_symbols),
         "insufficient_data": result.insufficient_data,
         "funding_coverage_summary": {

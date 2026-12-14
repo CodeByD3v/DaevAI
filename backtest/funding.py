@@ -247,6 +247,19 @@ class FundingSchedule:
 
     # ── replay ──────────────────────────────────────────────────────────────
 
+    def validate_mark_replay(self) -> None:
+        """Reject invalid cash inputs without changing the legacy schedule behavior."""
+        from math import isfinite
+
+        if type(self._interval) is not int or self._interval <= 0 or not isfinite(self._assumed):
+            raise ValueError("Mark replay requires a positive integral funding interval and finite assumed rate")
+        for symbol, history in self._history.items():
+            for event in history.entries:
+                if not isfinite(event.rate) or (
+                    event.mark_price is not None and not (isfinite(event.mark_price) and event.mark_price > 0)
+                ):
+                    raise ValueError(f"{symbol}: invalid funding rate or settlement mark at {event.time_ms}")
+
     def events(self, symbol: str, after_ms: int, up_to_ms: int) -> list[Settlement]:
         """Settlements with ``after_ms < time <= up_to_ms`` in time order. Binary search over the
         precomputed per-symbol timestamps; nothing is re-sorted per call."""
