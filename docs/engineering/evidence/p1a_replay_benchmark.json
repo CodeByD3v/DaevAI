@@ -1,0 +1,1186 @@
+{
+  "application_base": "3e9332d1391906939add97336a71677ab7138482",
+  "implementation": "8bff706f824c9f3f839c7482a35acc52c90a83f3",
+  "measurements_started_local": "2026-12-14",
+  "record_type": "local synthetic replay benchmark",
+  "original_console_measurements": {
+    "windows_version": "Windows x64, PostgreSQL 18.6, Python 3.11.9",
+    "representative": {
+      "symbols": 519,
+      "executable_bars_per_symbol": 2190,
+      "mark_rows": 1136610,
+      "mark_selects": 13,
+      "sample_columns": [
+        "seconds_rounded",
+        "peak_rss_mib_rounded"
+      ],
+      "samples": {
+        "baseline": [
+          [
+            35.96,
+            583.6
+          ],
+          [
+            45.24,
+            585.1
+          ],
+          [
+            34.73,
+            583
+          ],
+          [
+            37.15,
+            584.6
+          ],
+          [
+            35.76,
+            584.5
+          ]
+        ],
+        "trade": [
+          [
+            33.86,
+            584.6
+          ],
+          [
+            40.27,
+            584.4
+          ],
+          [
+            33.08,
+            583.9
+          ],
+          [
+            32.45,
+            584.4
+          ],
+          [
+            33.68,
+            585
+          ]
+        ],
+        "mark": [
+          [
+            49.66,
+            856.7
+          ],
+          [
+            50.46,
+            858.3
+          ],
+          [
+            53.08,
+            859.3
+          ],
+          [
+            47.99,
+            858.4
+          ],
+          [
+            51.67,
+            859.9
+          ]
+        ]
+      },
+      "mark_hash_seconds_rounded": [
+        5.21,
+        5.25,
+        4.93,
+        5.12,
+        5.29
+      ],
+      "medians": {
+        "baseline": {
+          "seconds": 35.96469179999258,
+          "peak_rss_mib": 584.53125
+        },
+        "trade": {
+          "seconds": 33.67835339999874,
+          "peak_rss_mib": 584.42578125
+        },
+        "mark": {
+          "seconds": 50.461147699999856,
+          "peak_rss_mib": 858.40625
+        }
+      },
+      "compatibility": {
+        "same_inputs_hash": true,
+        "same_equity_csv_hash": true,
+        "trades": 430,
+        "final_equity": 3669.64486446223
+      }
+    },
+    "scale120": {
+      "symbols": 120,
+      "executable_bars_per_symbol": 2190,
+      "mark_rows": 262800,
+      "mark_selects": 3,
+      "sample_columns": [
+        "seconds_rounded",
+        "peak_rss_mib_rounded"
+      ],
+      "samples": {
+        "baseline": [
+          [
+            8.76,
+            273.5
+          ],
+          [
+            8.86,
+            272.8
+          ],
+          [
+            8.96,
+            273
+          ],
+          [
+            8.79,
+            273.5
+          ],
+          [
+            8.71,
+            272.3
+          ]
+        ],
+        "trade": [
+          [
+            8.4,
+            273.4
+          ],
+          [
+            8.37,
+            273.2
+          ],
+          [
+            8.73,
+            273.1
+          ],
+          [
+            8.74,
+            273
+          ],
+          [
+            8.48,
+            274.3
+          ]
+        ],
+        "mark": [
+          [
+            12.23,
+            299.8
+          ],
+          [
+            12.12,
+            299.9
+          ],
+          [
+            12.63,
+            299.7
+          ],
+          [
+            12.54,
+            300.5
+          ],
+          [
+            12.16,
+            301.2
+          ]
+        ]
+      },
+      "mark_hash_seconds_rounded": [
+        1.22,
+        1.21,
+        1.22,
+        1.27,
+        1.21
+      ],
+      "medians": {
+        "baseline": {
+          "seconds": 8.789828699998907,
+          "peak_rss_mib": 272.96484375
+        },
+        "trade": {
+          "seconds": 8.483840900007635,
+          "peak_rss_mib": 273.23046875
+        },
+        "mark": {
+          "seconds": 12.227998000002117,
+          "peak_rss_mib": 299.9375
+        }
+      }
+    },
+    "stress_completed_before_interruption": {
+      "symbols": 817,
+      "executable_bars_per_symbol": 2190,
+      "sample_columns": [
+        "seconds_rounded",
+        "peak_rss_mib_rounded"
+      ],
+      "samples": {
+        "baseline": [
+          [
+            56.48,
+            843.4
+          ],
+          [
+            69.94,
+            844.1
+          ],
+          [
+            54.98,
+            844.1
+          ]
+        ],
+        "trade": [
+          [
+            51.97,
+            844.3
+          ],
+          [
+            51.52,
+            843.6
+          ],
+          [
+            51.51,
+            843.7
+          ]
+        ],
+        "mark": [
+          [
+            76.71,
+            1271.1
+          ],
+          [
+            96.47,
+            1271.4
+          ],
+          [
+            84.24,
+            1272.4
+          ]
+        ]
+      }
+    }
+  },
+  "measurements_finished_local": "2026-12-15",
+  "host": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "processor": "AMD64 Family 25 Model 116 Stepping 1",
+    "physical_cores": 8,
+    "logical_processors": 16,
+    "ram_gib": 15.2,
+    "postgresql": "18.6"
+  },
+  "completed_small_and_15_symbol_workloads": {
+    "platform": "win32",
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "shapes": {
+      "small": {
+        "symbols": 15,
+        "bars": 720,
+        "runs": {
+          "baseline": [
+            {
+              "seconds": 0.8638480000008713,
+              "phases_seconds": {
+                "load_research_bars": 0.1684573000020464,
+                "load_funding_history": 0.022621400003117742,
+                "_replay": 0.08143449999988661,
+                "make_manifest": 0.32768790000045556,
+                "publish_report": 0.054642700000840705
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 81.90234375
+            },
+            {
+              "seconds": 0.884990899998229,
+              "phases_seconds": {
+                "load_research_bars": 0.19902599999841186,
+                "load_funding_history": 0.02264869999999064,
+                "_replay": 0.06481039999925997,
+                "make_manifest": 0.31698709999909624,
+                "publish_report": 0.050928900000144495
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 81.8984375
+            },
+            {
+              "seconds": 0.8669238999973459,
+              "phases_seconds": {
+                "load_research_bars": 0.1765220000015688,
+                "load_funding_history": 0.02306250000037835,
+                "_replay": 0.06643540000004577,
+                "make_manifest": 0.32394249999924796,
+                "publish_report": 0.0472555000014836
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 81.65234375
+            },
+            {
+              "seconds": 0.9570249000025797,
+              "phases_seconds": {
+                "load_research_bars": 0.23163579999891226,
+                "load_funding_history": 0.025734399998327717,
+                "_replay": 0.08639689999836264,
+                "make_manifest": 0.3271311999997124,
+                "publish_report": 0.04865280000012717
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 82.14453125
+            },
+            {
+              "seconds": 1.1149111999984598,
+              "phases_seconds": {
+                "load_research_bars": 0.24886530000003404,
+                "load_funding_history": 0.034633899998880224,
+                "_replay": 0.13673569999809843,
+                "make_manifest": 0.4287538999997196,
+                "publish_report": 0.026237899997795466
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 81.7109375
+            }
+          ],
+          "trade": [
+            {
+              "seconds": 0.9423767999978736,
+              "phases_seconds": {
+                "load_research_bars": 0.2552078000007896,
+                "load_funding_history": 0.028526999998575775,
+                "_replay": 0.09269270000004326,
+                "make_manifest": 0.3161890000010317,
+                "publish_report": 0.019550000000890577
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 82.125
+            },
+            {
+              "seconds": 0.879197700000077,
+              "phases_seconds": {
+                "load_research_bars": 0.21538200000213692,
+                "load_funding_history": 0.02956090000225231,
+                "_replay": 0.07120339999892167,
+                "make_manifest": 0.29292569999961415,
+                "publish_report": 0.05278059999909601
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 82.38671875
+            },
+            {
+              "seconds": 0.8252069000009215,
+              "phases_seconds": {
+                "load_research_bars": 0.23367850000067847,
+                "load_funding_history": 0.02670149999903515,
+                "_replay": 0.0665515000000596,
+                "make_manifest": 0.2874658999971871,
+                "publish_report": 0.023324400001001777
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 81.83203125
+            },
+            {
+              "seconds": 0.8118413999982295,
+              "phases_seconds": {
+                "load_research_bars": 0.22026420000111102,
+                "load_funding_history": 0.027067499999247957,
+                "_replay": 0.06410229999892181,
+                "make_manifest": 0.2751559999996971,
+                "publish_report": 0.024268500001198845
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 82.09375
+            },
+            {
+              "seconds": 0.8231011999996554,
+              "phases_seconds": {
+                "load_research_bars": 0.19896819999848958,
+                "load_funding_history": 0.029424599997582845,
+                "_replay": 0.06640799999877345,
+                "make_manifest": 0.2758678999998665,
+                "publish_report": 0.028339099997538142
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220
+              },
+              "peak_rss_mib": 82.15234375
+            }
+          ],
+          "mark": [
+            {
+              "seconds": 1.1565776000024925,
+              "phases_seconds": {
+                "load_research_bars": 0.24581059999763966,
+                "load_research_marks": 0.10887129999900935,
+                "load_funding_history": 0.027637399998639012,
+                "_hash_mark_rows": 0.07386989999940852,
+                "_fingerprint_inputs": 0.15694209999855957,
+                "_replay": 0.09594799999831594,
+                "make_manifest": 0.22095099999933154,
+                "publish_report": 0.05353159999867785
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220,
+                "mark_raw": 10800,
+                "mark_matched": 10800
+              },
+              "peak_rss_mib": 82.60546875
+            },
+            {
+              "seconds": 1.0626154999990831,
+              "phases_seconds": {
+                "load_research_bars": 0.19291639999937615,
+                "load_research_marks": 0.0896708000000217,
+                "load_funding_history": 0.021398500000941567,
+                "_hash_mark_rows": 0.07022120000328869,
+                "_fingerprint_inputs": 0.1510935000005702,
+                "_replay": 0.10036920000129612,
+                "make_manifest": 0.21257319999858737,
+                "publish_report": 0.0523773999993864
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220,
+                "mark_raw": 10800,
+                "mark_matched": 10800
+              },
+              "peak_rss_mib": 82.734375
+            },
+            {
+              "seconds": 1.0719085999990057,
+              "phases_seconds": {
+                "load_research_bars": 0.2551836999991792,
+                "load_research_marks": 0.11846449999939068,
+                "load_funding_history": 0.028946200000063982,
+                "_hash_mark_rows": 0.05912489999900572,
+                "_fingerprint_inputs": 0.13315820000207168,
+                "_replay": 0.07279310000012629,
+                "make_manifest": 0.21207800000047428,
+                "publish_report": 0.024759699997957796
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220,
+                "mark_raw": 10800,
+                "mark_matched": 10800
+              },
+              "peak_rss_mib": 82.875
+            },
+            {
+              "seconds": 1.1297194999970088,
+              "phases_seconds": {
+                "load_research_bars": 0.22310640000068815,
+                "load_research_marks": 0.1252327999973204,
+                "load_funding_history": 0.026167899999563815,
+                "_hash_mark_rows": 0.0718882000001031,
+                "_fingerprint_inputs": 0.15073629999824334,
+                "_replay": 0.10690169999725185,
+                "make_manifest": 0.21443429999999353,
+                "publish_report": 0.04938450000190642
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220,
+                "mark_raw": 10800,
+                "mark_matched": 10800
+              },
+              "peak_rss_mib": 82.8984375
+            },
+            {
+              "seconds": 1.141507600001205,
+              "phases_seconds": {
+                "load_research_bars": 0.22112059999926714,
+                "load_research_marks": 0.10547410000071977,
+                "load_funding_history": 0.02836399999796413,
+                "_hash_mark_rows": 0.06613589999687974,
+                "_fingerprint_inputs": 0.14028910000342876,
+                "_replay": 0.08432360000006156,
+                "make_manifest": 0.28266550000262214,
+                "publish_report": 0.030914699997083517
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 11220,
+                "mark_raw": 10800,
+                "mark_matched": 10800
+              },
+              "peak_rss_mib": 82.69921875
+            }
+          ]
+        },
+        "medians": {
+          "baseline": {
+            "seconds": 0.884990899998229,
+            "peak_rss_mib": 81.8984375
+          },
+          "trade": {
+            "seconds": 0.8252069000009215,
+            "peak_rss_mib": 82.125
+          },
+          "mark": {
+            "seconds": 1.1297194999970088,
+            "peak_rss_mib": 82.734375
+          }
+        }
+      },
+      "scale15": {
+        "symbols": 15,
+        "bars": 2190,
+        "runs": {
+          "baseline": [
+            {
+              "seconds": 2.0215787000015553,
+              "phases_seconds": {
+                "load_research_bars": 0.6681879999996454,
+                "load_funding_history": 0.1730454999997164,
+                "_replay": 0.30928920000224025,
+                "make_manifest": 0.5579803000000538,
+                "publish_report": 0.07012419999955455
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.34375
+            },
+            {
+              "seconds": 1.9124048000012408,
+              "phases_seconds": {
+                "load_research_bars": 0.6384378000002471,
+                "load_funding_history": 0.1685302000005322,
+                "_replay": 0.2914811999980884,
+                "make_manifest": 0.5424775999999838,
+                "publish_report": 0.03476840000075754
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.08203125
+            },
+            {
+              "seconds": 1.77310430000216,
+              "phases_seconds": {
+                "load_research_bars": 0.5713254000002053,
+                "load_funding_history": 0.16306609999810462,
+                "_replay": 0.2590782000006584,
+                "make_manifest": 0.5441144999967946,
+                "publish_report": 0.0385232000007818
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.50390625
+            },
+            {
+              "seconds": 1.7479018999983964,
+              "phases_seconds": {
+                "load_research_bars": 0.5800132000003941,
+                "load_funding_history": 0.13197320000108448,
+                "_replay": 0.25987460000033025,
+                "make_manifest": 0.5484668000026431,
+                "publish_report": 0.031570699997246265
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.33984375
+            },
+            {
+              "seconds": 1.791934200002288,
+              "phases_seconds": {
+                "load_research_bars": 0.5656016000029922,
+                "load_funding_history": 0.1495481000019936,
+                "_replay": 0.256071099996916,
+                "make_manifest": 0.5648328000024776,
+                "publish_report": 0.04110040000159643
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.66015625
+            }
+          ],
+          "trade": [
+            {
+              "seconds": 1.7483022000014898,
+              "phases_seconds": {
+                "load_research_bars": 0.5246431999985361,
+                "load_funding_history": 0.1402113999974972,
+                "_replay": 0.29327220000050147,
+                "make_manifest": 0.5106592000011005,
+                "publish_report": 0.0334234000001743
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 105.0859375
+            },
+            {
+              "seconds": 1.7014697000013257,
+              "phases_seconds": {
+                "load_research_bars": 0.5963450000017474,
+                "load_funding_history": 0.1336102999994182,
+                "_replay": 0.25474170000234153,
+                "make_manifest": 0.4690875000014785,
+                "publish_report": 0.02720199999748729
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.66015625
+            },
+            {
+              "seconds": 1.643763799998851,
+              "phases_seconds": {
+                "load_research_bars": 0.6438730000008945,
+                "load_funding_history": 0.124295899997378,
+                "_replay": 0.24009769999975106,
+                "make_manifest": 0.39577080000162823,
+                "publish_report": 0.025318700001662364
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.70703125
+            },
+            {
+              "seconds": 1.7425006000012218,
+              "phases_seconds": {
+                "load_research_bars": 0.5689443000010215,
+                "load_funding_history": 0.15384830000039074,
+                "_replay": 0.23016769999958342,
+                "make_manifest": 0.5083082999990438,
+                "publish_report": 0.06499519999852055
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.859375
+            },
+            {
+              "seconds": 1.6690686999972968,
+              "phases_seconds": {
+                "load_research_bars": 0.555310499999905,
+                "load_funding_history": 0.1330043999987538,
+                "_replay": 0.2137648000025365,
+                "make_manifest": 0.5004508999991231,
+                "publish_report": 0.02765269999872544
+              },
+              "queries": {
+                "total": 7
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270
+              },
+              "peak_rss_mib": 104.96484375
+            }
+          ],
+          "mark": [
+            {
+              "seconds": 2.418645200003084,
+              "phases_seconds": {
+                "load_research_bars": 0.5605125999973097,
+                "load_research_marks": 0.3317276999987371,
+                "load_funding_history": 0.15595869999742717,
+                "_hash_mark_rows": 0.17520040000090376,
+                "_fingerprint_inputs": 0.4663729999992938,
+                "_replay": 0.3126570999993419,
+                "make_manifest": 0.22155040000143345,
+                "publish_report": 0.07081370000014431
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270,
+                "mark_raw": 32850,
+                "mark_matched": 32850
+              },
+              "peak_rss_mib": 104.95703125
+            },
+            {
+              "seconds": 2.5300712999996904,
+              "phases_seconds": {
+                "load_research_bars": 0.5812217999991844,
+                "load_research_marks": 0.35024870000052033,
+                "load_funding_history": 0.17259329999797046,
+                "_hash_mark_rows": 0.20536550000178977,
+                "_fingerprint_inputs": 0.5086871999992582,
+                "_replay": 0.33157890000074985,
+                "make_manifest": 0.21736009999949601,
+                "publish_report": 0.054746800000430085
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270,
+                "mark_raw": 32850,
+                "mark_matched": 32850
+              },
+              "peak_rss_mib": 105.1953125
+            },
+            {
+              "seconds": 2.353953099998762,
+              "phases_seconds": {
+                "load_research_bars": 0.5939822000000277,
+                "load_research_marks": 0.3100860000013199,
+                "load_funding_history": 0.17703550000078394,
+                "_hash_mark_rows": 0.16783050000231015,
+                "_fingerprint_inputs": 0.42787780000071507,
+                "_replay": 0.29570199999943725,
+                "make_manifest": 0.2196566000020539,
+                "publish_report": 0.04110959999889019
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270,
+                "mark_raw": 32850,
+                "mark_matched": 32850
+              },
+              "peak_rss_mib": 105.234375
+            },
+            {
+              "seconds": 2.2586314999971364,
+              "phases_seconds": {
+                "load_research_bars": 0.5776239999977406,
+                "load_research_marks": 0.334528200000932,
+                "load_funding_history": 0.12980080000124872,
+                "_hash_mark_rows": 0.19638639999902807,
+                "_fingerprint_inputs": 0.4347877000000153,
+                "_replay": 0.2575388999975985,
+                "make_manifest": 0.21358089999921503,
+                "publish_report": 0.0413708999985829
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270,
+                "mark_raw": 32850,
+                "mark_matched": 32850
+              },
+              "peak_rss_mib": 105.50390625
+            },
+            {
+              "seconds": 2.2937459999993735,
+              "phases_seconds": {
+                "load_research_bars": 0.5653773999983969,
+                "load_research_marks": 0.36269069999980275,
+                "load_funding_history": 0.14141339999696356,
+                "_hash_mark_rows": 0.17640510000273935,
+                "_fingerprint_inputs": 0.42179290000058245,
+                "_replay": 0.27282910000212723,
+                "make_manifest": 0.22182620000239694,
+                "publish_report": 0.04103469999972731
+              },
+              "queries": {
+                "total": 25,
+                "mark_selects": 1
+              },
+              "loaded_rows": {
+                "trade_qualified": 33270,
+                "mark_raw": 32850,
+                "mark_matched": 32850
+              },
+              "peak_rss_mib": 105.38671875
+            }
+          ]
+        },
+        "medians": {
+          "baseline": {
+            "seconds": 1.791934200002288,
+            "peak_rss_mib": 104.34375
+          },
+          "trade": {
+            "seconds": 1.7014697000013257,
+            "peak_rss_mib": 104.859375
+          },
+          "mark": {
+            "seconds": 2.353953099998762,
+            "peak_rss_mib": 105.234375
+          }
+        }
+      }
+    },
+    "query_plans": {
+      "1h": "Subquery Scan on m\n  ->  Limit\n        ->  Sort\n              Sort Key: mark_price_klines.open_time_ms\n              ->  Bitmap Heap Scan on mark_price_klines\n                    Recheck Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '1h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))\n                    ->  Bitmap Index Scan on mark_price_klines_pkey\n                          Index Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '1h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))",
+      "4h": "Subquery Scan on m\n  ->  Limit\n        ->  Sort\n              Sort Key: mark_price_klines.open_time_ms\n              ->  Bitmap Heap Scan on mark_price_klines\n                    Recheck Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))\n                    ->  Bitmap Index Scan on mark_price_klines_pkey\n                          Index Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))"
+    }
+  },
+  "resumed_stress_telemetry": {
+    "platform": "win32",
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "shapes": {
+      "stress": {
+        "symbols": 817,
+        "bars": 2190,
+        "runs": {
+          "baseline": [
+            {
+              "seconds": 51.28460020000057,
+              "phases_seconds": {
+                "load_research_bars": 22.464209000001574,
+                "load_funding_history": 6.256601899996895,
+                "_replay": 8.71416809999937,
+                "make_manifest": 13.296686999998201,
+                "publish_report": 0.09027430000060122
+              },
+              "queries": {
+                "total": 59
+              },
+              "loaded_rows": {
+                "trade_qualified": 1812106
+              },
+              "peak_rss_mib": 843.53515625
+            },
+            {
+              "seconds": 55.25010060000204,
+              "phases_seconds": {
+                "load_research_bars": 22.535895199998777,
+                "load_funding_history": 6.281879100002698,
+                "_replay": 9.00718710000001,
+                "make_manifest": 16.84399819999817,
+                "publish_report": 0.10943680000127642
+              },
+              "queries": {
+                "total": 59
+              },
+              "loaded_rows": {
+                "trade_qualified": 1812106
+              },
+              "peak_rss_mib": 844.3125
+            }
+          ],
+          "trade": [
+            {
+              "seconds": 51.43754590000026,
+              "phases_seconds": {
+                "load_research_bars": 25.3210739999995,
+                "load_funding_history": 6.245378299998265,
+                "_replay": 7.999479400001292,
+                "make_manifest": 10.718440399999963,
+                "publish_report": 0.11738159999731579
+              },
+              "queries": {
+                "total": 59
+              },
+              "loaded_rows": {
+                "trade_qualified": 1812106
+              },
+              "peak_rss_mib": 843.07421875
+            },
+            {
+              "seconds": 48.61551569999938,
+              "phases_seconds": {
+                "load_research_bars": 22.25527510000029,
+                "load_funding_history": 6.3584134000011545,
+                "_replay": 7.901358500002971,
+                "make_manifest": 11.012320499998168,
+                "publish_report": 0.1251540000012028
+              },
+              "queries": {
+                "total": 59
+              },
+              "loaded_rows": {
+                "trade_qualified": 1812106
+              },
+              "peak_rss_mib": 845.109375
+            }
+          ],
+          "mark": [
+            {
+              "seconds": 72.81684339999993,
+              "phases_seconds": {
+                "load_research_bars": 22.597034300000814,
+                "load_research_marks": 15.493048599997564,
+                "load_funding_history": 6.222142199996597,
+                "_hash_mark_rows": 7.716062100000272,
+                "_fingerprint_inputs": 18.48023490000196,
+                "_replay": 6.598063400000683,
+                "make_manifest": 0.21882140000161598,
+                "publish_report": 0.18021089999820106
+              },
+              "queries": {
+                "total": 241,
+                "mark_selects": 21
+              },
+              "loaded_rows": {
+                "trade_qualified": 1812106,
+                "mark_raw": 1789230,
+                "mark_matched": 1789230
+              },
+              "peak_rss_mib": 1270.9765625
+            },
+            {
+              "seconds": 73.16951859999972,
+              "phases_seconds": {
+                "load_research_bars": 23.19663280000168,
+                "load_research_marks": 15.592284199999995,
+                "load_funding_history": 6.186387499998091,
+                "_hash_mark_rows": 7.661940899997717,
+                "_fingerprint_inputs": 18.121263699998963,
+                "_replay": 6.632011599998805,
+                "make_manifest": 0.22765609999987646,
+                "publish_report": 0.18108099999881233
+              },
+              "queries": {
+                "total": 241,
+                "mark_selects": 21
+              },
+              "loaded_rows": {
+                "trade_qualified": 1812106,
+                "mark_raw": 1789230,
+                "mark_matched": 1789230
+              },
+              "peak_rss_mib": 1272.1953125
+            }
+          ]
+        },
+        "medians": {
+          "baseline": {
+            "seconds": 53.267350400001305,
+            "peak_rss_mib": 843.923828125
+          },
+          "trade": {
+            "seconds": 50.02653079999982,
+            "peak_rss_mib": 844.091796875
+          },
+          "mark": {
+            "seconds": 72.99318099999982,
+            "peak_rss_mib": 1271.5859375
+          }
+        }
+      }
+    },
+    "query_plans": {
+      "4h": "Subquery Scan on m\n  ->  Limit\n        ->  Sort\n              Sort Key: mark_price_klines.open_time_ms\n              ->  Bitmap Heap Scan on mark_price_klines\n                    Recheck Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))\n                    ->  Bitmap Index Scan on mark_price_klines_pkey\n                          Index Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))"
+    }
+  },
+  "combined_five_pass_stress_summary": {
+    "baseline": {
+      "median_seconds": 55.25010060000204,
+      "maximum_seconds": 69.94,
+      "maximum_rss_mib": 844.3125
+    },
+    "trade": {
+      "median_seconds": 51.51,
+      "maximum_seconds": 51.97,
+      "maximum_rss_mib": 845.109375
+    },
+    "mark": {
+      "median_seconds": 76.71,
+      "maximum_seconds": 96.47,
+      "maximum_rss_mib": 1272.4
+    }
+  },
+  "sparse_fixture": {
+    "shape": "sparse-representative",
+    "symbols": 519,
+    "expected_marks": 1136610,
+    "mark_rows_read": 1136600,
+    "mark_selects": 13,
+    "missing_listing_edge": [
+      "P1AB0001",
+      "P1AB0051",
+      "P1AB0101",
+      "P1AB0151",
+      "P1AB0201",
+      "P1AB0251",
+      "P1AB0301",
+      "P1AB0351",
+      "P1AB0401",
+      "P1AB0451",
+      "P1AB0501"
+    ],
+    "off_grid_symbol": "P1AB0002",
+    "off_grid_diagnostics": {
+      "expected_start_ms": 1735689600000,
+      "expected_end_ms": 1767225600000,
+      "expected_bars": 2190,
+      "rows_read": 2191,
+      "rows_read_is_lower_bound": true,
+      "matched_bars": 2189,
+      "invalid_rows": 1,
+      "invalid_examples": [
+        1735689600001
+      ],
+      "missing_interval_count": 1,
+      "missing_intervals": [
+        [
+          1767211200000,
+          1767225600000
+        ]
+      ],
+      "reasons": [
+        "misaligned_timestamp",
+        "missing_trailing",
+        "row_overflow"
+      ],
+      "qualified_for_replay": false
+    },
+    "excluded": 12,
+    "qualified": 507,
+    "peak_mib": 673.68359375,
+    "trade_load_seconds": 15.224,
+    "mark_load_seconds": 10.979
+  },
+  "approved_budget_checks": {
+    "representative_trade_relative_to_baseline": {
+      "value": 0.9364282498871765,
+      "maximum": 1.1,
+      "passed": true
+    },
+    "representative_mark_relative_to_trade": {
+      "value": 1.4983258563942066,
+      "maximum": 2.25,
+      "passed": true
+    },
+    "representative_trade_extra_peak_rss_mib": {
+      "value": -0.10000000000002274,
+      "maximum": 32,
+      "passed": true
+    },
+    "representative_mark_extra_peak_rss_mib": {
+      "value": 274.9,
+      "maximum": 320,
+      "passed": true
+    },
+    "stress_mark_extra_peak_rss_mib": {
+      "value": 427.2906250000001,
+      "maximum": 480,
+      "passed": true
+    },
+    "representative_mark_hash_seconds_per_million": {
+      "value": 4.58380623080916,
+      "maximum": 5,
+      "passed": true
+    },
+    "representative_mark_hash_fraction": {
+      "value": 0.10324775074428232,
+      "maximum": 0.25,
+      "passed": true
+    },
+    "incremental_time_per_row_519_vs_120": {
+      "value": 1.036392107333851,
+      "maximum": 1.5,
+      "passed": true
+    },
+    "peak_rss_per_row_519_vs_120": {
+      "value": 0.660095648235574,
+      "maximum": 1.5,
+      "passed": true
+    }
+  },
+  "representative_intake_accounting": {
+    "shape": "representative-intake-accounting",
+    "canonical_bytes": 283050394,
+    "canonical_mark_bytes": 125628159,
+    "mark_rows": 1136610,
+    "trade_rows": 1151142,
+    "funding_rows": 569862,
+    "inputs_sha256": "76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9",
+    "trade_reads_seconds": 16.082658299998002,
+    "trade_validation_seconds": 0.7316367000021273,
+    "mark_reads_seconds": 9.573099400000501,
+    "mark_validation_alignment_seconds": 1.6256623999979638,
+    "funding_load_seconds": 4.898477200000343,
+    "hash_seconds_with_byte_meter": 13.758462300000247,
+    "mark_hash_seconds_with_byte_meter": 5.540792700001475
+  }
+}

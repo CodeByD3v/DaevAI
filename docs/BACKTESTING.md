@@ -259,11 +259,10 @@ print("max concurrent positions:", mx)
 
 ## Known limits (read before trusting a number)
 
-1. **Funding history is short.** The `funding_rates` table holds only what the collector saw live. Earlier
-   settlements use the assumed rate (default 0.01% per 8 h): about 68 of 6,130 settlements are stored in the
-   15-symbol 4h run and about 700 of 11,400 in the whole-universe run. Real rates on small caps can be strongly
-   negative or positive (CYBERUSDT paid -0.3% to -0.5% per 4 h in Nov 2026), so funding is mostly unmodelled. Backfilling
-   exact per-settlement history from `/fapi/v1/fundingRate` is on the Phase 3 checklist.
+1. **Funding history must be qualified separately.** Strict funding uses exact settlement evidence and excludes
+   unsupported windows. An exact rate can still use an estimated settlement price when the settlement mark is absent.
+   The historical 15-symbol 4h and whole-universe results used the older mixture of collected snapshots and assumed
+   rates. Keep those baselines labelled and use strict funding for an eligible research run.
 2. **Liquidation fill evidence.** Mark-triggered closes use trade-price execution proxies. The report preserves raw
    proxy PnL and shows separate price, fee and joint sensitivities on the same trades. Positive raw proxy price or
    net liquidation PnL blocks the run from qualifying a research candidate. A historical trade replay remains a
