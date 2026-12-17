@@ -21,6 +21,7 @@ from backtest.mark import (
     MarkHistory,
     MarkHistoryError,
     executable_windows,
+    qualify_marks,
 )
 from backtest.models import HOUR_MS as H
 from backtest.models import BacktestConfig
@@ -80,11 +81,14 @@ def test_missing_or_invalid_marks_exclude_entire_symbol(marks, reason):
 
 def test_mark_api_rejects_forged_prepared_objects_and_mismatched_timeframe():
     replay = Backtester(BacktestConfig(liquidation_source="mark"), Scripted({}))
+    trade = {"A": [candle(0)]}
     for history in (None, MarkHistory("4h", 0, H, {})):
         with pytest.raises(ValueError, match="raw MarkHistory"):
-            replay.run({"A": [candle(0)]}, mark_history=history)
+            replay.run(trade, mark_history=history)
+    prepared = qualify_marks("1h", {"A": (0, H)}, trade, {"A": [MarkBar(0, 100, 101, 99, 100)]})
+    assert "A" in prepared.bars
     with pytest.raises(ValueError, match="raw MarkHistory"):
-        replay.run({"A": [candle(0)]}, mark_history=object())  # type: ignore[arg-type]
+        replay.run(trade, mark_history=prepared)  # type: ignore[arg-type]
 
 
 async def test_mark_loader_empty_universe_issues_no_queries():
@@ -307,6 +311,7 @@ async def test_bound_postgres_intake_and_replay_rejects_changed_input(tmp_path, 
         assert mark_statements == []
         manifest = json.loads((trade / "manifest.json").read_text())
         assert manifest["row_counts"]["mark_rows_read"] == 0
+        assert manifest["liquidation"]["research_screen"]["input_classification"] == "legacy_comparison_only"
     finally:
         async with db.session() as session:
             for table in ("candles", "mark_price_klines", "funding_settlements"):
