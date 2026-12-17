@@ -13,7 +13,7 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.engine.base import Engine
 
-from backtest.data import ResearchBars, load_research_marks
+from backtest.data import FUNDING_READ_PAD_MS, ResearchBars, load_research_marks
 from backtest.engine import Backtester
 from backtest.mark import (
     MAX_MARK_ROWS,
@@ -28,6 +28,7 @@ from backtest.models import BacktestConfig
 from core.config import get_config
 from core.database import Database
 from storage.partitions import ensure_partitions_covering
+from strategy.ema_cross import EmaCrossStrategy
 from tests.test_backtest_mark_liquidation import Scripted, candle
 from tools import run_backtest
 from tools.backtest_intake import BoundRead
@@ -95,6 +96,150 @@ async def test_mark_loader_empty_universe_issues_no_queries():
     assert not (await load_research_marks(
         UntouchableMarks(), "1h", ResearchBars({}, {}, {}), 0, H, H,  # type: ignore[arg-type]
     )).coverage
+
+
+@pytest.mark.skipif(os.getenv("DAEVAI_RUN_DB_TESTS") != "1", reason="opt-in disposable PostgreSQL mark/CLI integration")
+@pytest.mark.parametrize("with_warmup", [False, True], ids=["listing-and-delivery", "trade-only-warmup"])
+async def test_t3_postgres_executable_lifetime_boundaries(tmp_path, monkeypatch, with_warmup):
+    start = 1_735_689_600_000  # 2025-01-01 UTC.
+    end = start + 24 * H
+    warmup = EmaCrossStrategy().warmup_bars + 1 if with_warmup else 0
+    data_start = start - warmup * H
+    prefix = "P1T3" + uuid4().hex[:10].upper()
+    before, after, unknown, delivered, missing = [
+        prefix + label for label in ("BEFORE", "AFTER", "UNKNOWN", "DELIVERED", "MISSING")
+    ]
+    symbols = sorted([before, after, unknown, delivered, missing])
+    metadata = {
+        before: (start + H - 1, end),
+        after: (start + H + 1, None),
+        unknown: (None, None),
+        delivered: (None, end - H + 1),
+        missing: (data_start - 1, end + 1),
+    }
+    url = make_url(get_config().resolved_database_url)
+    assert url.host in ("127.0.0.1", "localhost"), "use a disposable loopback PostgreSQL database"
+    db = Database(get_config().resolved_database_url)
+    await db.start()
+    try:
+        async with db.session() as session:
+            await ensure_partitions_covering(session, table="candles", start_ms=data_start, end_ms=end)
+            await session.execute(text("""
+                INSERT INTO symbols (symbol, base_asset, quote_asset, margin_asset, contract_type, status,
+                                     underlying_type, underlying_sub_type, first_seen_ms, last_seen_ms,
+                                     onboard_date_ms, delivery_date_ms)
+                VALUES (:symbol, 'P1T3', 'USDT', 'USDT', 'PERPETUAL', 'TRADING', 'COIN', '', :start, :start,
+                        :onboard, :delivery)
+            """), [{"symbol": sym, "start": start, "onboard": onboard, "delivery": delivery}
+                   for sym, (onboard, delivery) in metadata.items()])
+            await session.execute(text("""
+                INSERT INTO candles (symbol, timeframe, open_time_ms, open, high, low, close, volume, quality)
+                SELECT :symbol, '1h', t, 100, 101, 99, 100, 1, 'COMPLETE'
+                FROM generate_series(CAST(:first AS bigint), CAST(:last AS bigint), CAST(:step AS bigint)) t
+            """), [{"symbol": sym, "first": data_start, "last": end - H, "step": H} for sym in symbols])
+            # Rows before listing, after delivery and at the exclusive right endpoint
+            # are decoys. No symbol has marks at the indicator-only warmup times.
+            await session.execute(text("""
+                INSERT INTO mark_price_klines (symbol, timeframe, open_time_ms, open, high, low, close)
+                SELECT :symbol, '1h', t, 100, 101, 99, 100
+                FROM generate_series(CAST(:first AS bigint), CAST(:last AS bigint), CAST(:step AS bigint)) t
+                WHERE t <> :omitted
+            """), [{"symbol": sym, "first": start, "last": end, "step": H,
+                    "omitted": start + 2 * H if sym == missing else -1} for sym in symbols])
+
+        registry = tmp_path / "registry"
+        registry.mkdir()
+        monkeypatch.setenv("DAEVAI_P1A_EVIDENCE_DIR", str(registry))
+        record = {
+            "dataset_id": "p1a-t3-lifetime-boundaries", "source_kind": "synthetic",
+            "host": url.host, "port": url.port or 5432, "database": url.database, "server_ip": "127.0.0.1",
+            "timeframe": "1h", "universe": "all", "symbols": symbols,
+            "authorized_start_ms": min(data_start, start - FUNDING_READ_PAD_MS),
+            "authorized_end_ms_exclusive": end + FUNDING_READ_PAD_MS + 1,
+            "closed_through_ms": end, "attestation_ref": "disposable-t3-fixture",
+        }
+        evidence = registry / "fixture.json"
+        evidence.write_text(json.dumps(record), encoding="utf-8")
+        calls = []
+
+        def on_bar(_self, symbol, bar):
+            calls.append((symbol, bar.open_time_ms))
+
+        monkeypatch.setattr(EmaCrossStrategy, "on_bar", on_bar)
+
+        async def execute(name, *extra):
+            out = tmp_path / name
+            options = [
+                "--start", "2025-01-01", "--end", "2025-01-02", "--symbols", ",".join(symbols),
+                "--history-network", "mainnet", "--history-evidence", "fixture", "--out", str(out), *extra,
+            ]
+            if not with_warmup:
+                options.append("--no-warmup")
+            assert await run(build_parser().parse_args(options)) == 0
+            return out, json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+
+        _, intake = await execute("intake", "--intake")
+        assert calls == []
+        for pin in ("inputs_sha256", "intake_scope_sha256"):
+            record[pin] = intake[pin]
+        evidence.write_text(json.dumps(record), encoding="utf-8")
+        output, manifest = await execute("replay")
+        assert manifest["dataset_pins_matched"] is True
+
+        scope = manifest["research_scope"]
+        admitted = [unknown] if with_warmup else sorted([before, after, unknown])
+        expected_starts = {before: start + H, after: start + 2 * H, unknown: start, missing: start}
+        assert scope["replayed_symbols"] == scope["mark_qualified_symbols"] == admitted
+        assert scope["candle_qualified_symbols"] == sorted([*admitted, missing])
+        assert scope["requested_end_ms_exclusive"] == end
+        assert scope["required_warmup_bars"] == warmup
+        assert scope["mark_coverage"] == intake["intake_scope"]["mark_coverage"]
+        assert scope["candle_coverage"][delivered]["expected_end_ms"] == end - H
+        assert scope["candle_coverage"][delivered]["requested_observed_bars"] == 23
+        assert scope["candle_coverage"][delivered]["missing_intervals"] == []
+        assert scope["candle_exclusions"][delivered] == "requested_window_crosses_known_delivery"
+        assert delivered not in scope["mark_coverage"]
+
+        for symbol in [*admitted, missing]:
+            report = scope["mark_coverage"][symbol]
+            first = expected_starts[symbol]
+            count = (end - first) // H
+            assert (report["expected_start_ms"], report["expected_end_ms"]) == (first, end)
+            assert report["expected_bars"] == count
+            assert report["rows_read"] == report["matched_bars"] == count - (symbol == missing)
+            assert report["rows_read_is_lower_bound"] is False
+            assert report["qualified_for_replay"] is (symbol != missing)
+            assert report["reasons"] == (["missing_internal"] if symbol == missing else [])
+        assert scope["mark_exclusions"] == {missing: "missing_internal"}
+        assert scope["mark_coverage"][missing]["missing_intervals"] == [[start + 2 * H, start + 3 * H]]
+        assert scope["candle_coverage"][unknown]["onboard_date_ms"] is None
+        assert scope["candle_coverage"][unknown]["delivery_date_ms"] is None
+        assert scope["candle_coverage"][before]["requested_expected_bars"] == 23
+        assert scope["candle_coverage"][after]["requested_expected_bars"] == 22
+        if with_warmup:
+            for symbol in (before, after):
+                assert scope["candle_exclusions"][symbol] == "insufficient_verified_warmup"
+                assert symbol not in scope["mark_coverage"]
+            assert scope["candle_coverage"][unknown]["available_warmup_bars"] == warmup
+        else:
+            assert scope["candle_coverage"][before]["delivery_date_ms"] == end
+
+        expected_callbacks = sorted((sym, t) for sym in admitted
+                                    for t in range(data_start if with_warmup else expected_starts[sym], end, H))
+        assert sorted(calls) == expected_callbacks
+        assert manifest["row_counts"]["replayed_candles"] == len(calls)
+        matched = sum((end - expected_starts[sym]) // H for sym in admitted)
+        assert manifest["row_counts"]["mark_replayed_rows"] == matched
+        assert manifest["row_counts"]["mark_rows_read"] == matched + 23
+        coverage = json.loads((output / "coverage.json").read_text(encoding="utf-8"))
+        assert sorted(sym for sym in coverage if coverage[sym]["replayed"]) == admitted
+        assert all(coverage[sym]["mark"] == {"status": "not_assessed"} for sym in symbols
+                   if sym not in scope["mark_coverage"])
+    finally:
+        async with db.session() as session:
+            for table in ("candles", "mark_price_klines", "symbols"):
+                await session.execute(text(f"DELETE FROM {table} WHERE symbol = ANY(:symbols)"), {"symbols": symbols})
+        await db.stop()
 
 
 @pytest.mark.skipif(os.getenv("DAEVAI_RUN_DB_TESTS") != "1", reason="opt-in disposable PostgreSQL mark/CLI integration")

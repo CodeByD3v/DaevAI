@@ -55,6 +55,9 @@ artifact files and field meanings. Version 3 appends separate trigger and execut
 including a full header for an empty trade list. It is published after the completed
 artifact bytes are hashed. Expect `metrics.json`, `coverage.json`, `trades.csv`
 and `equity.csv` for a completed replay. Trade compatibility also retains its legacy empty strict-funding artifacts.
+When consuming an archived replay, dispatch on `schema_version`. Version 2 retains its original trade fields.
+Version 3 adds separate liquidation, mark coverage, binding and sensitivity fields. Reject unsupported versions
+explicitly. The [compatibility fixture](../tests/fixtures/p1a_manifest_v2/README.md) retains a v2 report from the approved base.
 If selection, coverage, funding or source checks block mark replay, the manifest records the outcome without success
 metrics. A directory without a final manifest is incomplete. Use another output path when retrying.
 

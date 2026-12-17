@@ -63,7 +63,11 @@ The [traceability record](P1A_MARK_PRICE_LIQUIDATION_TRACEABILITY.md) identifies
 | T12 PostgreSQL timeout and legacy reads | The integration verified the 30 s transaction-local statement timeout and used a 400 ms local override under a lock to trigger PostgreSQL cancellation (SQLSTATE 57014). The CLI published only the `mark_history_unavailable` manifest. Explicit trade mode issued zero statements involving the mark table and reported zero mark rows. |
 | Funding event resource policy | Compatibility mark mode rejects an interval that would produce more than 256 grid ticks in a full bar. A 1 ms interval would request 3.6 million ticks in 1h and 14.4 million in 4h. Every mark-mode funding window counts stored candidates and grid ticks before slicing, grid iteration or overlap suppression. Strict mode counts only stored exact candidates. The check keeps the `(after, cutoff]` clock and rejects the whole over-budget window. Trade mode uses the original uncapped path. The regression uses a three-millisecond window to verify that behavior with a small allocation. |
 
-## Final source verification
+## Final integrated verification
+
+PR #22 integrates `f462266db661851a5a09f8001f3b34629b57e9ee`, the main tip that merged PR #21. The integration retains the accepted PR #19 application base and the later PR #20 and #21 changes. The final verification records the merged source and both new acceptance suites.
+
+## Follow-up source verification before integration
 
 The final application and test sources were verified at `e7d349a1092251286685562a7705c1f8ac707156` on December 17, 2026. The benchmark runtime is `a56c3eeee97320c7240223e49b58b3e9f327cd7d`. Its four changed runtime file blobs match the verified source revision. The later acceptance commit records evidence only.
 
