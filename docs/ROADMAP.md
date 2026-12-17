@@ -92,7 +92,7 @@ against a real database yet. Specifically still unverified:
   sandbox)
 - `tools/backfill_history.py`'s actual Binance fetch path (only its pure parsing
   logic, `_parse_klines`/`_parse_date`, is unit-tested -- same gap pattern as
-  `tools/smoke_test_binance.py` and `tools/test_dynamic_subscriptions.py`)
+  `tools/smoke_test_binance.py` and `tests/test_dynamic_subscription.py`)
 
 **Verified on a real testnet run (user, not the sandbox):** the `!markPrice@arr` stream
 connects on the `/market` route and rows land in all tables.
