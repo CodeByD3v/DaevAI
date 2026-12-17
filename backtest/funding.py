@@ -28,10 +28,12 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from math import isfinite
 from typing import NamedTuple
 
 HOUR_MS = 3_600_000
 DEFAULT_INTERVAL_MS = 8 * HOUR_MS
+MAX_MARK_FUNDING_CANDIDATES = 256
 MINUTE_MS = 60_000
 # A stored settlement within this distance of a time IS that settlement (Binance reports
 # fundingTime with millisecond jitter). Half the shortest funding interval (1 h). Used only to match
@@ -204,6 +206,19 @@ class _SymbolHistory:
     exact_times: list[int] = field(default_factory=list)
 
 
+class FundingEventLimitError(ValueError):
+    """A mark-replay funding window exceeds the per-position candidate budget."""
+
+
+def validate_mark_funding_interval(interval_ms: int, bar_ms: int, *, strict: bool) -> None:
+    if type(interval_ms) is not int or interval_ms <= 0:
+        raise ValueError("Mark replay requires a positive integral funding interval")
+    if not strict and bar_ms > MAX_MARK_FUNDING_CANDIDATES * interval_ms:
+        raise FundingEventLimitError(
+            f"Mark compatibility funding allows at most {MAX_MARK_FUNDING_CANDIDATES} grid candidates per bar"
+        )
+
+
 class FundingSchedule:
     """Settlements and rates between two instants: stored evidence, plus (compat mode) assumed ones.
 
@@ -247,12 +262,11 @@ class FundingSchedule:
 
     # ── replay ──────────────────────────────────────────────────────────────
 
-    def validate_mark_replay(self) -> None:
+    def validate_mark_replay(self, bar_ms: int) -> None:
         """Reject invalid cash inputs without changing the legacy schedule behavior."""
-        from math import isfinite
-
-        if type(self._interval) is not int or self._interval <= 0 or not isfinite(self._assumed):
-            raise ValueError("Mark replay requires a positive integral funding interval and finite assumed rate")
+        validate_mark_funding_interval(self._interval, bar_ms, strict=self.strict)
+        if not isfinite(self._assumed):
+            raise ValueError("Mark replay requires a finite assumed funding rate")
         for symbol, history in self._history.items():
             for event in history.entries:
                 if not isfinite(event.rate) or (
@@ -260,14 +274,21 @@ class FundingSchedule:
                 ):
                     raise ValueError(f"{symbol}: invalid funding rate or settlement mark at {event.time_ms}")
 
-    def events(self, symbol: str, after_ms: int, up_to_ms: int) -> list[Settlement]:
+    def events(
+        self, symbol: str, after_ms: int, up_to_ms: int, *, max_candidates: int | None = None,
+    ) -> list[Settlement]:
         """Settlements with ``after_ms < time <= up_to_ms`` in time order. Binary search over the
         precomputed per-symbol timestamps; nothing is re-sorted per call."""
         h = self._history.get(symbol)
-        out: list[Settlement] = []
+        lo = hi = 0
         if h is not None:
             lo, hi = bisect_right(h.times, after_ms), bisect_right(h.times, up_to_ms)
-            out = list(h.entries[lo:hi])
+        if max_candidates is not None:
+            # Count the grid before checking which ticks stored events suppress.
+            grid = 0 if self.strict else max(0, up_to_ms // self._interval - after_ms // self._interval)
+            if max(0, hi - lo) + grid > max_candidates:
+                raise FundingEventLimitError(f"{symbol}: funding window exceeds {max_candidates} candidates")
+        out = h.entries[lo:hi] if h is not None else []
         if self.strict:
             return out
         times = h.times if h is not None else []

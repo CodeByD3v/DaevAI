@@ -9,8 +9,9 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.engine.base import Engine
 
 from backtest.data import ResearchBars, load_research_marks
 from backtest.engine import Backtester
@@ -27,6 +28,8 @@ from core.config import get_config
 from core.database import Database
 from storage.partitions import ensure_partitions_covering
 from tests.test_backtest_mark_liquidation import Scripted, candle
+from tools import run_backtest
+from tools.backtest_intake import BoundRead
 from tools.run_backtest import build_parser, run
 
 
@@ -60,6 +63,10 @@ def test_row_guard_includes_exact_limit_and_precedes_mark_ingestion():
         ([MarkBar(0, 100, 101, 99, 100), MarkBar(H + 1, 100, 101, 99, 100)], "misaligned_timestamp"),
         ([MarkBar(0, 100, 101, 99, 100), MarkBar(0, 100, 101, 99, 100)], "duplicate_timestamp"),
         ([MarkBar(0, 100, 101, 99, 100), MarkBar(H, 100, float("nan"), 99, 100)], "invalid_ohlc"),
+        ([MarkBar(0, 100, 101, 99, 100), MarkBar(H, 100, float("inf"), 99, 100)], "invalid_ohlc"),
+        ([MarkBar(0, 100, 101, 99, 100), MarkBar(H, 100, 101, 0, 100)], "invalid_ohlc"),
+        ([MarkBar(0, 100, 101, 99, 100), MarkBar(H, 100, 101, -1, 100)], "invalid_ohlc"),
+        ([MarkBar(H, 100, 101, 99, 100), MarkBar(0, 100, 101, 99, 100)], "unordered_timestamp"),
         ([MarkBar(0, 100, 101, 99, 100), MarkBar(H, 100, 99, 98, 100)], "invalid_ohlc"),
         ([], "no_mark_history"),
     ],
@@ -114,13 +121,24 @@ async def test_bound_postgres_intake_and_replay_rejects_changed_input(tmp_path, 
                 INSERT INTO mark_price_klines (symbol, timeframe, open_time_ms, open, high, low, close)
                 VALUES (:sym, '4h', :start, 100, 101, 99, 100), (:sym, '1h', :end, 100, 101, 99, 100)
             """), {**params, "end": end})
+            duplicate = await session.scalar(text("""
+                INSERT INTO mark_price_klines (symbol, timeframe, open_time_ms, open, high, low, close)
+                VALUES (:sym, '1h', :start, 100, 102, 99, 100)
+                ON CONFLICT (symbol, timeframe, open_time_ms) DO NOTHING RETURNING open_time_ms
+            """), params)
+            assert duplicate is None
+            await session.execute(text("""
+                INSERT INTO funding_settlements (symbol, settlement_ms, rate, mark_price, source, observed_ms)
+                VALUES (:sym, :start, .0001, 100, 'binance_fundingRate:mainnet', :start),
+                       (:sym, :start, .05, 100, 'binance_fundingRate:testnet', :start)
+            """), params)
         registry = tmp_path / "evidence"
         registry.mkdir()
         monkeypatch.setenv("DAEVAI_P1A_EVIDENCE_DIR", str(registry))
         record = {
             "dataset_id": "pg-synthetic", "source_kind": "synthetic", "host": url.host, "port": url.port or 5432,
             "database": url.database, "server_ip": "127.0.0.1", "timeframe": "1h", "universe": "all",
-            "symbols": [name], "authorized_start_ms": start - 10 * H, "authorized_end_ms_exclusive": end + 10 * H,
+            "symbols": [name], "authorized_start_ms": start - 9 * H, "authorized_end_ms_exclusive": end + 9 * H + 1,
             "closed_through_ms": end, "attestation_ref": "disposable-fixture",
         }
         evidence_path = registry / "fixture.json"
@@ -139,7 +157,7 @@ async def test_bound_postgres_intake_and_replay_rejects_changed_input(tmp_path, 
         intake_dir = tmp_path / "intake"
 
         def forbidden_callback(*_args, **_kwargs):
-            pytest.fail("intake must not evaluate the strategy")
+            pytest.fail("intake or rejected replay tried to evaluate the strategy")
 
         from strategy.ema_cross import EmaCrossStrategy
 
@@ -159,25 +177,138 @@ async def test_bound_postgres_intake_and_replay_rejects_changed_input(tmp_path, 
         assert replay["schema_version"] == 3
         assert replay["dataset_pins_matched"] is True
         assert replay["row_counts"]["mark_replayed_rows"] == 24
+        assert replay["row_counts"]["funding_observations"] == 1
         assert replay["research_scope"]["replayed_symbols"] == [name]
         assert replay["liquidation"]["research_screen"]["input_classification"] == "engineering_only"
+        dataset = intake["intake_scope"]["dataset"]
+        assert dataset["attestation_ref"] == "disposable-fixture"
+        assert dataset["venue_verification_ref"] is None and dataset["venue_independently_verified_by_replay"] is False
         for key in ("inputs_sha256", "intake_scope_sha256"):
             assert replay[key] == intake[key]
         assert "trigger_source" in (replay_dir / "trades.csv").read_text().splitlines()[0]
-        async with db.session() as session:
-            await session.execute(text("""
-                UPDATE mark_price_klines SET high = 102
-                WHERE symbol = :sym AND timeframe = '1h' AND open_time_ms = :start
-            """), params)
+
+        repeated = tmp_path / "repeat"
+        assert await run(args(repeated)) == 0
+        repeated_manifest = json.loads((repeated / "manifest.json").read_text())
+        for filename in ("trades.csv", "equity.csv", "metrics.json", "coverage.json"):
+            assert (repeated / filename).read_bytes() == (replay_dir / filename).read_bytes()
+        for key in ("inputs_sha256", "intake_scope_sha256", "configuration_sha256", "research_scope_sha256", "artifacts"):
+            assert repeated_manifest[key] == replay[key]
+
+        async def reject(label, *flags):
+            out = tmp_path / label
+            assert await run(args(out, *flags)) == 2
+            assert list(out.iterdir()) == [out / "manifest.json"]
+            return json.loads((out / "manifest.json").read_text())
+
+        def forbidden_read(*_args, **_kwargs):
+            pytest.fail("an unbound connection accessed protected input")
+
+        evidence_path.write_text(json.dumps({**record, "server_ip": "127.0.0.2"}))
         with monkeypatch.context() as patch:
             patch.setattr(EmaCrossStrategy, "on_bar", forbidden_callback)
-            rejected = tmp_path / "wrong_content"
-            assert await run(args(rejected)) == 2
-        assert list(rejected.iterdir()) == [rejected / "manifest.json"]
-        assert json.loads((rejected / "manifest.json").read_text())["dataset_pins_matched"] is False
+            patch.setattr(run_backtest, "read_schema_revisions", forbidden_read)
+            patch.setattr(run_backtest, "_read_inputs", forbidden_read)
+            rejected = await reject("wrong-connected-address-same-name")
+        assert rejected["outcome"]["reason"] == "mark_source_unverified" and rejected["dataset_pins_matched"] is None
+
+        with monkeypatch.context() as patch:
+            patch.setattr(EmaCrossStrategy, "on_bar", forbidden_callback)
+            evidence_path.write_text(json.dumps({**record, "intake_scope_sha256": "0" * 64}))
+            rejected = await reject("wrong-scope-only")
+            assert rejected["outcome"]["reason"] == "mark_source_unverified" and rejected["dataset_pins_matched"] is False
+            assert rejected["inputs_sha256"] == intake["inputs_sha256"]
+            assert rejected["intake_scope_sha256"] == intake["intake_scope_sha256"]
+
+            (registry / "replacement.json").write_text(json.dumps({
+                **record, "dataset_id": "substituted-dataset", "attestation_ref": "substituted-attestation",
+            }))
+            rejected = await reject("substituted-evidence", "--history-evidence", "replacement")
+            assert rejected["outcome"]["reason"] == "mark_source_unverified" and rejected["dataset_pins_matched"] is False
+            assert rejected["inputs_sha256"] == intake["inputs_sha256"]
+            assert rejected["intake_scope_sha256"] != intake["intake_scope_sha256"]
+            evidence_path.write_text(json.dumps(record))
+
+            for label, table, column, before, after, time in (
+                ("trade", "candles", "volume", 1, 2, "open_time_ms"),
+                ("funding", "funding_settlements", "rate", ".0001", ".0002", "settlement_ms"),
+                ("mark", "mark_price_klines", "high", 101, 102, "open_time_ms"),
+            ):
+                qualifier = ("AND source = 'binance_fundingRate:mainnet'" if label == "funding"
+                             else "AND timeframe = '1h'")
+                statement = text(f"UPDATE {table} SET {column} = CAST(:value AS numeric) "
+                                 f"WHERE symbol = :sym AND {time} = :start {qualifier}")
+                async with db.session() as session:
+                    await session.execute(statement, {**params, "value": str(after)})
+                rejected = await reject(f"mutated-{label}")
+                assert rejected["outcome"]["reason"] == "mark_source_unverified"
+                assert rejected["dataset_pins_matched"] is False
+                assert rejected["inputs_sha256"] != intake["inputs_sha256"]
+                assert rejected["intake_scope_sha256"] == intake["intake_scope_sha256"]
+                async with db.session() as session:
+                    await session.execute(statement, {**params, "value": str(before)})
         assert "does not match the owner-approved pins" in capsys.readouterr().err
+
+        # Hold an incompatible lock in this disposable instance. Verify the
+        # configured production deadline, then shorten it for the failure probe.
+        identity = BoundRead.verify_identity
+        load_marks = run_backtest.load_research_marks
+        sqlstates = []
+
+        async def short_deadline(self, approved):
+            await identity(self, approved)
+            assert await self._session.scalar(text("SHOW statement_timeout")) == "30s"
+            await self._session.execute(text("SET LOCAL statement_timeout = '400ms'"))
+
+        async def observe_timeout(*values):
+            try:
+                return await load_marks(*values)
+            except MarkHistoryError as exc:
+                sqlstates.append(exc.__cause__.orig.sqlstate)
+                raise
+
+        with monkeypatch.context() as patch:
+            patch.setattr(EmaCrossStrategy, "on_bar", forbidden_callback)
+            patch.setattr(BoundRead, "verify_identity", short_deadline)
+            patch.setattr(run_backtest, "load_research_marks", observe_timeout)
+            async with db.session() as lock:
+                await lock.execute(text("LOCK TABLE mark_price_klines IN ACCESS EXCLUSIVE MODE"))
+                rejected = await reject("mark-timeout")
+        assert sqlstates == ["57014"]
+        assert rejected["outcome"]["reason"] == "mark_history_unavailable"
+        assert rejected["dataset_pins_matched"] is None
+
+        async def missing_mark_relation(reader, *values):
+            await reader._session.execute(text("SET LOCAL search_path = pg_temp"))
+            return await observe_timeout(reader, *values)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(EmaCrossStrategy, "on_bar", forbidden_callback)
+            patch.setattr(run_backtest, "load_research_marks", missing_mark_relation)
+            rejected = await reject("missing-marks-table")
+        assert sqlstates == ["57014", "42P01"]
+        assert rejected["outcome"]["reason"] == "mark_history_unavailable"
+
+        mark_statements = []
+
+        def count_marks(_connection, _cursor, statement, _params, _context, _many):
+            if "mark_price_klines" in statement.lower():
+                mark_statements.append(statement)
+
+        trade = tmp_path / "trade"
+        event.listen(Engine, "before_cursor_execute", count_marks)
+        try:
+            assert await run(build_parser().parse_args([
+                "--start", "2025-01-01", "--end", "2025-01-02", "--no-warmup", "--symbols", name,
+                "--liquidation-source", "trade", "--out", str(trade),
+            ])) == 0
+        finally:
+            event.remove(Engine, "before_cursor_execute", count_marks)
+        assert mark_statements == []
+        manifest = json.loads((trade / "manifest.json").read_text())
+        assert manifest["row_counts"]["mark_rows_read"] == 0
     finally:
         async with db.session() as session:
-            for table in ("candles", "mark_price_klines"):
+            for table in ("candles", "mark_price_klines", "funding_settlements"):
                 await session.execute(text(f"DELETE FROM {table} WHERE symbol = :sym"), {"sym": name})
         await db.stop()

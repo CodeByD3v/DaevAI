@@ -317,7 +317,7 @@ async def run(args: argparse.Namespace) -> int:
     scope_funding = None
     if evidence is not None and funding is not None:
         try:
-            funding.validate_mark_replay()
+            funding.validate_mark_replay(config.bar_ms)
         except ValueError as exc:
             reason, exit_code = "funding_history_unavailable", 2
             print(str(exc), file=sys.stderr)

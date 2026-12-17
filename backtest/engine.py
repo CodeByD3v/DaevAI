@@ -48,7 +48,13 @@ from itertools import groupby
 from math import isfinite
 from typing import NamedTuple
 
-from backtest.funding import FundingSchedule, PriceSource, RateSource
+from backtest.funding import (
+    MAX_MARK_FUNDING_CANDIDATES,
+    FundingEventLimitError,
+    FundingSchedule,
+    PriceSource,
+    RateSource,
+)
 from backtest.mark import (
     MarkBar,
     MarkHistory,
@@ -219,7 +225,7 @@ class Backtester:
         bar_ms = cfg.bar_ms
         if marks is not None:
             try:
-                self.funding.validate_mark_replay()
+                self.funding.validate_mark_replay(bar_ms)
             except ValueError as exc:
                 raise MarkHistoryError("funding_history_unavailable", str(exc)) from exc
         for symbol, bars in bars_by_symbol.items():
@@ -510,11 +516,21 @@ class Backtester:
             self._close(pos, bar.close, bar_end_ms=bar_end, reason=EXPIRED)
 
     def _charge_funding(self, pos: _Position, cutoff_ms: int, bar_close: float) -> None:
-        for event in self.funding.events(pos.symbol, pos.last_funding_ms, cutoff_ms):
+        mark_mode = self.config.liquidation_source == "mark"
+        try:
+            if mark_mode:
+                events = self.funding.events(
+                    pos.symbol, pos.last_funding_ms, cutoff_ms, max_candidates=MAX_MARK_FUNDING_CANDIDATES,
+                )
+            else:
+                events = self.funding.events(pos.symbol, pos.last_funding_ms, cutoff_ms)
+        except FundingEventLimitError as exc:
+            raise MarkHistoryError("funding_history_unavailable", str(exc)) from exc
+        for event in events:
             exact_price = event.mark_price is not None
             price = event.mark_price if event.mark_price is not None else bar_close
             charge = pos.sign * event.rate * pos.quantity * price
-            if self.config.liquidation_source == "mark" and not isfinite(charge):
+            if mark_mode and not isfinite(charge):
                 raise MarkHistoryError("funding_history_unavailable", f"{pos.symbol}: non-finite funding cash")
             self._balance -= charge
             pos.funding_paid += charge

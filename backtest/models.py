@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from math import isfinite
 
+from backtest.funding import validate_mark_funding_interval
+
 HOUR_MS = 3_600_000
 
 TIMEFRAME_MS: dict[str, int] = {
@@ -62,6 +64,7 @@ class BacktestConfig:
                 or not all(isfinite(fee) and fee >= 0 for fee in fees)
             ):
                 raise ValueError("mark replay requires finite equity, leverage, and usable margin and cost parameters")
+            validate_mark_funding_interval(self.funding_interval_ms, self.bar_ms, strict=self.funding_mode == "strict")
 
     @property
     def bar_ms(self) -> int:

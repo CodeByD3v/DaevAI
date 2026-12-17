@@ -43,6 +43,12 @@ Every executable trade bar of a qualifying symbol needs an aligned, closed, vali
 needs trade candles only. A missing mark excludes the symbol for the full replay. The mark loader rejects windows
 that require more than 2,000,000 expected mark keys before reading history. Funding mode remains an independent choice.
 
+Mark replay allows up to 256 funding candidates per position in each funding window, including stored
+settlements and compatibility grid ticks before stored evidence suppresses overlapping ticks. A compatibility
+interval must fit that budget over a full replay bar. For example, a 4h bar requires at least 56,250 ms.
+Strict funding uses stored exact settlements only and has no assumed grid. A window over the cap fails with
+`funding_history_unavailable` before its event list is built. Historical trade mode retains its legacy funding behavior.
+
 `manifest.json` records the attempt status, code provenance, runtime versions,
 effective configuration and research scope. New reports use schema version 3 and preserve existing version 2
 artifact files and field meanings. Version 3 appends separate trigger and execution fields to the trades CSV,
