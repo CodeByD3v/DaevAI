@@ -31,7 +31,14 @@ priority does not change the paper setting.
 
 1. `alembic upgrade head` before restarting the collector. For the P0-A migration and rollback sequence, see [`RUNBOOK.md`](RUNBOOK.md#phase-41-p0-a-rollout).
 2. Restart the service just after a 4h boundary (see the runbook). It refuses to start if `ENVIRONMENT=live`.
-3. Boot log shows `paper_trading.started` and `paper_trading.warmed_up`.
+3. Read the boot log and the paper-trading health detail as separate conditions. There is no single "ready" line.
+   - `paper_exchange.restored` (balance, position count) is logged only when a saved ledger was found and loaded. A first run with no saved ledger does not log it.
+   - `paper_trading.started` (with `restored_positions`) only says the service has started and its handlers are subscribed.
+   - **Strategy history / continuity:** each symbol's indicator history is rebuilt from stored `COMPLETE` bars. A background `warmup_reload` fills missing or discontinuous history; `paper_trading.warmup_reload_failed` and `paper_trading.strategy_continuity_lost` are the warnings. While any symbol is pending, health reads `strategy continuity/warmup pending: N symbols`.
+   - **Market recovery / per-symbol entry readiness:** `paper_trading.entry_readiness` (`ready`, `reason`, `recovery_status`) reports the market-data gate for new entries on that symbol. It is not a statement that a new trade can be executed. Health reads `new-entry readiness pending: SYMBOL (reason)` while a symbol is gated.
+   - **Persistence:** `paper_exchange.persist_failed` and the health detail `state save failing` (see Limits).
+   - **Instrument metadata:** health reads `orders awaiting symbol specifications: ...` while an order waits for exchange metadata.
+   - Existing-position protective processing (stop, target, liquidation, expiry and reduce-only closes) is not switched off by any of the entry restrictions above. It still needs a valid current mark price and, for market-style exits, instrument metadata; health reads `position protection awaiting current marks: ...` or `expiry awaiting a fresh post-deadline mark: ...` when those are missing.
 
 ## What happens
 
@@ -71,9 +78,8 @@ FROM signal_outcomes WHERE verification_source = 'paper_exchange' GROUP BY outco
 - The strategy is the EMA baseline, which the backtest says has no edge. A paper run proves the plumbing, not profitability.
 - Restarts: open positions survive, but funding settlements that pass while the service is down are not charged. Mention
   this in any report that spans a restart.
-- The saved ledger is keyed by network and timeframe (`ledger:mainnet:1h`), so different setups sharing a database do not
-  restore each other's positions.
-- If saving the ledger fails, the service's health turns red (the trade continues; check the log for `persist_failed`).
+- The saved ledger is keyed by network and timeframe (`ledger:mainnet:1h`; at most 32 characters, empty or longer keys are rejected at startup rather than truncated). The key tells network and timeframe apart. It does **not** isolate two independent accounts that use the same network and timeframe: they would share one ledger row and the same signals and outcomes. Immutable account and run identity, account-scoped signals, outcomes, fills and funding, an independent ledger identity and one authorized writer per account are still to be built (P2-A, audit F03).
+- If saving the ledger fails (`paper_exchange.persist_failed` in the log, `persistence_failures` in the diagnostics), the exchange fails closed. Pending non-reduce-only entry orders are cancelled or rejected (`persistence_degraded`) and new entries are blocked (`persistence_degraded`, or `persistence_pending` while the latest revision is unsaved). Stops, targets, liquidations, expiry and other reduce-only closes keep being processed in memory, so a position can close while its ledger write is still failing. The save is retried with a 15 s to 120 s backoff and a 10 s timeout per attempt. Entries reopen only once the latest ledger revision has been saved, and the other readiness conditions above are also satisfied. Health stays degraded until then. A successful ledger save does not make the whole close atomic: the signal outcome and the ledger snapshot are separate database writes (see Known limitations). Do not read a persistence failure as harmless, and do not assume every exit and accounting write is guaranteed to succeed.
 - Memory: it adds a small per-symbol indicator state; watch swap on the 2 GB server.
 - Startup recovery covers the prior and current 4h windows. One shared 1,000 Binance request-weight cap includes the initial pass and a 250-unit reserve for the post-socket handoff. Missing observations remain explicit and make market health degraded. The current official USDⓈ-M kline weights are 1 for limits below 100, 2 for limits 100–499, and 5 for limits 500–1,000 ([Binance kline documentation](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)).
 - The bounded replay examines at most 479 closed 1m opens per active symbol and works one symbol at a time. After replay, only constituents for still-forming aggregate bars remain in aggregator memory; the current 4h bucket is naturally retained until it closes or its late-arrival grace expires.
@@ -82,3 +88,19 @@ FROM signal_outcomes WHERE verification_source = 'paper_exchange' GROUP BY outco
 - A P0-A deployment starts a new paper evidence epoch. Record its UTC start time and compare only outcomes produced after the first full live bar.
 - Paper and backtest differ slightly (sizing reference price, tick rounding); the parity test in `tests/test_paper_service.py`
   states the tolerances.
+
+## Known limitations (documented, not fixed)
+
+Each item below describes how the current code behaves. Listing it here does not mean it is fixed. Canonical ownership and acceptance criteria are in [engineering 11 section 6A](engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md) and [engineering 13](engineering/13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md).
+
+| Limitation | Package / finding |
+|---|---|
+| A close writes the outcome row and the ledger snapshot in separate transactions; a crash between them can leave the two out of step. | P2-A, F01 |
+| Funding is charged from consecutive in-memory snapshots, so settlements during downtime or between polls are not reconciled against durable historical exposure. | P2-A, F02/F14 |
+| Some invalid strategy intents (unsupported direction, non-storable numbers or expiry) are only logged (`paper_trading.invalid_intent`), not stored in `signals`. | P2-A, F09 |
+| Pending orders are in memory; a restart drops them and marks their signals LOST. | P2-A, F11 |
+| Unresolved-signal reads take one limited page (default 1,000), so a very large backlog is not traversed in one pass. | P2-A, F08 |
+| Two paper accounts on the same network and timeframe are not isolated (see the ledger key above). | P2-A, F03 |
+| Healthy operational recovery readiness is not proof that the candle history is complete; historical gap tracking is per process. | F07 |
+| Paper and the historical backtester differ in expiry timing, trigger domain and fill prices, so their results are not equivalent. | P3-A, F10 |
+| The desktop/web frontend can show mock sample data; it is not actual account data. | P5 |

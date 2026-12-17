@@ -13,8 +13,21 @@ Nothing here knows the exchange is fake except the constructor argument, which i
 exit criterion in docs/ROADMAP.md Phase 4.
 
 Timing matches the backtester: a signal is made on a CLOSED bar and the order is sent immediately, so
-it fills at the first price after the latency, i.e. at about the next bar's open. A position is closed
-at the close of its ``max_bars``-th bar after entry (EXPIRED) by a market order.
+it fills at the first price after the latency, i.e. at about the next bar's open.
+
+Expiry (EXPIRED) is driven by mark prices, not by candle counting. The deadline is
+``opened_at_ms + max_bars * bar_ms``. ``on_mark_price`` starts expiry only for a positive mark that is
+fresh (age 0..``PAPER_EXPIRY_MARK_MAX_AGE_SECONDS``) and stamped at or after the deadline; if the deadline has
+passed without such a mark the symbol is reported as expiry-degraded and the position stays open. Starting
+expiry submits a reduce-only market close through ``PaperExchange.close_position``; it does not execute at
+the triggering mark. Five things are distinct: trigger time (the mark's timestamp), order submission time
+(the service clock), eligibility (submission + ``latency_ms``), fill time and the executed price. The close
+fills on the first later mark at or after eligibility (``process_price`` -> ``_fill_order``), at that mark
+moved adversely by the configured slippage and rounded to the instrument tick size, with the taker fee.
+Missing instrument metadata defers the fill (the order stays pending), and a persistence failure does not
+block this reduce-only exit. Held bars are still counted on closed candles for bookkeeping, but counting
+never closes a position. The historical backtester uses different expiry semantics (it expires at the close
+of the Nth processed bar), so paper and backtest holding times and exit prices are not equivalent.
 
 Restart safety: the ledger (and each position's bookkeeping, kept in ``LedgerPosition.meta``) is saved
 by the exchange, so after a restart ``start()`` rebuilds what the service was tracking and carries on.
