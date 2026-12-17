@@ -83,8 +83,12 @@ _MAX_KEY_LENGTH = 32  # PaperStateRecord.key is String(32)
 
 
 class PostgresStateStore:
-    """One JSON document per ``key``. Use a key that names the network and timeframe so two setups
-    sharing a database never restore each other's positions (max 32 characters)."""
+    """One JSON document per ``key`` (1-32 characters; anything else raises ``ValueError``, never truncated).
+
+    A key such as ``ledger:mainnet:1h`` separates networks and timeframes. It does NOT isolate two
+    independent accounts that use the same network and timeframe: they would share this row, and the
+    signal store is not account-scoped either. Account/run identity and one writer per account are P2-A
+    (audit F03)."""
 
     def __init__(self, database: Database, key: str = "ledger") -> None:
         self._db = database
