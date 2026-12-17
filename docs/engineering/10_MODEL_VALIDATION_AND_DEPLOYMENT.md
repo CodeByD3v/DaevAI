@@ -103,7 +103,7 @@ Initial horizons, acceptable risk/drawdown and capacity, minimum effective sampl
 
 ## 10. HEAD integration: release evidence and promotion prerequisites (2026-12-13)
 
-[11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) governs sequencing; [13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) F01/F02/F03/F05/F06/F09/F10/F11/F12/F13 gives source evidence. Historical P0-D acceptance (744 pass/0 skip) differs from reported exact-HEAD 725 pass/20 skip; fresh exact-HEAD PostgreSQL run is pending. No model or release qualification claimed.
+[11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) governs sequencing; [13](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md) F01/F02/F03/F05/F06/F09/F10/F11/F12/F13 gives source evidence. Historical P0-D acceptance (744 pass/0 skip) differs from reported exact-HEAD 725 pass/20 skip; fresh exact-HEAD PostgreSQL run is pending. *(Historical as of 2026-12-13: a PostgreSQL-enabled run on `d3745d2` later gave 745 passed / 0 skipped; see the verification ledger in [13 §2.1](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#21-test-evidence-baseline). That result applies to `d3745d2` only.)* No model or release qualification claimed.
 
 | Stage | Required evidence |
 |---|---|

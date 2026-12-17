@@ -15,3 +15,5 @@ Status: PARTIAL. Values below are what the owner pasted from the server into the
 | Memory | see Investigation M01 | 2026-12-13 | cron CSV (PENDING) |
 
 Not done: backup readability check, restore rehearsal (owner deferred), rollback test, ARM resource trace. No paper exit has occurred since the restart, so the new `paper_exchange.position_closed` log line has not been seen live.
+
+Evidence class: OWNER-REPORTED. Nothing in this record is an independently verified fact; no secrets, keys or connection strings are recorded here. Revisions: audited `d3745d2`, reported deployed `d20e82d`.

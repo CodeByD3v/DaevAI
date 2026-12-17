@@ -9,3 +9,5 @@ Sampling method: RSS only (cron, 10 min). PSS/USS, `tracemalloc`, object counts 
 Hypotheses (none tested): bounded cache growth; queued workload or backpressure; asyncio task or subscription accumulation across reconnects; recovery-window or aggregator cardinality; allocator retention; a genuine leak. `_funding_done` is considered unlikely to account for it alone, not quantified.
 
 Acceptance: growth classified, and stable memory shown under a representative workload, before operational qualification is declared. Any in-process diagnostic needs the owner's approval first.
+
+Evidence class: OWNER-REPORTED observation plus a design plan (doc 13 Investigation M01). No profiling has been run and no root cause is claimed. No secrets recorded.
