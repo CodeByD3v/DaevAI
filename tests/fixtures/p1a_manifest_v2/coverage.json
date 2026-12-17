@@ -1,0 +1,24 @@
+{
+  "P1AT6USDT": {
+    "symbol": "P1AT6USDT",
+    "requested_start_ms": 1735689600000,
+    "requested_end_ms": 1735704000000,
+    "expected_start_ms": 1735689600000,
+    "expected_end_ms": 1735704000000,
+    "actual_start_ms": 1735689600000,
+    "actual_end_ms": 1735704000000,
+    "expected_bars": 4,
+    "observed_bars": 4,
+    "requested_actual_start_ms": 1735689600000,
+    "requested_actual_end_ms": 1735704000000,
+    "requested_expected_bars": 4,
+    "requested_observed_bars": 4,
+    "missing_intervals": [],
+    "missing_internal_intervals": [],
+    "onboard_date_ms": null,
+    "delivery_date_ms": null,
+    "required_warmup_bars": 0,
+    "available_warmup_bars": 0,
+    "reasons": []
+  }
+}

@@ -11,15 +11,25 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from sqlalchemy import bindparam, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from backtest.funding import Settlement, merge_settlements, settled_rates
-from core.database import Database
+from backtest.mark import (
+    MarkBar,
+    MarkHistoryError,
+    _QualifiedMarks,
+    executable_windows,
+    qualify_marks,
+)
+from backtest.models import HOUR_MS, TIMEFRAME_MS
+from core.database import SessionProvider
 from storage.models import (
     FUNDING_SETTLEMENT_SOURCE_MAINNET as FUNDING_SETTLEMENT_SOURCE,
 )
 from strategy.base import Bar, BarContinuityError, validate_contiguous_bars
 
 _SYMBOL_CHUNK = 40  # symbols per query, to keep memory bounded on a long period
+FUNDING_READ_PAD_MS = 9 * HOUR_MS
 
 _BARS_SQL = text(
     """
@@ -258,13 +268,13 @@ def assess_symbol_coverage(
     )
 
 
-async def available_symbols(db: Database, timeframe: str, start_ms: int, end_ms: int) -> list[str]:
+async def available_symbols(db: SessionProvider, timeframe: str, start_ms: int, end_ms: int) -> list[str]:
     async with db.session() as session:
         return [r[0] for r in (await session.execute(_SYMBOLS_SQL, {"tf": timeframe, "start": start_ms, "end": end_ms})).all()]
 
 
 async def _load_complete_bars(
-    db: Database, timeframe: str, start_ms: int, end_ms: int, wanted: list[str],
+    db: SessionProvider, timeframe: str, start_ms: int, end_ms: int, wanted: list[str],
 ) -> dict[str, list[Bar]]:
     out: dict[str, list[Bar]] = {}
     for i in range(0, len(wanted), _SYMBOL_CHUNK):
@@ -280,7 +290,7 @@ async def _load_complete_bars(
     return out
 
 
-async def _symbol_availability(db: Database, symbols: list[str]) -> dict[str, SymbolAvailability]:
+async def _symbol_availability(db: SessionProvider, symbols: list[str]) -> dict[str, SymbolAvailability]:
     out: dict[str, SymbolAvailability] = {}
     for i in range(0, len(symbols), _SYMBOL_CHUNK):
         async with db.session() as session:
@@ -294,7 +304,7 @@ async def _symbol_availability(db: Database, symbols: list[str]) -> dict[str, Sy
 
 
 async def load_bars(
-    db: Database, timeframe: str, start_ms: int, end_ms: int, symbols: list[str] | None = None,
+    db: SessionProvider, timeframe: str, start_ms: int, end_ms: int, symbols: list[str] | None = None,
     *, require_contiguous: bool = True,
 ) -> dict[str, list[Bar]]:
     """Closed candles in ``[start_ms, end_ms)`` per symbol, oldest first.
@@ -322,7 +332,7 @@ async def load_bars(
 
 
 async def load_research_bars(
-    db: Database,
+    db: SessionProvider,
     timeframe: str,
     *,
     requested_start_ms: int,
@@ -373,6 +383,60 @@ async def load_research_bars(
     return ResearchBars(bars=qualified, coverage=coverage, excluded=excluded)
 
 
+async def load_research_marks(
+    db: SessionProvider, timeframe: str, research: ResearchBars, start_ms: int, end_ms: int, closed_through_ms: int,
+) -> _QualifiedMarks:
+    """Read only the executable rows using the existing mark-history composite key."""
+    onboard = {
+        sym: report.onboard_date_ms for sym, report in research.coverage.items()
+        if report.onboard_date_ms is not None
+    }
+    windows = executable_windows(
+        timeframe, start_ms, end_ms, closed_through_ms, sorted(research.bars), onboard,
+    )
+    names = [symbol for symbol, (a, b) in windows.items() if a < b]
+    marks: dict[str, list[MarkBar]] = {}
+    try:
+        for offset in range(0, len(names), _SYMBOL_CHUNK):
+            bounds = []
+            params: dict[str, str | int] = {"tf": timeframe}
+            for index, symbol in enumerate(names[offset:offset + _SYMBOL_CHUNK]):
+                a, b = windows[symbol]
+                params.update({f"s{index}": symbol, f"a{index}": a, f"b{index}": b,
+                               f"n{index}": (b - a) // TIMEFRAME_MS[timeframe] + 1})
+                bounds.append(
+                    f"(CAST(:s{index} AS varchar), CAST(:a{index} AS bigint),"
+                    f" CAST(:b{index} AS bigint), CAST(:n{index} AS integer))"
+                )
+            # Only internally generated parameter names are substituted into the query.
+            query = text(f"""
+                SELECT scope.symbol, m.open_time_ms, m.open::double precision,
+                       CASE WHEN m.low > 0 AND m.low <= m.open AND m.open <= m.high
+                                 AND m.low <= m.close AND m.close <= m.high AND m.high < 'Infinity'::numeric
+                            THEN m.high::double precision ELSE 'NaN'::double precision END,
+                       m.low::double precision, m.close::double precision
+                FROM (VALUES {", ".join(bounds)}) AS scope(symbol, first_open, stop_open, row_limit)
+                CROSS JOIN LATERAL (
+                    SELECT open_time_ms, open, high, low, close FROM mark_price_klines
+                    WHERE symbol = scope.symbol AND timeframe = :tf
+                      AND open_time_ms >= scope.first_open AND open_time_ms < scope.stop_open
+                    ORDER BY open_time_ms LIMIT scope.row_limit
+                ) m
+                ORDER BY scope.symbol, m.open_time_ms
+            """)
+            async with db.session() as session:
+                stream = await session.stream(query.execution_options(yield_per=1000), params)
+                try:
+                    async for batch in stream.partitions(1000):
+                        for symbol, t, o, h, low, c in batch:
+                            marks.setdefault(symbol, []).append(MarkBar(t, o, h, low, c))
+                finally:
+                    await stream.close()
+    except SQLAlchemyError as exc:
+        raise MarkHistoryError("mark_history_unavailable", "Unable to read bounded mark-price history") from exc
+    return qualify_marks(timeframe, windows, research.bars, marks)
+
+
 class FundingDataError(RuntimeError):
     """Settlement history could not be loaded as requested (never silently downgraded)."""
 
@@ -397,7 +461,7 @@ def _is_missing_settlement_table(exc: Exception) -> bool:
 
 
 async def load_funding_history(
-    db: Database, symbols: list[str], start_ms: int, end_ms: int, *, allow_snapshot_fallback: bool = False,
+    db: SessionProvider, symbols: list[str], start_ms: int, end_ms: int, *, allow_snapshot_fallback: bool = False,
 ) -> FundingHistory:
     """Funding evidence per symbol with provenance. Exact settlements (mainnet ``funding_settlements``,
     raw timestamps and mark prices) win; snapshot-derived rates fill only where none lies within
@@ -407,7 +471,7 @@ async def load_funding_history(
     settlement, and coverage analysis needs the neighbours of the edges). Unexpected database errors
     propagate. A missing ``funding_settlements`` table raises :class:`FundingDataError` unless
     ``allow_snapshot_fallback`` is set, in which case the result says so explicitly."""
-    pad = 8 * 3_600_000 + 3_600_000
+    pad = FUNDING_READ_PAD_MS
     snapshot_rows: list[tuple[str, int, float]] = []
     exact: dict[str, list[tuple[int, float, float | None]]] = {}
     issues: dict[str, list[int]] = {}
@@ -446,7 +510,7 @@ async def load_funding_history(
 
 
 async def load_funding(
-    db: Database, symbols: list[str], start_ms: int, end_ms: int,
+    db: SessionProvider, symbols: list[str], start_ms: int, end_ms: int,
 ) -> dict[str, list[Settlement]]:
     """Compatibility wrapper: the settlements of :func:`load_funding_history` (no silent fallback)."""
     return (await load_funding_history(db, symbols, start_ms, end_ms)).settlements

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy import bindparam, text
 
-from core.database import Database
+from core.database import SessionProvider
 
 UNIVERSES = ("all", "usdt-perp-crypto")
 
@@ -72,7 +72,7 @@ def partition_symbols(
     return UniverseSelection(universe, selected, excluded, unclassified)
 
 
-async def select_universe(db: Database, wanted: Iterable[str], universe: str) -> UniverseSelection:
+async def select_universe(db: SessionProvider, wanted: Iterable[str], universe: str) -> UniverseSelection:
     names = sorted(set(wanted))
     if universe == "all" or not names:
         return partition_symbols(names, [], universe)
@@ -87,7 +87,7 @@ async def select_universe(db: Database, wanted: Iterable[str], universe: str) ->
 _ALL_SQL = text("SELECT symbol, contract_type, quote_asset, underlying_type FROM symbols")
 
 
-async def universe_members(db: Database, universe: str) -> list[str]:
+async def universe_members(db: SessionProvider, universe: str) -> list[str]:
     """Every symbol in the ``symbols`` table that belongs to ``universe`` (sorted).
 
     Paper and live trading use this so they trade the same set the backtest was run on.

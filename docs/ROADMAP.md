@@ -320,7 +320,7 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
 - [x] Strategy interface (`strategy/base.py`: `Bar`, `TradeIntent`, `Strategy`; closed bars only, fill at next open)
 - [x] Performance metrics: PnL, Sharpe ratio, max drawdown, win rate, profit factor (`backtest/metrics.py`)
 - [x] Fees, funding payments and slippage (stored funding where known, assumed elsewhere, both counted in the report)
-- [ ] Mark-price-based liquidation check (needs the `mark_price_klines` backfill; last-price highs/lows are used now)
+- [x] Mark-price-based liquidation check, locally verified on PR #22 after integration through PR #21. Owner merge approval, venue-history, economic research and production qualification remain open. [P1-A acceptance report](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md)
 - [x] Run the baseline on the full-year candle backfill and record the result (Nov 14 2026, `docs/BACKTESTING.md`): 4h -36.0%
       with costs, -7.3% with zero costs (no gross edge); 1h -96.6%. A model must show a positive after-cost result, not just beat this.
       *Historical record; superseded.* Corrected reruns (Nov 24 2026, after the position-cap and target-fill fixes), 15 majors: 4h -30.9%,
@@ -328,7 +328,7 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
 
 **Exit criteria:** a trivial baseline strategy (e.g. EMA crossover) runs end-to-end
 through backtest and produces a metrics report. **Status: built Nov 13 2026** (`tools/run_backtest.py`,
-`docs/BACKTESTING.md`); the baseline result is recorded; only the mark-price liquidation check is left.
+`docs/BACKTESTING.md`). The recorded historical baseline uses trade-price compatibility.
 
 ## Phase 4 — Paper Trading Engine
 **Goal:** Simulate live trading through the exact same interfaces used for real execution.

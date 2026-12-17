@@ -8,8 +8,8 @@ baseline measured here.
 
 ```powershell
 python tools/audit_gaps.py                       # first: know whether the data has holes
-python tools/run_backtest.py --timeframe 1h --start 2026-11-05 --end 2026-11-07
-python tools/run_backtest.py --timeframe 15m --start 2026-11-05 --end 2026-11-07 --symbols BTCUSDT,ETHUSDT --out reports/ema-run-001
+python tools/run_backtest.py --liquidation-source trade --timeframe 1h --start 2026-11-05 --end 2026-11-07
+python tools/run_backtest.py --liquidation-source trade --timeframe 15m --start 2026-11-05 --end 2026-11-07 --symbols BTCUSDT,ETHUSDT --out reports/ema-run-001
 ```
 
 The runner uses SELECT queries. Use a fresh `--out DIR` for each attempt.
@@ -18,14 +18,48 @@ empty directories. `--universe usdt-perp-crypto` limits trading to USDT-margined
 crypto perpetuals (see below). `--no-warmup` turns warmup off. Strategy parameters (`--fast --slow --stop-atr --target-atr --max-bars`) and every
 cost assumption (`--taker-fee --maker-fee --slippage --leverage --risk --max-positions --assumed-funding`) are flags.
 
+### Mark-price mode and evidence intake
+
+Mark-price liquidation is the CLI default. Use `--liquidation-source trade` to rerun historical CLI examples.
+Existing Python callers of `Backtester.run` default to trade compatibility and retain the historical opening-sizing
+limitation. In-memory `MarkHistory` is an engineering fixture path. Use the bound intake and replay runner, also
+callable as `tools.run_backtest.run(args)` from Python, for venue data or an approved extract in its verified PostgreSQL copy.
+
+For an authorized development interval, point `DAEVAI_P1A_EVIDENCE_DIR` to the owner-managed local registry.
+`--history-evidence ID` resolves `<ID>.json` inside that registry. The record identifies the dataset, source kind
+and attestation, authorized database target and observed server address, timeframe, universe, symbol scope and
+milliseconds for the authorized read interval and close watermark. The authorized read interval includes indicator
+warmup and 9h of settlement evidence padding on each side. Mainnet records require a reference to separate venue
+verification evidence. Synthetic records are engineering-only and use a disposable loopback database.
+
+Use `--history-network mainnet --history-evidence ID --intake` with the intended backtest arguments to produce the
+normalized input and intake-scope digests. This reads data under the authorized scope and produces only a manifest
+with coverage and provenance. Review the results before putting `inputs_sha256` and `intake_scope_sha256` in the
+approved record. Then run the same arguments without `--intake`, with a fresh output directory. The runner checks
+database identity and both pins before the first strategy callback. If the application reads a different dataset or
+scope, it rejects the run. A record of attestation or matching contents alone does not prove venue history.
+
+Every executable trade bar of a qualifying symbol needs an aligned, closed, valid mark bar. Indicator-only warmup
+needs trade candles only. A missing mark excludes the symbol for the full replay. The mark loader rejects windows
+that require more than 2,000,000 expected mark keys before reading history. Funding mode remains an independent choice.
+
+Mark replay allows up to 256 funding candidates per position in each funding window, including stored
+settlements and compatibility grid ticks before stored evidence suppresses overlapping ticks. A compatibility
+interval must fit that budget over a full replay bar. For example, a 4h bar requires at least 56,250 ms.
+Strict funding uses stored exact settlements only and has no assumed grid. A window over the cap fails with
+`funding_history_unavailable` before its event list is built. Historical trade mode retains its legacy funding behavior.
+
 `manifest.json` records the attempt status, code provenance, runtime versions,
-effective configuration and research scope. It is published after the completed
+effective configuration and research scope. New reports use schema version 3 and preserve existing version 2
+artifact files and field meanings. Version 3 appends separate trigger and execution fields to the trades CSV,
+including a full header for an empty trade list. It is published after the completed
 artifact bytes are hashed. Expect `metrics.json`, `coverage.json`, `trades.csv`
-and `equity.csv` when replay reaches the engine, including a strict run that
-excludes every symbol. If selection, candle coverage or funding availability
-ends the run sooner, the manifest records that outcome with an empty artifact
-map. A directory without a final manifest is incomplete. Use another output
-path when retrying.
+and `equity.csv` for a completed replay. Trade compatibility also retains its legacy empty strict-funding artifacts.
+When consuming an archived replay, dispatch on `schema_version`. Version 2 retains its original trade fields.
+Version 3 adds separate liquidation, mark coverage, binding and sensitivity fields. Reject unsupported versions
+explicitly. The [compatibility fixture](../tests/fixtures/p1a_manifest_v2/README.md) retains a v2 report from the approved base.
+If selection, coverage, funding or source checks block mark replay, the manifest records the outcome without success
+metrics. A directory without a final manifest is incomplete. Use another output path when retrying.
 
 Specify a fixed `--end` for repeatable CLI windows. Compare the input,
 configuration and research-scope fingerprints and retain the source and data
@@ -62,9 +96,16 @@ trader are running. Use `--symbols`, a shorter `--start`, or a bigger machine fo
 - One position per symbol, at most `max_positions` **at every instant** (see the slot rule below). Competing intents
   are ranked by confidence, then a fixed hash of (symbol, time), so the result is deterministic and not biased toward
   early alphabet.
-- Liquidation: isolated margin; if the bar reaches the liquidation price before the stop, the loss is capped at the
-  margin plus a liquidation fee.
-- Funding: charged at every settlement the position is held through (a settlement inside the exit bar counts).
+- Mark liquidation triggers on mark OHLC. Stops, targets, entries and close references use trade candles. Known
+  opening exits precede bar-range inference. At a simultaneous open, choose the least raw cash outcome from eligible
+  exits. For inferred intrabar exits, choose the more adverse cash outcome among stop and liquidation candidates
+  before considering a target. Execution proxies are the trade open or the adverse trade extreme. The isolated
+  loss cap includes fees and signed funding. A valid fill whose mark already breaches its threshold closes at the open.
+- Mark mode bounds opening equity using carried prior closes, current trade opens and any adverse known opening
+  cash outcome. Later ranked orders also reflect earlier entry fees, adverse opening slippage and immediate liquidation
+  losses and exit fees once. Slots and margin remain reserved through that batch.
+- Funding uses settlements through a known exit open for carried positions. An entry at that boundary has zero
+  prior exposure. Inferred intrabar exits keep the bar-end cutoff because OHLC does not establish settlement chronology.
 
 ### The slot rule
 
@@ -168,11 +209,11 @@ Reproduce:
 
 ```bash
 SYMS=BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,DOTUSDT,LTCUSDT,TRXUSDT,ATOMUSDT,NEARUSDT,SUIUSDT
-python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS
-python tools/run_backtest.py --timeframe 1h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS
-python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS \
+python tools/run_backtest.py --liquidation-source trade --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS
+python tools/run_backtest.py --liquidation-source trade --timeframe 1h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS
+python tools/run_backtest.py --liquidation-source trade --timeframe 4h --start 2025-11-15 --end 2026-11-14 --universe usdt-perp-crypto --symbols $SYMS \
   --taker-fee 0 --maker-fee 0 --slippage 0
-python tools/run_backtest.py --timeframe 4h --start 2025-11-15 --universe usdt-perp-crypto      # whole universe
+python tools/run_backtest.py --liquidation-source trade --timeframe 4h --start 2025-11-15 --universe usdt-perp-crypto
 ```
 
 ### History of the numbers (why earlier figures were wrong)
@@ -227,14 +268,16 @@ print("max concurrent positions:", mx)
 
 ## Known limits (read before trusting a number)
 
-1. **Funding history is short.** The `funding_rates` table holds only what the collector saw live. Earlier
-   settlements use the assumed rate (default 0.01% per 8 h): about 68 of 6,130 settlements are stored in the
-   15-symbol 4h run and about 700 of 11,400 in the whole-universe run. Real rates on small caps can be strongly
-   negative or positive (CYBERUSDT paid -0.3% to -0.5% per 4 h in Nov 2026), so funding is mostly unmodelled. Backfilling
-   exact per-settlement history from `/fapi/v1/fundingRate` is on the Phase 3 checklist.
-2. **Liquidation uses last-price highs/lows**, Binance uses mark price. Mark-price candles exist after the backfill;
-   switching is on the Phase 3 checklist.
-3. **Bar resolution.** Intrabar order is unknowable from OHLC; the pessimistic rules bias results *down*, not up.
+1. **Funding history must be qualified separately.** Strict funding uses exact settlement evidence and excludes
+   unsupported windows. An exact rate can still use an estimated settlement price when the settlement mark is absent.
+   The historical 15-symbol 4h and whole-universe results used the older mixture of collected snapshots and assumed
+   rates. Keep those baselines labelled and use strict funding for an eligible research run.
+2. **Liquidation fill evidence.** Mark-triggered closes use trade-price execution proxies. The report preserves raw
+   proxy PnL and shows separate price, fee and joint sensitivities on the same trades. Positive raw proxy price or
+   net liquidation PnL blocks the run from qualifying a research candidate. A historical trade replay remains a
+   labelled comparison and retains its original sizing chronology.
+3. **Bar resolution.** An OHLC bar leaves intrabar order and exact execution time unknown. The deterministic rules
+   explicitly identify competing exits and retain timing uncertainty in the report.
 4. **Fees are flat** (no VIP tiers, no BNB discount). Maintenance margin is a flat 0.5%, not Binance's tiers.
 5. **No market impact.** Slippage is a fixed fraction; fine for liquid symbols, optimistic for thin ones at size.
 6. **Sharpe** needs at least 30 days of equity history; below that the report says so instead of printing a number.

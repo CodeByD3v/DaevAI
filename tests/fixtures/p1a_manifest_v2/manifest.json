@@ -1,0 +1,159 @@
+{
+  "artifacts": {
+    "coverage.json": {
+      "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+      "size_bytes": 723
+    },
+    "equity.csv": {
+      "sha256": "6b6dbc43028b1f8accc09e505aeb63ad998584fcbbe99fd59029208cd0de3229",
+      "size_bytes": 155
+    },
+    "metrics.json": {
+      "sha256": "f9807ea7bbb44213da2b585db14a6459d562dbb3c0051531d8e18208024ed389",
+      "size_bytes": 3011
+    },
+    "trades.csv": {
+      "sha256": "d224c1dd0eb16f237cd5cf208d0e41fdbfba6a83a685da86e52a2f6122d92090",
+      "size_bytes": 295
+    }
+  },
+  "code_provenance": {
+    "dirty": false,
+    "revision": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+    "source": "git"
+  },
+  "code_version": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+  "configuration": {
+    "backtest": {
+      "assumed_funding_8h": 0,
+      "funding_interval_ms": 28800000,
+      "funding_mode": "compat",
+      "initial_equity": 1000,
+      "leverage": 3,
+      "liquidation_fee": 0.01,
+      "maintenance_margin": 0.03333333333333333,
+      "maker_fee": 0.0002,
+      "max_positions": 10,
+      "risk_per_trade": 0.07,
+      "slippage": 0,
+      "taker_fee": 0.001,
+      "target_must_trade_through": true,
+      "timeframe": "1h"
+    },
+    "funding_policy": {
+      "allow_snapshot_fallback": false,
+      "assumed_rate_8h": 0,
+      "interval_ms": 28800000,
+      "mode": "compat"
+    },
+    "strategy": {
+      "identifier": "t6_version_fixture",
+      "parameters": {
+        "atr_period": 14,
+        "fast": 12,
+        "max_bars": 3,
+        "slow": 26,
+        "stop_atr": 2.0,
+        "target_atr": 3.0
+      }
+    },
+    "warmup_enabled": false
+  },
+  "configuration_sha256": "7d6f18ff7b3ffbaea49566904f1475f490def9c2c0091663af7c1534aacbc458",
+  "database_schema_revisions": [
+    "d7e2b4f9a601"
+  ],
+  "funding_applied": {
+    "price_source_counts": {
+      "ESTIMATED_BAR_CLOSE": 0,
+      "SETTLEMENT_MARK": 1
+    },
+    "rate_source_counts": {
+      "ASSUMED": 0,
+      "EXACT_SETTLEMENT": 1,
+      "SNAPSHOT_DERIVED": 0
+    }
+  },
+  "inputs_sha256": "f7fd9ac6db643797d4202c7f19c2b37c159b38d3b9c4ea6e5a8284a103c0ffec",
+  "outcome": {
+    "exit_code": 0,
+    "reason": null,
+    "status": "completed"
+  },
+  "research_scope": {
+    "candidate_symbols": [
+      "P1AT6USDT"
+    ],
+    "candle_coverage": {
+      "P1AT6USDT": {
+        "actual_end_ms": 1735704000000,
+        "actual_start_ms": 1735689600000,
+        "available_warmup_bars": 0,
+        "delivery_date_ms": null,
+        "expected_bars": 4,
+        "expected_end_ms": 1735704000000,
+        "expected_start_ms": 1735689600000,
+        "missing_internal_intervals": [],
+        "missing_intervals": [],
+        "observed_bars": 4,
+        "onboard_date_ms": null,
+        "reasons": [],
+        "requested_actual_end_ms": 1735704000000,
+        "requested_actual_start_ms": 1735689600000,
+        "requested_end_ms": 1735704000000,
+        "requested_expected_bars": 4,
+        "requested_observed_bars": 4,
+        "requested_start_ms": 1735689600000,
+        "required_warmup_bars": 0,
+        "symbol": "P1AT6USDT"
+      }
+    },
+    "candle_exclusions": {},
+    "candle_qualified_symbols": [
+      "P1AT6USDT"
+    ],
+    "funding_exclusions": {},
+    "funding_settlement_table_missing": false,
+    "funding_source": "binance_fundingRate:mainnet",
+    "load_start_ms": 1735689600000,
+    "replayed_symbols": [
+      "P1AT6USDT"
+    ],
+    "requested_end_ms_exclusive": 1735704000000,
+    "requested_start_ms": 1735689600000,
+    "requested_symbols": [
+      "P1AT6USDT"
+    ],
+    "required_warmup_bars": 0,
+    "selected_symbols": [
+      "P1AT6USDT"
+    ],
+    "unclassified_symbols": [],
+    "universe_excluded_symbols": [],
+    "universe_rule": "all",
+    "unresolved_funding_issue_times_ms": {}
+  },
+  "research_scope_sha256": "348464e55fddc3e32eaef5ef2f5b107896c8d8e056d662f01e7d92b512087e94",
+  "row_counts": {
+    "coverage_qualified_candles": 4,
+    "funding_issue_times": 0,
+    "funding_observations": 1,
+    "replayed_candles": 4
+  },
+  "run_id": "361457ce-642f-4488-9757-b3492d48a593",
+  "runtime": {
+    "dependencies": {
+      "SQLAlchemy": "2.1.5",
+      "aiosqlite": "0.22.1",
+      "alembic": "1.20.0",
+      "asyncpg": "0.32.0",
+      "greenlet": "3.5.6",
+      "pydantic": "2.14.1",
+      "pydantic-settings": "2.16.1"
+    },
+    "python": "3.11.9"
+  },
+  "schema_version": 2,
+  "started_at_utc": "2025-01-02T00:00:00+00:00",
+  "universe_symbols_sha256": "57edfd4ed123d69e9e1b0935d227da911f02faf00e075a58ad04f374f69766f9"
+}

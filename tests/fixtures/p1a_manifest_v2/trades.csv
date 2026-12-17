@@ -1,0 +1,2 @@
+symbol,direction,entry_time_ms,exit_time_ms,entry_price,exit_price,quantity,gross_pnl,fees,funding,net_pnl,risk_amount,r_multiple,bars_held,exit_reason,rationale
+P1AT6USDT,LONG,1735693200000,1735700400000,100.0,70.0,2.0,-60.0,1.6,0.2,-61.800000000000004,70.0,-0.8828571428571429,2,LIQUIDATED,

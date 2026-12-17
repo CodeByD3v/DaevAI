@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import math
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,24 +28,31 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backtest.data import (
+    FUNDING_READ_PAD_MS,
     FundingDataError,
     FundingHistory,
     ResearchBars,
     available_symbols,
     load_funding_history,
     load_research_bars,
+    load_research_marks,
 )
-from backtest.engine import Backtester
+from backtest.engine import Backtester, funding_qualification
 from backtest.funding import FundingSchedule
+from backtest.mark import MarkHistoryError
 from backtest.metrics import buy_and_hold, compute_metrics
 from backtest.models import BacktestConfig, BacktestResult
 from backtest.universe import UNIVERSES, UniverseSelection, select_universe
 from core.config import get_config
-from core.database import Database
+from core.database import Database, SessionProvider
 from strategy.ema_cross import EmaCrossStrategy
+from tools.backtest_intake import BoundRead, load_evidence
 from tools.backtest_report import (
     ResearchInputs,
     ResearchWindow,
+    _fingerprint_inputs,
+    _hash_json,
+    intake_scope,
     make_manifest,
     publish_report,
     read_schema_revisions,
@@ -103,7 +112,10 @@ def format_report(m: dict[str, object], assumptions: BacktestConfig, universe: U
             f"({m['funding_paid_assumed']:,.2f} paid)"
         ),
         *_funding_provenance_lines(m),
-        "  liquidation is checked on last-price highs/lows (Binance uses mark price); fills inside a bar are pessimistic",
+        "  Historical trade-price liquidation and legacy opening sizing"
+        if assumptions.liquidation_source == "trade"
+        else "  Mark-price liquidation triggers with simulated trade-price execution proxies",
+        f"  Liquidation diagnostics {m['liquidation']}",
     ]
     if m["data_gaps"]:
         lines.append(f"  WARNING: {m['data_gaps']} gap(s) in the stored candles; run tools/audit_gaps.py")
@@ -169,6 +181,51 @@ def _funding_provenance_lines(m: dict[str, object]) -> list[str]:
     return out
 
 
+async def _read_inputs(
+    db: SessionProvider, config: BacktestConfig, window: ResearchWindow, universe: str,
+    *, allow_snapshot_fallback: bool, dataset: dict[str, object] | None, closed_through: int | None,
+) -> tuple[ResearchInputs, str | None, int]:
+    candidates = window.requested_symbols
+    if candidates is None:
+        candidates = await available_symbols(db, config.timeframe, window.start_ms, window.end_ms)
+    selection = await select_universe(db, candidates, universe)
+    research = await load_research_bars(
+        db, config.timeframe, requested_start_ms=window.start_ms, requested_end_ms=window.end_ms,
+        data_start_ms=window.load_start_ms, symbols=selection.selected, required_warmup_bars=window.warmup_bars,
+    ) if selection.selected else ResearchBars({}, {}, {})
+    inputs = ResearchInputs(candidates, selection, research, None, dataset=dataset, closed_through_ms=closed_through)
+    if not selection.selected:
+        return inputs, "no_symbols_in_universe", 1
+    if not research.bars:
+        return inputs, "insufficient_candle_coverage", 2
+    qualified = sorted(research.bars)
+    if closed_through is not None:
+        try:
+            marks = await load_research_marks(
+                db, config.timeframe, research, window.start_ms, window.end_ms, closed_through,
+            )
+        except MarkHistoryError as exc:
+            return inputs, exc.reason, 2
+        inputs = replace(inputs, marks=marks)
+        qualified = sorted(marks.bars)
+        if not qualified:
+            return inputs, "insufficient_mark_coverage", 2
+    try:
+        history = await load_funding_history(
+            db, qualified, window.start_ms, window.end_ms, allow_snapshot_fallback=allow_snapshot_fallback,
+        )
+    except FundingDataError:
+        return inputs, "funding_history_unavailable", 2
+    return replace(inputs, funding=history), None, 0
+
+
+def _schedule(config: BacktestConfig, history: FundingHistory) -> FundingSchedule:
+    return FundingSchedule(
+        config.assumed_funding_8h, config.funding_interval_ms, history.settlements,
+        strict=config.funding_mode == "strict", issues=history.issues,
+    )
+
+
 async def run(args: argparse.Namespace) -> int:
     started_at = datetime.now(UTC)
     out = Path(args.out) if args.out else None
@@ -183,86 +240,169 @@ async def run(args: argparse.Namespace) -> int:
         timeframe=args.timeframe, initial_equity=args.equity, risk_per_trade=args.risk, leverage=args.leverage,
         max_positions=args.max_positions, taker_fee=args.taker_fee, maker_fee=args.maker_fee, slippage=args.slippage,
         assumed_funding_8h=args.assumed_funding, funding_mode=args.funding_mode,
+        liquidation_source=args.liquidation_source,
     )
     start_ms = _parse_day(args.start)
-    end_ms = _parse_day(args.end) if args.end else int(datetime.now(UTC).timestamp() * 1000)
-    symbols = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols and args.symbols.lower() != "all" else None
+    now = int(started_at.timestamp() * 1000)
+    end_ms = _parse_day(args.end) if args.end else now
+    symbols = (sorted({s.strip().upper() for s in args.symbols.split(",") if s.strip()})
+               if args.symbols and args.symbols.lower() != "all" else None)
 
     strategy = EmaCrossStrategy(fast=args.fast, slow=args.slow, stop_atr=args.stop_atr, target_atr=args.target_atr,
                                 max_bars=args.max_bars)
     warmup = 0 if args.no_warmup else int(getattr(strategy, "warmup_bars", 0)) + 1
     load_start_ms = start_ms - warmup * config.bar_ms
+    allow_snapshot = args.allow_snapshot_funding and config.funding_mode != "strict"
     window = ResearchWindow(symbols, start_ms, end_ms, load_start_ms, warmup)
-    allow_snapshot_fallback = args.allow_snapshot_funding and config.funding_mode != "strict"
-
-    db = Database(get_config().resolved_database_url)
-    await db.start()
-    history = None
+    inputs = ResearchInputs(symbols or [], UniverseSelection(args.universe, []), ResearchBars({}, {}, {}), None)
+    classification = "legacy_comparison_only"
+    closed_through = None
+    dataset = None
+    schema = None
+    evidence = None
     reason = None
     exit_code = 0
-    try:
-        schema_revisions = await read_schema_revisions(db) if out is not None else None
-        candidates = symbols if symbols is not None else await available_symbols(db, args.timeframe, start_ms, end_ms)
-        selection = await select_universe(db, candidates, args.universe)
-        research = await load_research_bars(
-            db, args.timeframe, requested_start_ms=start_ms, requested_end_ms=end_ms,
-            data_start_ms=load_start_ms, symbols=selection.selected, required_warmup_bars=warmup,
-        ) if selection.selected else ResearchBars({}, {}, {})
-        if not selection.selected:
-            print("No symbols left after applying the universe filter.", file=sys.stderr)
-            reason, exit_code = "no_symbols_in_universe", 1
-        elif not research.bars:
-            print("No symbols have sufficient verified coverage for this research window.", file=sys.stderr)
-            for symbol, exclusion in sorted(research.excluded.items())[:20]:
-                print(f"  {symbol}: {exclusion}", file=sys.stderr)
-            reason, exit_code = "insufficient_candle_coverage", 2
-        else:
-            try:
-                history = await load_funding_history(
-                    db, list(research.bars), start_ms, end_ms, allow_snapshot_fallback=allow_snapshot_fallback,
-                )
-            except FundingDataError as exc:
-                print(f"Funding history unavailable: {exc}", file=sys.stderr)
-                reason, exit_code = "funding_history_unavailable", 2
-    finally:
-        await db.stop()
 
-    inputs = ResearchInputs(candidates, selection, research, history)
+    try:
+        if config.liquidation_source == "mark":
+            if args.history_network != "mainnet":
+                raise MarkHistoryError("mark_source_unverified", "Mark CLI requires --history-network mainnet")
+            evidence = load_evidence(args.history_evidence, intake=args.intake)
+            closed_through = min(now, evidence.closed_through_ms)
+            if not args.end:
+                end_ms = min(closed_through, evidence.authorized_end_ms_exclusive - FUNDING_READ_PAD_MS - 1)
+                end_ms = end_ms // config.bar_ms * config.bar_ms
+                window = replace(window, end_ms=end_ms)
+            evidence.check_scope(
+                timeframe=config.timeframe, universe=args.universe, symbols=symbols,
+                start=start_ms, end=end_ms, warmup_start=load_start_ms, closed_through=closed_through,
+            )
+            dataset = {**evidence.public_record(args.history_evidence), "timeframe": config.timeframe}
+            classification = evidence.classification
+        elif args.intake or args.history_network or args.history_evidence:
+            raise MarkHistoryError("invalid_liquidation_options", "Evidence arguments require mark mode")
+        settings = get_config()
+        url = settings.resolved_database_url
+        if evidence is not None:
+            evidence.check_connection(url, testnet=settings.binance_testnet)
+        db = Database(url)
+        try:
+            await db.start()
+            if evidence is None:
+                schema = await read_schema_revisions(db) if out is not None else None
+                inputs, reason, exit_code = await _read_inputs(
+                    db, config, window, args.universe, allow_snapshot_fallback=allow_snapshot,
+                    dataset=None, closed_through=None,
+                )
+            else:
+                async with db.session() as session:
+                    reader = BoundRead(session)
+                    await reader.verify_identity(evidence)
+                    schema = await read_schema_revisions(reader)
+                    inputs, reason, exit_code = await _read_inputs(
+                        reader, config, window, args.universe, allow_snapshot_fallback=allow_snapshot,
+                        dataset=dataset, closed_through=min(end_ms, closed_through or end_ms),
+                    )
+        finally:
+            await db.stop()
+    except MarkHistoryError as exc:
+        reason, exit_code = exc.reason, 2
+        print(str(exc), file=sys.stderr)
+
     result = None
     metrics: dict[str, object] = {}
-    if history is not None:
-        result, metrics = _replay(config, strategy, window, inputs, history)
-        if result.insufficient_data:
+    content_sha = scope_sha = None
+    pins_matched = None
+    funding = _schedule(config, inputs.funding) if inputs.funding is not None else None
+    scope_funding = None
+    if evidence is not None and funding is not None:
+        try:
+            funding.validate_mark_replay(config.bar_ms)
+        except ValueError as exc:
+            reason, exit_code = "funding_history_unavailable", 2
+            print(str(exc), file=sys.stderr)
+            funding = None
+            inputs = replace(inputs, funding=None)
+    if evidence is not None and (exit_code == 0 or inputs.dataset is not None):
+        scope_funding = funding_qualification(
+            funding, {sym: inputs.candles.bars[sym] for sym in inputs.marks.bars}, config.bar_ms, start_ms,
+        ) if funding is not None and inputs.marks is not None else ({}, {})
+        scope = intake_scope(
+            window, inputs, config, snapshot_fallback=allow_snapshot,
+            funding_coverage=scope_funding[0], funding_excluded=scope_funding[1],
+        )
+        content_sha, scope_sha = _fingerprint_inputs(inputs), _hash_json(scope)
+        if args.intake:
+            report: dict[str, object] = {
+                "schema_version": 3, "outcome": "intake_only" if exit_code == 0 else "insufficient_data",
+                "reason": reason, "inputs_sha256": content_sha, "intake_scope_sha256": scope_sha,
+                "intake_scope": scope, "database_schema_revisions": schema,
+            }
+            if out is not None:
+                publish_report(out, report, None, {})
+            else:
+                print(json.dumps(report, indent=2, sort_keys=True))
+            return exit_code
+        if exit_code == 0:
+            try:
+                evidence.verify_pins(content_sha, scope_sha)
+            except MarkHistoryError as exc:
+                pins_matched = False
+                reason, exit_code = exc.reason, 2
+                print(str(exc), file=sys.stderr)
+            else:
+                pins_matched = True
+    elif args.intake:
+        print(f"Intake failed ({reason}).", file=sys.stderr)
+        return exit_code
+
+    if funding is not None and inputs.funding is not None and exit_code == 0:
+        try:
+            result, metrics = _replay(
+                config, strategy, window, inputs, inputs.funding, funding, classification, scope_funding,
+            )
+        except MarkHistoryError as exc:
+            print(str(exc), file=sys.stderr)
+            reason, exit_code = exc.reason, 2
+        if result is not None and result.insufficient_data:
             reason, exit_code = "strict_funding_coverage", 2
+    if reason:
+        print(f"INSUFFICIENT DATA: {reason}", file=sys.stderr)
+        exclusions = {**inputs.candles.excluded, **(inputs.marks.excluded if inputs.marks else {})}
+        for symbol, detail in sorted(exclusions.items())[:20]:
+            print(f"  {symbol}: {detail}", file=sys.stderr)
 
     if out is not None:
         manifest = make_manifest(
             started_at=started_at, config=config, strategy=strategy, window=window, inputs=inputs,
-            allow_snapshot_fallback=allow_snapshot_fallback, schema_revisions=schema_revisions,
+            allow_snapshot_fallback=allow_snapshot, schema_revisions=schema,
             result=result, reason=reason, exit_code=exit_code,
+            input_sha256=content_sha, intake_scope_sha256=scope_sha, pins_matched=pins_matched,
         )
-        publish_report(out, manifest, result, metrics)
-        if result is None:
-            print(f"\nWrote manifest.json to {out}")
-        else:
-            print(f"\nWrote manifest.json, metrics.json, coverage.json, trades.csv and equity.csv to {out}")
+        publish_result = result if exit_code == 0 or config.liquidation_source == "trade" else None
+        publish_report(out, manifest, publish_result, metrics)
+        print(f"\nWrote manifest.json to {out}")
     return exit_code
 
 
 def _replay(
     config: BacktestConfig, strategy: EmaCrossStrategy, window: ResearchWindow, inputs: ResearchInputs,
-    history: FundingHistory,
+    history: FundingHistory, funding: FundingSchedule, classification: str,
+    funding_scope: tuple[dict[str, dict[str, object]], dict[str, str]] | None,
 ) -> tuple[BacktestResult, dict[str, object]]:
     selection = inputs.selection
     research = inputs.candles
     bars = research.bars
-    funding = FundingSchedule(
-        config.assumed_funding_8h, config.funding_interval_ms, history.settlements, strict=config.funding_mode == "strict",
-        issues=history.issues,
-    )
     if history.settlement_table_missing:
         print("WARNING: funding_settlements is missing; funding is snapshot-derived or assumed only.", file=sys.stderr)
-    result = Backtester(config, strategy, funding).run(bars, trade_from_ms=window.start_ms if window.warmup_bars else None)
+    engine = Backtester(config, strategy, funding)
+    if config.liquidation_source == "mark":
+        assert inputs.marks is not None
+        result = engine._run(bars, window.start_ms, inputs.marks, classification, funding_scope=funding_scope)
+        if result.insufficient_data:
+            return result, {}
+    else:
+        result = engine.run(bars, trade_from_ms=window.start_ms if window.warmup_bars else None)
     # Everything reported below describes the symbols actually replayed (strict funding exclusions removed).
     replayed = {s: bars[s] for s in result.replayed_symbols}
     metrics = compute_metrics(result)
@@ -273,8 +413,16 @@ def _replay(
         "name": selection.universe, "traded": len(replayed), "coverage_qualified": len(bars),
         "excluded": selection.excluded, "unclassified": selection.unclassified,
         "coverage_excluded": research.excluded, "funding_excluded": dict(result.funding_excluded),
+        "mark_qualified": len(inputs.marks.bars) if inputs.marks is not None else None,
+        "mark_excluded": result.mark_excluded,
     }
     coverage = research.coverage_dict()
+    if inputs.marks is not None:
+        for symbol in selection.selected:
+            coverage.setdefault(symbol, {})
+            coverage[symbol]["mark"] = result.mark_coverage.get(symbol, {"status": "not_assessed"})
+            coverage[symbol]["funding"] = result.funding_coverage.get(symbol, {"status": "not_assessed"})
+            coverage[symbol]["replayed"] = symbol in replayed
     for symbol, reason in result.funding_excluded.items():
         if symbol in coverage:
             coverage[symbol] = {**coverage[symbol], "funding_excluded": reason}
@@ -293,12 +441,13 @@ def _replay(
         print(f"\nINSUFFICIENT DATA: {result.insufficient_data}", file=sys.stderr)
         for symbol, reason in sorted(result.funding_excluded.items())[:20]:
             print(f"  {symbol}: {reason}", file=sys.stderr)
-    elif research.excluded:
+    elif research.excluded or result.mark_excluded:
+        all_exclusions = {**research.excluded, **result.mark_excluded}
         print("\nCoverage exclusions (not replayed):")
-        for symbol, reason in sorted(research.excluded.items())[:20]:
+        for symbol, reason in sorted(all_exclusions.items())[:20]:
             print(f"  {symbol}: {reason}")
-        if len(research.excluded) > 20:
-            print(f"  ... and {len(research.excluded) - 20} more (see coverage.json)")
+        if len(all_exclusions) > 20:
+            print(f"  ... and {len(all_exclusions) - 20} more (see coverage.json)")
     return result, metrics
 
 
@@ -312,6 +461,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Eligibility rule from the symbols table (docs/BACKTESTING.md). Default: all.")
     p.add_argument("--no-warmup", action="store_true",
                    help="Do not load bars before --start to warm the strategy up (old behaviour).")
+    p.add_argument("--liquidation-source", choices=("mark", "trade"), default="mark",
+                   help="Mark history (default) or explicitly labelled historical trade-price compatibility.")
+    p.add_argument("--history-network", choices=("mainnet", "testnet"),
+                   help="Mark replay requires mainnet; tests use an admitted synthetic dataset.")
+    p.add_argument("--history-evidence", help="Evidence ID in the owner-managed DAEVAI_P1A_EVIDENCE_DIR.")
+    p.add_argument("--intake", action="store_true",
+                   help="Read authorized coverage and propose digests without evaluating the strategy.")
     p.add_argument("--equity", type=float, default=10_000.0)
     p.add_argument("--risk", type=float, default=0.01, help="Fraction of equity risked per trade.")
     p.add_argument("--leverage", type=float, default=3.0)
@@ -335,7 +491,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    return asyncio.run(run(build_parser().parse_args()))
+    parser = build_parser()
+    try:
+        return asyncio.run(run(parser.parse_args()))
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

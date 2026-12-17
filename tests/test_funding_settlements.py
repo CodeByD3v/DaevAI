@@ -673,7 +673,8 @@ def _cli_setup(monkeypatch, tmp_path, settlements, *, mode="strict", issues=None
     monkeypatch.setattr(rb, "read_schema_revisions", schema)
     out = tmp_path / "out"
     args = rb.build_parser().parse_args(
-        ["--start", "2026-01-01", "--end", "2026-01-04", "--no-warmup", "--funding-mode", mode, "--out", str(out)])
+        ["--start", "2026-01-01", "--end", "2026-01-04", "--no-warmup", "--funding-mode", mode,
+         "--liquidation-source", "trade", "--out", str(out)])
     return rb, args, out, bars
 
 
@@ -702,7 +703,7 @@ def test_cli_strict_reports_the_replayed_universe_and_benchmark_consistently(mon
     assert m["buy_and_hold"]["btc_pct"] is None                       # the excluded BTC series is not benchmarked
     assert m["symbols"] == 1
     manifest = json.loads((out / "manifest.json").read_text())
-    assert manifest["schema_version"] == 2
+    assert manifest["schema_version"] == 3
     assert manifest["code_version"] == "a" * 40
     assert manifest["code_provenance"] == {"source": "git", "revision": "a" * 40, "dirty": False}
     assert manifest["database_schema_revisions"] == ["d7e2b4f9a601"]
@@ -728,6 +729,7 @@ def test_cli_strict_reports_the_replayed_universe_and_benchmark_consistently(mon
     assert manifest["row_counts"] == {
         "coverage_qualified_candles": 120, "replayed_candles": 60,
         "funding_observations": len(good), "funding_issue_times": 0,
+        "mark_rows_read": 0, "mark_matched_rows": 0, "mark_qualified_rows": 0, "mark_replayed_rows": 0,
     }
     assert set(manifest["artifacts"]) == {"metrics.json", "coverage.json", "trades.csv", "equity.csv"}
     for name, integrity in manifest["artifacts"].items():

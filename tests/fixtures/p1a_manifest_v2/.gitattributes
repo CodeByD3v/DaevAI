@@ -1,0 +1,3 @@
+# Keep the published fixture bytes so the v2 manifest digests stay valid.
+*.csv -text whitespace=cr-at-eol
+*.json -text whitespace=cr-at-eol

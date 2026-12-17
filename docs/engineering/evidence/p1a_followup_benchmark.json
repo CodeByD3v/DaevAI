@@ -1,0 +1,1146 @@
+{
+  "date": "2026-12-17",
+  "application_base": "3e9332d1391906939add97336a71677ab7138482",
+  "baseline_checkout": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+  "followup_runtime_commit": "a56c3eeee97320c7240223e49b58b3e9f327cd7d",
+  "verified_source_revision": "e7d349a1092251286685562a7705c1f8ac707156",
+  "followup_runtime_git_blobs": {
+    "backtest/engine.py": "a1793420aad3280091e0d696835f402b7d6e7b5a",
+    "backtest/funding.py": "d53d1721f9a7dd9aec675c607f9038ec66ad8be3",
+    "backtest/models.py": "6a3a49659cd4275f0e0a74052c1bb213f60385b2",
+    "tools/run_backtest.py": "ed8779471f51f8270ab054f65c5f27e00ded81b7"
+  },
+  "environment": {
+    "windows_build": 26300,
+    "physical_cores": 8,
+    "logical_processors": 16,
+    "ram_gib": 15.2,
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "postgresql": "18.6"
+  },
+  "fixture": {
+    "source": "Synthetic, seeded in migrated disposable loopback PostgreSQL",
+    "start_utc": "2025-01-01T00:00:00Z",
+    "funding": "strict with synthetic exact settlement rows",
+    "harness": "tools/benchmark_p1a.py",
+    "sparse_probe": "tests/p1a_probes/sparse_mark_benchmark.py",
+    "warmup_processes_per_variant_and_shape": 1,
+    "measured_processes_per_variant_and_shape": 5
+  },
+  "notes": [
+    "The threshold comparison uses medians for elapsed time and the maximum measured worker peak RSS. Warmup processes are recorded separately.",
+    "Samples are in measured order within each variant, starting with repetition 1. Variants rotated within each repetition.",
+    "Early worker manifests show the pre-commit dirty checkout. The changed runtime blobs were unchanged across all reruns and match the recorded source revision. Brief test commands also ran during early benchmark measurements.",
+    "The benchmark times combined load and validation and runs sensitivity within replay. Canonical byte counts were recorded separately during initial implementation and were not remeasured here."
+  ],
+  "checks": {
+    "representative_trade_vs_base_time": {
+      "measurement": 0.9321275434707078,
+      "limit": 1.1,
+      "passed": true
+    },
+    "representative_trade_vs_base_peak_rss_mib": {
+      "measurement": 0.875,
+      "limit": 32,
+      "passed": true
+    },
+    "representative_mark_vs_trade_time": {
+      "measurement": 1.4114757884126028,
+      "limit": 2.25,
+      "passed": true
+    },
+    "representative_mark_vs_trade_peak_rss_mib": {
+      "measurement": 274.546875,
+      "limit": 320,
+      "passed": true
+    },
+    "stress_mark_vs_trade_peak_rss_mib": {
+      "measurement": 427.2421875,
+      "limit": 480,
+      "passed": true
+    },
+    "representative_mark_hash_seconds_per_million": {
+      "measurement": 3.553484132619113,
+      "limit": 5,
+      "passed": true
+    },
+    "representative_mark_hash_share": {
+      "measurement": 0.0981595327001256,
+      "limit": 0.25,
+      "passed": true
+    },
+    "scaling_incremental_mark_cost_ratio": {
+      "measurement": 0.7890834662995801,
+      "limit": 1.5,
+      "passed": true
+    },
+    "scaling_peak_rss_per_mark_ratio": {
+      "measurement": 0.6598885339213632,
+      "limit": 1.5,
+      "passed": true
+    }
+  },
+  "query_plans": {
+    "main": {
+      "1h": "Subquery Scan on m\n  ->  Limit\n        ->  Index Scan using mark_price_klines_pkey on mark_price_klines\n              Index Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '1h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))",
+      "4h": "Subquery Scan on m\n  ->  Limit\n        ->  Sort\n              Sort Key: mark_price_klines.open_time_ms\n              ->  Bitmap Heap Scan on mark_price_klines\n                    Recheck Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))\n                    ->  Bitmap Index Scan on mark_price_klines_pkey\n                          Index Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))"
+    },
+    "scale": {
+      "4h": "Subquery Scan on m\n  ->  Limit\n        ->  Sort\n              Sort Key: mark_price_klines.open_time_ms\n              ->  Bitmap Heap Scan on mark_price_klines\n                    Recheck Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))\n                    ->  Bitmap Index Scan on mark_price_klines_pkey\n                          Index Cond: (((symbol)::text = 'P1AB0001'::text) AND ((timeframe)::text = '4h'::text) AND (open_time_ms >= '1735689600000'::bigint) AND (open_time_ms < '1767225600000'::bigint))"
+    }
+  },
+  "sparse": {
+    "fixture": "representative sparse temporary view",
+    "trade_qualified_symbols": 519,
+    "warmup_bars": 28,
+    "trade_qualified_rows": 1151142,
+    "mark_qualified_symbols": 507,
+    "mark_excluded_symbols": 12,
+    "raw_mark_rows": 1136600,
+    "mark_selects": 13,
+    "overflow_coverage": {
+      "expected_start_ms": 1735689600000,
+      "expected_end_ms": 1767225600000,
+      "expected_bars": 2190,
+      "rows_read": 2191,
+      "rows_read_is_lower_bound": true,
+      "matched_bars": 2189,
+      "invalid_rows": 1,
+      "invalid_examples": [
+        1735689600001
+      ],
+      "missing_interval_count": 1,
+      "missing_intervals": [
+        [
+          1767211200000,
+          1767225600000
+        ]
+      ],
+      "reasons": [
+        "misaligned_timestamp",
+        "missing_trailing",
+        "row_overflow"
+      ],
+      "qualified_for_replay": false
+    },
+    "trade_load_seconds": 15.518143199995393,
+    "mark_load_and_qualification_seconds": 11.106636399985291
+  },
+  "shapes": {
+    "small": {
+      "symbols": 15,
+      "bars": 720,
+      "variants": {
+        "baseline": {
+          "seconds_median": 0.6175379999913275,
+          "seconds_max": 0.687859199999366,
+          "peak_rss_mib": 82.29296875,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 0.04439920000731945,
+          "samples": [
+            {"seconds":0.4580951000098139,"phases_seconds":{"load_research_bars":0.13023450001492165,"load_funding_history":0.01445899999816902,"_replay":0.037144299974897876,"make_manifest":0.1562772000033874,"publish_report":0.009748300013598055},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":81.58984375},
+            {"seconds":0.687859199999366,"phases_seconds":{"load_research_bars":0.16570949999731965,"load_funding_history":0.023167600011220202,"_replay":0.06819160000304691,"make_manifest":0.23861220001708716,"publish_report":0.013609399989945814},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":82.29296875},
+            {"seconds":0.6474658000224736,"phases_seconds":{"load_research_bars":0.16754349999246188,"load_funding_history":0.02397550002206117,"_replay":0.058120999980019405,"make_manifest":0.23264050000580028,"publish_report":0.012815499998396263},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":81.93359375},
+            {"seconds":0.36066370000480674,"phases_seconds":{"load_research_bars":0.08298000000650063,"load_funding_history":0.00942009998834692,"_replay":0.03018480000901036,"make_manifest":0.14691290000337176,"publish_report":0.008047899988014251},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":82.01953125},
+            {"seconds":0.6175379999913275,"phases_seconds":{"load_research_bars":0.17604419999406673,"load_funding_history":0.015864699991652742,"_replay":0.04439920000731945,"make_manifest":0.1973223999957554,"publish_report":0.012864899996202439},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":82.15625}
+          ],
+          "warmup": {
+            "seconds": 0.7027858999790624,
+            "phases_seconds": {
+              "load_research_bars": 0.19412269999156706,
+              "load_funding_history": 0.01571519998833537,
+              "_replay": 0.0482213000068441,
+              "make_manifest": 0.2528779999993276,
+              "publish_report": 0.018083400005707517
+            },
+            "queries": {
+              "total": 7
+            },
+            "loaded_rows": {
+              "trade_qualified": 11220
+            },
+            "peak_rss_mib": 82.1953125
+          }
+        },
+        "trade": {
+          "seconds_median": 0.5120936000021175,
+          "seconds_max": 0.6582015999883879,
+          "peak_rss_mib": 82.4296875,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 0.04078890001983382,
+          "samples": [
+            {"seconds":0.4794969000213314,"phases_seconds":{"load_research_bars":0.16562029998749495,"load_funding_history":0.016030500002671033,"_replay":0.033935499988729134,"make_manifest":0.14968759997282177,"publish_report":0.006766899983631447},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":82.1328125},
+            {"seconds":0.6582015999883879,"phases_seconds":{"load_research_bars":0.20101469999644905,"load_funding_history":0.02264939999440685,"_replay":0.058024600002681836,"make_manifest":0.22593839999171905,"publish_report":0.014724999986356124},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":82.359375},
+            {"seconds":0.548870899976464,"phases_seconds":{"load_research_bars":0.17869030000292696,"load_funding_history":0.015609100024448708,"_replay":0.04078890001983382,"make_manifest":0.16745970002375543,"publish_report":0.019196800014469773},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":81.97265625},
+            {"seconds":0.34704240001155995,"phases_seconds":{"load_research_bars":0.09210790001088753,"load_funding_history":0.00909119998686947,"_replay":0.027007900003809482,"make_manifest":0.13003669999307021,"publish_report":0.007929099985631183},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":82.4296875},
+            {"seconds":0.5120936000021175,"phases_seconds":{"load_research_bars":0.12621689998195507,"load_funding_history":0.015951500012306497,"_replay":0.04450480002560653,"make_manifest":0.18805539997993037,"publish_report":0.011159000016050413},"queries":{"total":7},"loaded_rows":{"trade_qualified":11220},"peak_rss_mib":82.2890625}
+          ],
+          "warmup": {
+            "seconds": 0.579850299982354,
+            "phases_seconds": {
+              "load_research_bars": 0.13197630000649951,
+              "load_funding_history": 0.01923420000821352,
+              "_replay": 0.06070550001459196,
+              "make_manifest": 0.2282198999891989,
+              "publish_report": 0.014616800006479025
+            },
+            "queries": {
+              "total": 7
+            },
+            "loaded_rows": {
+              "trade_qualified": 11220
+            },
+            "peak_rss_mib": 82.36328125
+          }
+        },
+        "mark": {
+          "seconds_median": 0.4876556000090204,
+          "seconds_max": 0.5853691999800503,
+          "peak_rss_mib": 83.02734375,
+          "queries_mark": 1,
+          "mark_rows": 10800,
+          "mark_hash_seconds_median": 0.025075700017623603,
+          "replay_seconds_median": 0.03841700000339188,
+          "samples": [
+            {"seconds":0.544452200003434,"phases_seconds":{"load_research_bars":0.12162489999900572,"load_research_marks":0.06348240000079386,"load_funding_history":0.015677599993068725,"_hash_mark_rows":0.02838160001556389,"_fingerprint_inputs":0.06345390001661144,"_replay":0.04404939999221824,"make_manifest":0.10749829999986105,"publish_report":0.009645000012824312},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":11220,"mark_raw":10800,"mark_matched":10800},"peak_rss_mib":82.7109375},
+            {"seconds":0.5853691999800503,"phases_seconds":{"load_research_bars":0.16216730000451207,"load_research_marks":0.06498649998684414,"load_funding_history":0.016179900005226955,"_hash_mark_rows":0.023485300014726818,"_fingerprint_inputs":0.05175429998780601,"_replay":0.03841700000339188,"make_manifest":0.11749999999301508,"publish_report":0.009982199990190566},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":11220,"mark_raw":10800,"mark_matched":10800},"peak_rss_mib":83.02734375},
+            {"seconds":0.4876556000090204,"phases_seconds":{"load_research_bars":0.11722619997453876,"load_research_marks":0.05330850000609644,"load_funding_history":0.01498040001024492,"_hash_mark_rows":0.025075700017623603,"_fingerprint_inputs":0.05360579999978654,"_replay":0.043610299995634705,"make_manifest":0.10488689999328926,"publish_report":0.009315500006778166},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":11220,"mark_raw":10800,"mark_matched":10800},"peak_rss_mib":82.375},
+            {"seconds":0.4131292999954894,"phases_seconds":{"load_research_bars":0.07938549999380484,"load_research_marks":0.04227360000368208,"load_funding_history":0.010383400018326938,"_hash_mark_rows":0.026361399999586865,"_fingerprint_inputs":0.053788799996254966,"_replay":0.036452799977269024,"make_manifest":0.09987239999463782,"publish_report":0.009159899986116216},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":11220,"mark_raw":10800,"mark_matched":10800},"peak_rss_mib":82.65234375},
+            {"seconds":0.457831299980171,"phases_seconds":{"load_research_bars":0.09107500000391155,"load_research_marks":0.04389109998010099,"load_funding_history":0.01159360000747256,"_hash_mark_rows":0.023815900000045076,"_fingerprint_inputs":0.05115529999602586,"_replay":0.03512320001027547,"make_manifest":0.11324679999961518,"publish_report":0.017796400003135204},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":11220,"mark_raw":10800,"mark_matched":10800},"peak_rss_mib":82.75}
+          ],
+          "warmup": {
+            "seconds": 0.7412495999888051,
+            "phases_seconds": {
+              "load_research_bars": 0.1567143000138458,
+              "load_research_marks": 0.08001420000800863,
+              "load_funding_history": 0.018833699985407293,
+              "_hash_mark_rows": 0.039767000009305775,
+              "_fingerprint_inputs": 0.08624370000325143,
+              "_replay": 0.06274670001585037,
+              "make_manifest": 0.14732340001501143,
+              "publish_report": 0.015387399995233864
+            },
+            "queries": {
+              "total": 25,
+              "mark_selects": 1
+            },
+            "loaded_rows": {
+              "trade_qualified": 11220,
+              "mark_raw": 10800,
+              "mark_matched": 10800
+            },
+            "peak_rss_mib": 82.875
+          }
+        }
+      },
+      "digests": {
+        "baseline": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":2,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"beb47017801329f678c3d5b14e3a8f6505d84ae0ee2081d5e778c084ea031704","configuration_sha256":"d9474a95df380e42458168aa970cb992e7a8561f6a34eb8dcde2f32f31301830","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"99311074353dab6cbff3f4bb1b35b6c269d49c2afc217e507f8e061050c7a682","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"beb47017801329f678c3d5b14e3a8f6505d84ae0ee2081d5e778c084ea031704","configuration_sha256":"d9474a95df380e42458168aa970cb992e7a8561f6a34eb8dcde2f32f31301830","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"99311074353dab6cbff3f4bb1b35b6c269d49c2afc217e507f8e061050c7a682","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"beb47017801329f678c3d5b14e3a8f6505d84ae0ee2081d5e778c084ea031704","configuration_sha256":"d9474a95df380e42458168aa970cb992e7a8561f6a34eb8dcde2f32f31301830","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"99311074353dab6cbff3f4bb1b35b6c269d49c2afc217e507f8e061050c7a682","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"beb47017801329f678c3d5b14e3a8f6505d84ae0ee2081d5e778c084ea031704","configuration_sha256":"d9474a95df380e42458168aa970cb992e7a8561f6a34eb8dcde2f32f31301830","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"99311074353dab6cbff3f4bb1b35b6c269d49c2afc217e507f8e061050c7a682","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"beb47017801329f678c3d5b14e3a8f6505d84ae0ee2081d5e778c084ea031704","configuration_sha256":"d9474a95df380e42458168aa970cb992e7a8561f6a34eb8dcde2f32f31301830","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"99311074353dab6cbff3f4bb1b35b6c269d49c2afc217e507f8e061050c7a682","code_dirty":false}
+          ],
+          "warmup": {
+            "schema_version": 2,
+            "inputs_sha256": "763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8",
+            "research_scope_sha256": "beb47017801329f678c3d5b14e3a8f6505d84ae0ee2081d5e778c084ea031704",
+            "configuration_sha256": "d9474a95df380e42458168aa970cb992e7a8561f6a34eb8dcde2f32f31301830",
+            "final_equity": 7642.112988246966,
+            "trades": 130,
+            "equity_sha256": "a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+            "trades_sha256": "99311074353dab6cbff3f4bb1b35b6c269d49c2afc217e507f8e061050c7a682",
+            "code_dirty": false
+          }
+        },
+        "trade": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"dba593982bc099cc089c9188091f226040b075f2e8c323dcacf00aac43cf2983","configuration_sha256":"3dc2cf726f3425ef1c5a6727703eabf82d49e5e3cb9f648038bb74bff12f5905","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"7859f772a1937d8a660b5b090d450a24f9ee5c764ec508fb9b4a4fe4f07a10fc","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"dba593982bc099cc089c9188091f226040b075f2e8c323dcacf00aac43cf2983","configuration_sha256":"3dc2cf726f3425ef1c5a6727703eabf82d49e5e3cb9f648038bb74bff12f5905","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"7859f772a1937d8a660b5b090d450a24f9ee5c764ec508fb9b4a4fe4f07a10fc","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"dba593982bc099cc089c9188091f226040b075f2e8c323dcacf00aac43cf2983","configuration_sha256":"3dc2cf726f3425ef1c5a6727703eabf82d49e5e3cb9f648038bb74bff12f5905","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"7859f772a1937d8a660b5b090d450a24f9ee5c764ec508fb9b4a4fe4f07a10fc","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"dba593982bc099cc089c9188091f226040b075f2e8c323dcacf00aac43cf2983","configuration_sha256":"3dc2cf726f3425ef1c5a6727703eabf82d49e5e3cb9f648038bb74bff12f5905","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"7859f772a1937d8a660b5b090d450a24f9ee5c764ec508fb9b4a4fe4f07a10fc","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8","research_scope_sha256":"dba593982bc099cc089c9188091f226040b075f2e8c323dcacf00aac43cf2983","configuration_sha256":"3dc2cf726f3425ef1c5a6727703eabf82d49e5e3cb9f648038bb74bff12f5905","final_equity":7642.112988246966,"trades":130,"equity_sha256":"a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"7859f772a1937d8a660b5b090d450a24f9ee5c764ec508fb9b4a4fe4f07a10fc","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "763f17ac662696d7bf52d96882d7a2d8e7be1acf21934cf43f1d503a70b134d8",
+            "research_scope_sha256": "dba593982bc099cc089c9188091f226040b075f2e8c323dcacf00aac43cf2983",
+            "configuration_sha256": "3dc2cf726f3425ef1c5a6727703eabf82d49e5e3cb9f648038bb74bff12f5905",
+            "final_equity": 7642.112988246966,
+            "trades": 130,
+            "equity_sha256": "a9ba532254928a719aa7791f500952e926b3ba50dbfa29a6f5d7e76a395bbeee",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "7185038a6bc34259e5104f0170af3e51c81e48f4-dirty",
+            "trades_sha256": "7859f772a1937d8a660b5b090d450a24f9ee5c764ec508fb9b4a4fe4f07a10fc",
+            "code_dirty": true
+          }
+        },
+        "mark": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"f57ad8b5dd22440135aca29a8b91ac6babd331bf074bb48de1876d6e8c0966c5","research_scope_sha256":"c6c82a143e569fbe588403f0e42c6c8dbc30b5fc3ceaa0d5d6b0f823bdd041e1","configuration_sha256":"a6985c5909294d70725d1beb0995b1f44988a4011118e4daf2936cf2920217b3","final_equity":7454.0320869395255,"trades":144,"equity_sha256":"3cd141e1c5cd40fbdbb1d13dcf0d67e3ca7999b11ee55ad4ebf7cda6de840313","pins_matched":true,"intake_scope_sha256":"45bb23d9178e8a981311b9d4022f06ad9b4a2a72ce28f0d4fb9ac290aca0c237","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"e30e7ea1cc167e593c396fe8a2ae813cf2073659a746bace5247f0620413756f","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"f57ad8b5dd22440135aca29a8b91ac6babd331bf074bb48de1876d6e8c0966c5","research_scope_sha256":"c6c82a143e569fbe588403f0e42c6c8dbc30b5fc3ceaa0d5d6b0f823bdd041e1","configuration_sha256":"a6985c5909294d70725d1beb0995b1f44988a4011118e4daf2936cf2920217b3","final_equity":7454.0320869395255,"trades":144,"equity_sha256":"3cd141e1c5cd40fbdbb1d13dcf0d67e3ca7999b11ee55ad4ebf7cda6de840313","pins_matched":true,"intake_scope_sha256":"45bb23d9178e8a981311b9d4022f06ad9b4a2a72ce28f0d4fb9ac290aca0c237","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"e30e7ea1cc167e593c396fe8a2ae813cf2073659a746bace5247f0620413756f","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"f57ad8b5dd22440135aca29a8b91ac6babd331bf074bb48de1876d6e8c0966c5","research_scope_sha256":"c6c82a143e569fbe588403f0e42c6c8dbc30b5fc3ceaa0d5d6b0f823bdd041e1","configuration_sha256":"a6985c5909294d70725d1beb0995b1f44988a4011118e4daf2936cf2920217b3","final_equity":7454.0320869395255,"trades":144,"equity_sha256":"3cd141e1c5cd40fbdbb1d13dcf0d67e3ca7999b11ee55ad4ebf7cda6de840313","pins_matched":true,"intake_scope_sha256":"45bb23d9178e8a981311b9d4022f06ad9b4a2a72ce28f0d4fb9ac290aca0c237","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"e30e7ea1cc167e593c396fe8a2ae813cf2073659a746bace5247f0620413756f","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"f57ad8b5dd22440135aca29a8b91ac6babd331bf074bb48de1876d6e8c0966c5","research_scope_sha256":"c6c82a143e569fbe588403f0e42c6c8dbc30b5fc3ceaa0d5d6b0f823bdd041e1","configuration_sha256":"a6985c5909294d70725d1beb0995b1f44988a4011118e4daf2936cf2920217b3","final_equity":7454.0320869395255,"trades":144,"equity_sha256":"3cd141e1c5cd40fbdbb1d13dcf0d67e3ca7999b11ee55ad4ebf7cda6de840313","pins_matched":true,"intake_scope_sha256":"45bb23d9178e8a981311b9d4022f06ad9b4a2a72ce28f0d4fb9ac290aca0c237","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"e30e7ea1cc167e593c396fe8a2ae813cf2073659a746bace5247f0620413756f","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"f57ad8b5dd22440135aca29a8b91ac6babd331bf074bb48de1876d6e8c0966c5","research_scope_sha256":"c6c82a143e569fbe588403f0e42c6c8dbc30b5fc3ceaa0d5d6b0f823bdd041e1","configuration_sha256":"a6985c5909294d70725d1beb0995b1f44988a4011118e4daf2936cf2920217b3","final_equity":7454.0320869395255,"trades":144,"equity_sha256":"3cd141e1c5cd40fbdbb1d13dcf0d67e3ca7999b11ee55ad4ebf7cda6de840313","pins_matched":true,"intake_scope_sha256":"45bb23d9178e8a981311b9d4022f06ad9b4a2a72ce28f0d4fb9ac290aca0c237","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"e30e7ea1cc167e593c396fe8a2ae813cf2073659a746bace5247f0620413756f","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "f57ad8b5dd22440135aca29a8b91ac6babd331bf074bb48de1876d6e8c0966c5",
+            "research_scope_sha256": "c6c82a143e569fbe588403f0e42c6c8dbc30b5fc3ceaa0d5d6b0f823bdd041e1",
+            "configuration_sha256": "a6985c5909294d70725d1beb0995b1f44988a4011118e4daf2936cf2920217b3",
+            "final_equity": 7454.0320869395255,
+            "trades": 144,
+            "equity_sha256": "3cd141e1c5cd40fbdbb1d13dcf0d67e3ca7999b11ee55ad4ebf7cda6de840313",
+            "pins_matched": true,
+            "intake_scope_sha256": "45bb23d9178e8a981311b9d4022f06ad9b4a2a72ce28f0d4fb9ac290aca0c237",
+            "code_version": "7185038a6bc34259e5104f0170af3e51c81e48f4-dirty",
+            "trades_sha256": "e30e7ea1cc167e593c396fe8a2ae813cf2073659a746bace5247f0620413756f",
+            "code_dirty": true
+          }
+        }
+      },
+      "trade_compatibility": {
+        "input_digests_equal": true,
+        "equity_sha256_equal": true,
+        "trades_counts_equal": true,
+        "final_equity_equal": true
+      }
+    },
+    "scale15": {
+      "symbols": 15,
+      "bars": 2190,
+      "variants": {
+        "baseline": {
+          "seconds_median": 1.3776159999833908,
+          "seconds_max": 1.5230800000135787,
+          "peak_rss_mib": 104.62109375,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 0.19085690000792965,
+          "samples": [
+            {"seconds":1.4944421999971382,"phases_seconds":{"load_research_bars":0.5432122999918647,"load_funding_history":0.16944329999387264,"_replay":0.20055420001153834,"make_manifest":0.39159169999766164,"publish_report":0.02720799998496659},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":104.515625},
+            {"seconds":1.5230800000135787,"phases_seconds":{"load_research_bars":0.540290000004461,"load_funding_history":0.17370509999454953,"_replay":0.20394109998596832,"make_manifest":0.4189401000039652,"publish_report":0.026936200010823086},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":104.5625},
+            {"seconds":1.3682066000183113,"phases_seconds":{"load_research_bars":0.472499900002731,"load_funding_history":0.14332409997587092,"_replay":0.18688100000144914,"make_manifest":0.3743753999879118,"publish_report":0.02920099999755621},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":104.44140625},
+            {"seconds":1.3776159999833908,"phases_seconds":{"load_research_bars":0.4887229000160005,"load_funding_history":0.12716939998790622,"_replay":0.18476090001058765,"make_manifest":0.39064509997842833,"publish_report":0.02657529999851249},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":104.4765625},
+            {"seconds":1.316448900004616,"phases_seconds":{"load_research_bars":0.4359346999845002,"load_funding_history":0.13183920001029037,"_replay":0.19085690000792965,"make_manifest":0.37609480001265183,"publish_report":0.023587600007886067},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":104.62109375}
+          ],
+          "warmup": {
+            "seconds": 1.3905466999858618,
+            "phases_seconds": {
+              "load_research_bars": 0.4809261000191327,
+              "load_funding_history": 0.14525210001738742,
+              "_replay": 0.1757928000006359,
+              "make_manifest": 0.3858263000147417,
+              "publish_report": 0.02700679999543354
+            },
+            "queries": {
+              "total": 7
+            },
+            "loaded_rows": {
+              "trade_qualified": 33270
+            },
+            "peak_rss_mib": 104.3828125
+          }
+        },
+        "trade": {
+          "seconds_median": 1.3220067000074778,
+          "seconds_max": 1.5084425000241026,
+          "peak_rss_mib": 105.19140625,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 0.18284029999631457,
+          "samples": [
+            {"seconds":1.5084425000241026,"phases_seconds":{"load_research_bars":0.5439291000075173,"load_funding_history":0.1578962999919895,"_replay":0.22144140000455081,"make_manifest":0.3788918999780435,"publish_report":0.023889100004453212},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":105.19140625},
+            {"seconds":1.3477163999923505,"phases_seconds":{"load_research_bars":0.49889530002838,"load_funding_history":0.13565460001700558,"_replay":0.17404939999687485,"make_manifest":0.35755210000206716,"publish_report":0.022779099992476404},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":105.140625},
+            {"seconds":1.3035229000088293,"phases_seconds":{"load_research_bars":0.46903090001433156,"load_funding_history":0.12069089998840354,"_replay":0.18284029999631457,"make_manifest":0.34665320001658984,"publish_report":0.024169800017261878},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":104.79296875},
+            {"seconds":1.3220067000074778,"phases_seconds":{"load_research_bars":0.4454945999896154,"load_funding_history":0.1406006999895908,"_replay":0.18472509999992326,"make_manifest":0.3310829999973066,"publish_report":0.02140170001075603},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":105.0234375},
+            {"seconds":1.2662778999947477,"phases_seconds":{"load_research_bars":0.4459748999797739,"load_funding_history":0.1252907000016421,"_replay":0.17748530002427287,"make_manifest":0.3363504000008106,"publish_report":0.020432100020116195},"queries":{"total":7},"loaded_rows":{"trade_qualified":33270},"peak_rss_mib":104.75390625}
+          ],
+          "warmup": {
+            "seconds": 1.3829807000001892,
+            "phases_seconds": {
+              "load_research_bars": 0.43510129998321645,
+              "load_funding_history": 0.16990680000162683,
+              "_replay": 0.2105695999925956,
+              "make_manifest": 0.36812289999215864,
+              "publish_report": 0.026815999997779727
+            },
+            "queries": {
+              "total": 7
+            },
+            "loaded_rows": {
+              "trade_qualified": 33270
+            },
+            "peak_rss_mib": 105.0703125
+          }
+        },
+        "mark": {
+          "seconds_median": 1.8426073999726214,
+          "seconds_max": 2.0427631000056863,
+          "peak_rss_mib": 105.6484375,
+          "queries_mark": 1,
+          "mark_rows": 32850,
+          "mark_hash_seconds_median": 0.1282375000009779,
+          "replay_seconds_median": 0.2166680000082124,
+          "samples": [
+            {"seconds":1.92975780001143,"phases_seconds":{"load_research_bars":0.5252791999955662,"load_research_marks":0.2977367999847047,"load_funding_history":0.14751409998279996,"_hash_mark_rows":0.12449680001009256,"_fingerprint_inputs":0.2990214000164997,"_replay":0.22386500000720844,"make_manifest":0.18310019999626093,"publish_report":0.026195499987807125},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":33270,"mark_raw":32850,"mark_matched":32850},"peak_rss_mib":105.23828125},
+            {"seconds":2.0427631000056863,"phases_seconds":{"load_research_bars":0.5415272999962326,"load_research_marks":0.3168813999800477,"load_funding_history":0.1966256000159774,"_hash_mark_rows":0.15145060000941157,"_fingerprint_inputs":0.3375170000072103,"_replay":0.24141659997985698,"make_manifest":0.1724316999898292,"publish_report":0.024580099998274818},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":33270,"mark_raw":32850,"mark_matched":32850},"peak_rss_mib":105.4375},
+            {"seconds":1.778501499997219,"phases_seconds":{"load_research_bars":0.48636169999372214,"load_research_marks":0.2761439000023529,"load_funding_history":0.13268199999583885,"_hash_mark_rows":0.12670349999098107,"_fingerprint_inputs":0.29750139999669045,"_replay":0.1974865999945905,"make_manifest":0.17335470000398345,"publish_report":0.02381230000173673},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":33270,"mark_raw":32850,"mark_matched":32850},"peak_rss_mib":105.3203125},
+            {"seconds":1.7721916000009514,"phases_seconds":{"load_research_bars":0.4482299000083003,"load_research_marks":0.2794720999954734,"load_funding_history":0.13056479999795556,"_hash_mark_rows":0.1317984999914188,"_fingerprint_inputs":0.3077188000024762,"_replay":0.2166680000082124,"make_manifest":0.1772021000215318,"publish_report":0.02429539998411201},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":33270,"mark_raw":32850,"mark_matched":32850},"peak_rss_mib":105.6484375},
+            {"seconds":1.8426073999726214,"phases_seconds":{"load_research_bars":0.47480259998701513,"load_research_marks":0.30611609999323264,"load_funding_history":0.16758710000431165,"_hash_mark_rows":0.1282375000009779,"_fingerprint_inputs":0.29258690000278875,"_replay":0.2026233000215143,"make_manifest":0.16463040001690388,"publish_report":0.02536349999718368},"queries":{"total":25,"mark_selects":1},"loaded_rows":{"trade_qualified":33270,"mark_raw":32850,"mark_matched":32850},"peak_rss_mib":105.578125}
+          ],
+          "warmup": {
+            "seconds": 1.844617399998242,
+            "phases_seconds": {
+              "load_research_bars": 0.48241339999367483,
+              "load_research_marks": 0.28506779999588616,
+              "load_funding_history": 0.1644846000126563,
+              "_hash_mark_rows": 0.13282379999873228,
+              "_fingerprint_inputs": 0.310439499997301,
+              "_replay": 0.20605259999865666,
+              "make_manifest": 0.1708951999899,
+              "publish_report": 0.028259799990337342
+            },
+            "queries": {
+              "total": 25,
+              "mark_selects": 1
+            },
+            "loaded_rows": {
+              "trade_qualified": 33270,
+              "mark_raw": 32850,
+              "mark_matched": 32850
+            },
+            "peak_rss_mib": 105.11328125
+          }
+        }
+      },
+      "digests": {
+        "baseline": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":2,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"07492bf016fcfda92c6a43104a890b60a8ec0c281e2c8aa21c74823be81601e7","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"f1ef7fdafffac75ae583a00a9381c429251b1959e72700249d9a8608c6291b25","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"07492bf016fcfda92c6a43104a890b60a8ec0c281e2c8aa21c74823be81601e7","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"f1ef7fdafffac75ae583a00a9381c429251b1959e72700249d9a8608c6291b25","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"07492bf016fcfda92c6a43104a890b60a8ec0c281e2c8aa21c74823be81601e7","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"f1ef7fdafffac75ae583a00a9381c429251b1959e72700249d9a8608c6291b25","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"07492bf016fcfda92c6a43104a890b60a8ec0c281e2c8aa21c74823be81601e7","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"f1ef7fdafffac75ae583a00a9381c429251b1959e72700249d9a8608c6291b25","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"07492bf016fcfda92c6a43104a890b60a8ec0c281e2c8aa21c74823be81601e7","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"f1ef7fdafffac75ae583a00a9381c429251b1959e72700249d9a8608c6291b25","code_dirty":false}
+          ],
+          "warmup": {
+            "schema_version": 2,
+            "inputs_sha256": "82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae",
+            "research_scope_sha256": "07492bf016fcfda92c6a43104a890b60a8ec0c281e2c8aa21c74823be81601e7",
+            "configuration_sha256": "bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e",
+            "final_equity": 4057.863778940006,
+            "trades": 380,
+            "equity_sha256": "a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+            "trades_sha256": "f1ef7fdafffac75ae583a00a9381c429251b1959e72700249d9a8608c6291b25",
+            "code_dirty": false
+          }
+        },
+        "trade": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"4ddb4dee047b932927dc48fbf9243ea7ab2a82bc3bfe32effff914383b92a6a8","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"a65dddc71c1850774298f2d3c0a73b7d86061dd6f9f97a39f633ff8c267ef04c","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"4ddb4dee047b932927dc48fbf9243ea7ab2a82bc3bfe32effff914383b92a6a8","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"a65dddc71c1850774298f2d3c0a73b7d86061dd6f9f97a39f633ff8c267ef04c","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"4ddb4dee047b932927dc48fbf9243ea7ab2a82bc3bfe32effff914383b92a6a8","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"a65dddc71c1850774298f2d3c0a73b7d86061dd6f9f97a39f633ff8c267ef04c","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"4ddb4dee047b932927dc48fbf9243ea7ab2a82bc3bfe32effff914383b92a6a8","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"a65dddc71c1850774298f2d3c0a73b7d86061dd6f9f97a39f633ff8c267ef04c","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae","research_scope_sha256":"4ddb4dee047b932927dc48fbf9243ea7ab2a82bc3bfe32effff914383b92a6a8","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":4057.863778940006,"trades":380,"equity_sha256":"a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"a65dddc71c1850774298f2d3c0a73b7d86061dd6f9f97a39f633ff8c267ef04c","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "82de83f2d908cd4520dd12518defa68338d2c663f3a6fc1e89868a2f6be18eae",
+            "research_scope_sha256": "4ddb4dee047b932927dc48fbf9243ea7ab2a82bc3bfe32effff914383b92a6a8",
+            "configuration_sha256": "470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01",
+            "final_equity": 4057.863778940006,
+            "trades": 380,
+            "equity_sha256": "a7a568c8b92461aef2b4352331e3dadd43430643d4fb4b00316c29a7da9108af",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty",
+            "trades_sha256": "a65dddc71c1850774298f2d3c0a73b7d86061dd6f9f97a39f633ff8c267ef04c",
+            "code_dirty": true
+          }
+        },
+        "mark": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"4399adced348b4eccf2c5707affda51c9eb7c68b7980829a46259e2a6f60ed1d","research_scope_sha256":"324fe6c6c3e728f1686ea9dbdcb1ec18fa0f0bdb7738f99163c483bea38911e8","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":4117.513761017357,"trades":429,"equity_sha256":"d63c56e4c26113715077c27070c216f344e9337a60fa3f00727b6fa25b4823a8","pins_matched":true,"intake_scope_sha256":"de78ad171829fc7833bd123b3284801352395c8b9c5774d271d9200c50724e48","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"d28878a756ae3fae5899280548625238fededbc6ddfe7b4b8b8f01786c3dd737","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"4399adced348b4eccf2c5707affda51c9eb7c68b7980829a46259e2a6f60ed1d","research_scope_sha256":"324fe6c6c3e728f1686ea9dbdcb1ec18fa0f0bdb7738f99163c483bea38911e8","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":4117.513761017357,"trades":429,"equity_sha256":"d63c56e4c26113715077c27070c216f344e9337a60fa3f00727b6fa25b4823a8","pins_matched":true,"intake_scope_sha256":"de78ad171829fc7833bd123b3284801352395c8b9c5774d271d9200c50724e48","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"d28878a756ae3fae5899280548625238fededbc6ddfe7b4b8b8f01786c3dd737","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"4399adced348b4eccf2c5707affda51c9eb7c68b7980829a46259e2a6f60ed1d","research_scope_sha256":"324fe6c6c3e728f1686ea9dbdcb1ec18fa0f0bdb7738f99163c483bea38911e8","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":4117.513761017357,"trades":429,"equity_sha256":"d63c56e4c26113715077c27070c216f344e9337a60fa3f00727b6fa25b4823a8","pins_matched":true,"intake_scope_sha256":"de78ad171829fc7833bd123b3284801352395c8b9c5774d271d9200c50724e48","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"d28878a756ae3fae5899280548625238fededbc6ddfe7b4b8b8f01786c3dd737","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"4399adced348b4eccf2c5707affda51c9eb7c68b7980829a46259e2a6f60ed1d","research_scope_sha256":"324fe6c6c3e728f1686ea9dbdcb1ec18fa0f0bdb7738f99163c483bea38911e8","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":4117.513761017357,"trades":429,"equity_sha256":"d63c56e4c26113715077c27070c216f344e9337a60fa3f00727b6fa25b4823a8","pins_matched":true,"intake_scope_sha256":"de78ad171829fc7833bd123b3284801352395c8b9c5774d271d9200c50724e48","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"d28878a756ae3fae5899280548625238fededbc6ddfe7b4b8b8f01786c3dd737","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"4399adced348b4eccf2c5707affda51c9eb7c68b7980829a46259e2a6f60ed1d","research_scope_sha256":"324fe6c6c3e728f1686ea9dbdcb1ec18fa0f0bdb7738f99163c483bea38911e8","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":4117.513761017357,"trades":429,"equity_sha256":"d63c56e4c26113715077c27070c216f344e9337a60fa3f00727b6fa25b4823a8","pins_matched":true,"intake_scope_sha256":"de78ad171829fc7833bd123b3284801352395c8b9c5774d271d9200c50724e48","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"d28878a756ae3fae5899280548625238fededbc6ddfe7b4b8b8f01786c3dd737","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "4399adced348b4eccf2c5707affda51c9eb7c68b7980829a46259e2a6f60ed1d",
+            "research_scope_sha256": "324fe6c6c3e728f1686ea9dbdcb1ec18fa0f0bdb7738f99163c483bea38911e8",
+            "configuration_sha256": "aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633",
+            "final_equity": 4117.513761017357,
+            "trades": 429,
+            "equity_sha256": "d63c56e4c26113715077c27070c216f344e9337a60fa3f00727b6fa25b4823a8",
+            "pins_matched": true,
+            "intake_scope_sha256": "de78ad171829fc7833bd123b3284801352395c8b9c5774d271d9200c50724e48",
+            "code_version": "5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty",
+            "trades_sha256": "d28878a756ae3fae5899280548625238fededbc6ddfe7b4b8b8f01786c3dd737",
+            "code_dirty": true
+          }
+        }
+      },
+      "trade_compatibility": {
+        "input_digests_equal": true,
+        "equity_sha256_equal": true,
+        "trades_counts_equal": true,
+        "final_equity_equal": true
+      }
+    },
+    "scale120": {
+      "symbols": 120,
+      "bars": 2190,
+      "variants": {
+        "baseline": {
+          "seconds_median": 8.628356500004884,
+          "seconds_max": 8.972397399978945,
+          "peak_rss_mib": 273.578125,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 1.1962378000025637,
+          "samples": [
+            {"seconds":8.972397399978945,"phases_seconds":{"load_research_bars":4.264550499996403,"load_funding_history":1.2085440999944694,"_replay":1.2589842000161298,"make_manifest":1.9576362999796402,"publish_report":0.03509650001069531},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":273.578125},
+            {"seconds":8.176046900014626,"phases_seconds":{"load_research_bars":3.442052500002319,"load_funding_history":1.0473061999946367,"_replay":1.4788828000018839,"make_manifest":1.9721392000210471,"publish_report":0.035544300015317276},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":272.5625},
+            {"seconds":8.727742100018077,"phases_seconds":{"load_research_bars":4.0546268000034615,"load_funding_history":1.1996785999799613,"_replay":1.1962378000025637,"make_manifest":2.020348899997771,"publish_report":0.040097399993101135},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":273.5234375},
+            {"seconds":8.628356500004884,"phases_seconds":{"load_research_bars":4.129938799975207,"load_funding_history":1.0907565999950748,"_replay":1.1405947000021115,"make_manifest":2.0134647999948356,"publish_report":0.03561670001363382},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":272.671875},
+            {"seconds":7.786735100002261,"phases_seconds":{"load_research_bars":3.3659902999934275,"load_funding_history":1.1903837000136264,"_replay":1.1195689000014681,"make_manifest":1.8748187999881338,"publish_report":0.03758639999432489},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":272.30859375}
+          ],
+          "warmup": {
+            "seconds": 7.831554300006246,
+            "phases_seconds": {
+              "load_research_bars": 3.4590619999798946,
+              "load_funding_history": 1.0203078000049572,
+              "_replay": 1.263932300003944,
+              "make_manifest": 1.86968390000402,
+              "publish_report": 0.03818979999050498
+            },
+            "queries": {
+              "total": 11
+            },
+            "loaded_rows": {
+              "trade_qualified": 266160
+            },
+            "peak_rss_mib": 273.53515625
+          }
+        },
+        "trade": {
+          "seconds_median": 7.701866299990797,
+          "seconds_max": 8.343881599983433,
+          "peak_rss_mib": 274.3671875,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 1.069967399991583,
+          "samples": [
+            {"seconds":7.6177088000113145,"phases_seconds":{"load_research_bars":3.5781078999862075,"load_funding_history":1.0556221999868285,"_replay":1.069967399991583,"make_manifest":1.5930447000137065,"publish_report":0.030551800009561703},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":274.3671875},
+            {"seconds":8.343881599983433,"phases_seconds":{"load_research_bars":4.040950900001917,"load_funding_history":1.291878199990606,"_replay":1.0686550000100397,"make_manifest":1.6410224999999627,"publish_report":0.03286840001237579},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":273.15234375},
+            {"seconds":8.049062600010075,"phases_seconds":{"load_research_bars":3.800828899984481,"load_funding_history":1.115045899990946,"_replay":1.269976499985205,"make_manifest":1.527970399998594,"publish_report":0.03064569999696687},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":274.1328125},
+            {"seconds":7.701866299990797,"phases_seconds":{"load_research_bars":3.524212099990109,"load_funding_history":1.1724256000015885,"_replay":1.0952345999830868,"make_manifest":1.5940112999815028,"publish_report":0.032644799997797236},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":273.9453125},
+            {"seconds":7.6359774000011384,"phases_seconds":{"load_research_bars":3.835704600001918,"load_funding_history":1.001302000018768,"_replay":1.0063107000023592,"make_manifest":1.5063446999993175,"publish_report":0.025004199997056276},"queries":{"total":11},"loaded_rows":{"trade_qualified":266160},"peak_rss_mib":273.94140625}
+          ],
+          "warmup": {
+            "seconds": 7.182865799986757,
+            "phases_seconds": {
+              "load_research_bars": 3.3261236999824177,
+              "load_funding_history": 1.0337426000041887,
+              "_replay": 1.001172599993879,
+              "make_manifest": 1.523013700003503,
+              "publish_report": 0.030093600013060495
+            },
+            "queries": {
+              "total": 11
+            },
+            "loaded_rows": {
+              "trade_qualified": 266160
+            },
+            "peak_rss_mib": 273.65234375
+          }
+        },
+        "mark": {
+          "seconds_median": 11.216622200008715,
+          "seconds_max": 12.320071399997687,
+          "peak_rss_mib": 301.43359375,
+          "queries_mark": 3,
+          "mark_rows": 262800,
+          "mark_hash_seconds_median": 1.0026231000083499,
+          "replay_seconds_median": 0.9875352999952156,
+          "samples": [
+            {"seconds":10.936531599989394,"phases_seconds":{"load_research_bars":3.4380922999989707,"load_research_marks":2.1360182000207715,"load_funding_history":1.024290999979712,"_hash_mark_rows":0.9865342999983113,"_fingerprint_inputs":2.5799912000074983,"_replay":0.9441463999974076,"make_manifest":0.17544770002132282,"publish_report":0.04177100001834333},"queries":{"total":43,"mark_selects":3},"loaded_rows":{"trade_qualified":266160,"mark_raw":262800,"mark_matched":262800},"peak_rss_mib":299.453125},
+            {"seconds":12.007465300004696,"phases_seconds":{"load_research_bars":3.4488225000095554,"load_research_marks":2.7802344000083394,"load_funding_history":1.0854558999999426,"_hash_mark_rows":1.076315699989209,"_fingerprint_inputs":2.7917252000188455,"_replay":1.0435910999949556,"make_manifest":0.1727023999847006,"publish_report":0.043301900004735216},"queries":{"total":43,"mark_selects":3},"loaded_rows":{"trade_qualified":266160,"mark_raw":262800,"mark_matched":262800},"peak_rss_mib":300.3359375},
+            {"seconds":11.216622200008715,"phases_seconds":{"load_research_bars":3.587086800020188,"load_research_marks":2.44440440001199,"load_funding_history":1.1023795999935828,"_hash_mark_rows":1.0026231000083499,"_fingerprint_inputs":2.3538486000034027,"_replay":0.9875352999952156,"make_manifest":0.16408899999805726,"publish_report":0.0436762000026647},"queries":{"total":43,"mark_selects":3},"loaded_rows":{"trade_qualified":266160,"mark_raw":262800,"mark_matched":262800},"peak_rss_mib":299.5546875},
+            {"seconds":12.320071399997687,"phases_seconds":{"load_research_bars":4.02892419998534,"load_research_marks":2.460629399982281,"load_funding_history":1.1650159999844618,"_hash_mark_rows":1.0584832000022288,"_fingerprint_inputs":2.779051799996523,"_replay":1.0278720000060275,"make_manifest":0.17895010000211187,"publish_report":0.040571699995780364},"queries":{"total":43,"mark_selects":3},"loaded_rows":{"trade_qualified":266160,"mark_raw":262800,"mark_matched":262800},"peak_rss_mib":301.43359375},
+            {"seconds":10.610926499997731,"phases_seconds":{"load_research_bars":3.321459099999629,"load_research_marks":2.2307580999913625,"load_funding_history":1.006867299991427,"_hash_mark_rows":1.0017897999787237,"_fingerprint_inputs":2.357798199984245,"_replay":0.9344307999999728,"make_manifest":0.17855509999208152,"publish_report":0.039973100007046014},"queries":{"total":43,"mark_selects":3},"loaded_rows":{"trade_qualified":266160,"mark_raw":262800,"mark_matched":262800},"peak_rss_mib":300.23828125}
+          ],
+          "warmup": {
+            "seconds": 11.038795800006483,
+            "phases_seconds": {
+              "load_research_bars": 3.758858199988026,
+              "load_research_marks": 2.25877399998717,
+              "load_funding_history": 0.9519774000218604,
+              "_hash_mark_rows": 1.0254628999973647,
+              "_fingerprint_inputs": 2.388773700018646,
+              "_replay": 0.9247194999770727,
+              "make_manifest": 0.1731327000015881,
+              "publish_report": 0.04413150000618771
+            },
+            "queries": {
+              "total": 43,
+              "mark_selects": 3
+            },
+            "loaded_rows": {
+              "trade_qualified": 266160,
+              "mark_raw": 262800,
+              "mark_matched": 262800
+            },
+            "peak_rss_mib": 300.62109375
+          }
+        }
+      },
+      "digests": {
+        "baseline": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":2,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"9b4658d527c02aea2af1db5ac96bfc8d9596098aaa9992430a42ea1ae4f8db91","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"e4e6c8a0e9a4303d5e9d7091b3c74e0b021bca9e2793c16dc926e6b1e43086cc","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"9b4658d527c02aea2af1db5ac96bfc8d9596098aaa9992430a42ea1ae4f8db91","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"e4e6c8a0e9a4303d5e9d7091b3c74e0b021bca9e2793c16dc926e6b1e43086cc","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"9b4658d527c02aea2af1db5ac96bfc8d9596098aaa9992430a42ea1ae4f8db91","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"e4e6c8a0e9a4303d5e9d7091b3c74e0b021bca9e2793c16dc926e6b1e43086cc","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"9b4658d527c02aea2af1db5ac96bfc8d9596098aaa9992430a42ea1ae4f8db91","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"e4e6c8a0e9a4303d5e9d7091b3c74e0b021bca9e2793c16dc926e6b1e43086cc","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"9b4658d527c02aea2af1db5ac96bfc8d9596098aaa9992430a42ea1ae4f8db91","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"e4e6c8a0e9a4303d5e9d7091b3c74e0b021bca9e2793c16dc926e6b1e43086cc","code_dirty":false}
+          ],
+          "warmup": {
+            "schema_version": 2,
+            "inputs_sha256": "141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034",
+            "research_scope_sha256": "9b4658d527c02aea2af1db5ac96bfc8d9596098aaa9992430a42ea1ae4f8db91",
+            "configuration_sha256": "bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e",
+            "final_equity": 3669.6448644622246,
+            "trades": 430,
+            "equity_sha256": "a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+            "trades_sha256": "e4e6c8a0e9a4303d5e9d7091b3c74e0b021bca9e2793c16dc926e6b1e43086cc",
+            "code_dirty": false
+          }
+        },
+        "trade": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"a87269d2a4565b2cd5f50afb6b1a6c4051f59d13f11cf47208eb52c0c2243209","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"c9e12b40d3446715420611b6989384eb708bd4ca39338cf02c0418a70daa1720","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"a87269d2a4565b2cd5f50afb6b1a6c4051f59d13f11cf47208eb52c0c2243209","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"c9e12b40d3446715420611b6989384eb708bd4ca39338cf02c0418a70daa1720","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"a87269d2a4565b2cd5f50afb6b1a6c4051f59d13f11cf47208eb52c0c2243209","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"c9e12b40d3446715420611b6989384eb708bd4ca39338cf02c0418a70daa1720","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"a87269d2a4565b2cd5f50afb6b1a6c4051f59d13f11cf47208eb52c0c2243209","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"c9e12b40d3446715420611b6989384eb708bd4ca39338cf02c0418a70daa1720","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034","research_scope_sha256":"a87269d2a4565b2cd5f50afb6b1a6c4051f59d13f11cf47208eb52c0c2243209","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.6448644622246,"trades":430,"equity_sha256":"a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382","pins_matched":null,"intake_scope_sha256":null,"code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"c9e12b40d3446715420611b6989384eb708bd4ca39338cf02c0418a70daa1720","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "141eb5bc9ecdcb755b33912b00830df7394b8a482643131a8d96dc6e1c236034",
+            "research_scope_sha256": "a87269d2a4565b2cd5f50afb6b1a6c4051f59d13f11cf47208eb52c0c2243209",
+            "configuration_sha256": "470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01",
+            "final_equity": 3669.6448644622246,
+            "trades": 430,
+            "equity_sha256": "a3d434155f2a4ae6b2a0b52b7747c739d821cb7d27c8e34b1f60799ce5c44382",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty",
+            "trades_sha256": "c9e12b40d3446715420611b6989384eb708bd4ca39338cf02c0418a70daa1720",
+            "code_dirty": true
+          }
+        },
+        "mark": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"8b992053013664c091e6206c8d8530c578fe3f93154a26596c2a7896c1d6b6e8","research_scope_sha256":"01b754ce9e9cd5c88ee4ff5ffef2c8f2bbdff41eff8e68ffc941a543cd296ab7","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.0991020540523,"trades":470,"equity_sha256":"e561e6c5de80e2d6a0e4ad3a6271e9c5d7e93d6da18ea4c3c02978a18b2ea70c","pins_matched":true,"intake_scope_sha256":"2902c12c5f156dbdda244a332de5c70b6885f4f9068c12bd791d631edca82029","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"ed18c1b4e61adbe77716d04fef8d0e3d3af3e178d955b3fdfe742f3c1dfcbfd1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"8b992053013664c091e6206c8d8530c578fe3f93154a26596c2a7896c1d6b6e8","research_scope_sha256":"01b754ce9e9cd5c88ee4ff5ffef2c8f2bbdff41eff8e68ffc941a543cd296ab7","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.0991020540523,"trades":470,"equity_sha256":"e561e6c5de80e2d6a0e4ad3a6271e9c5d7e93d6da18ea4c3c02978a18b2ea70c","pins_matched":true,"intake_scope_sha256":"2902c12c5f156dbdda244a332de5c70b6885f4f9068c12bd791d631edca82029","code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"ed18c1b4e61adbe77716d04fef8d0e3d3af3e178d955b3fdfe742f3c1dfcbfd1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"8b992053013664c091e6206c8d8530c578fe3f93154a26596c2a7896c1d6b6e8","research_scope_sha256":"01b754ce9e9cd5c88ee4ff5ffef2c8f2bbdff41eff8e68ffc941a543cd296ab7","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.0991020540523,"trades":470,"equity_sha256":"e561e6c5de80e2d6a0e4ad3a6271e9c5d7e93d6da18ea4c3c02978a18b2ea70c","pins_matched":true,"intake_scope_sha256":"2902c12c5f156dbdda244a332de5c70b6885f4f9068c12bd791d631edca82029","code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"ed18c1b4e61adbe77716d04fef8d0e3d3af3e178d955b3fdfe742f3c1dfcbfd1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"8b992053013664c091e6206c8d8530c578fe3f93154a26596c2a7896c1d6b6e8","research_scope_sha256":"01b754ce9e9cd5c88ee4ff5ffef2c8f2bbdff41eff8e68ffc941a543cd296ab7","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.0991020540523,"trades":470,"equity_sha256":"e561e6c5de80e2d6a0e4ad3a6271e9c5d7e93d6da18ea4c3c02978a18b2ea70c","pins_matched":true,"intake_scope_sha256":"2902c12c5f156dbdda244a332de5c70b6885f4f9068c12bd791d631edca82029","code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"ed18c1b4e61adbe77716d04fef8d0e3d3af3e178d955b3fdfe742f3c1dfcbfd1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"8b992053013664c091e6206c8d8530c578fe3f93154a26596c2a7896c1d6b6e8","research_scope_sha256":"01b754ce9e9cd5c88ee4ff5ffef2c8f2bbdff41eff8e68ffc941a543cd296ab7","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.0991020540523,"trades":470,"equity_sha256":"e561e6c5de80e2d6a0e4ad3a6271e9c5d7e93d6da18ea4c3c02978a18b2ea70c","pins_matched":true,"intake_scope_sha256":"2902c12c5f156dbdda244a332de5c70b6885f4f9068c12bd791d631edca82029","code_version":"e7d349a1092251286685562a7705c1f8ac707156-dirty","trades_sha256":"ed18c1b4e61adbe77716d04fef8d0e3d3af3e178d955b3fdfe742f3c1dfcbfd1","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "8b992053013664c091e6206c8d8530c578fe3f93154a26596c2a7896c1d6b6e8",
+            "research_scope_sha256": "01b754ce9e9cd5c88ee4ff5ffef2c8f2bbdff41eff8e68ffc941a543cd296ab7",
+            "configuration_sha256": "aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633",
+            "final_equity": 3634.0991020540523,
+            "trades": 470,
+            "equity_sha256": "e561e6c5de80e2d6a0e4ad3a6271e9c5d7e93d6da18ea4c3c02978a18b2ea70c",
+            "pins_matched": true,
+            "intake_scope_sha256": "2902c12c5f156dbdda244a332de5c70b6885f4f9068c12bd791d631edca82029",
+            "code_version": "5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty",
+            "trades_sha256": "ed18c1b4e61adbe77716d04fef8d0e3d3af3e178d955b3fdfe742f3c1dfcbfd1",
+            "code_dirty": true
+          }
+        }
+      },
+      "trade_compatibility": {
+        "input_digests_equal": true,
+        "equity_sha256_equal": true,
+        "trades_counts_equal": true,
+        "final_equity_equal": true
+      }
+    },
+    "representative": {
+      "symbols": 519,
+      "bars": 2190,
+      "variants": {
+        "baseline": {
+          "seconds_median": 31.27408390000346,
+          "seconds_max": 41.19982529999106,
+          "peak_rss_mib": 584.875,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 4.9113391999853775,
+          "samples": [
+            {"seconds":23.529477900010534,"phases_seconds":{"load_research_bars":11.272056899993913,"load_funding_history":3.1583280000195373,"_replay":3.588392699981341,"make_manifest":5.207182999991346,"publish_report":0.04938059998676181},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":584.23828125},
+            {"seconds":31.27408390000346,"phases_seconds":{"load_research_bars":12.632071800006088,"load_funding_history":4.002551899990067,"_replay":4.9113391999853775,"make_manifest":9.323026900005061,"publish_report":0.08670149999670684},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":584.6796875},
+            {"seconds":28.871919299999718,"phases_seconds":{"load_research_bars":12.557985599996755,"load_funding_history":3.4935396000219043,"_replay":4.511300900019705,"make_manifest":7.988731099991128,"publish_report":0.05876320000970736},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":583.50390625},
+            {"seconds":32.502729500003625,"phases_seconds":{"load_research_bars":13.631522500014398,"load_funding_history":3.4964324999891687,"_replay":5.107862999982899,"make_manifest":9.853537099988898,"publish_report":0.08704650000436231},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":584.875},
+            {"seconds":41.19982529999106,"phases_seconds":{"load_research_bars":19.236894600006053,"load_funding_history":4.869972799991956,"_replay":6.679681499983417,"make_manifest":9.928820600005565,"publish_report":0.08537129999604076},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":584.61328125}
+          ],
+          "warmup": {
+            "seconds": 27.82651889999397,
+            "phases_seconds": {
+              "load_research_bars": 14.266515700001037,
+              "load_funding_history": 2.9035917000146583,
+              "_replay": 3.1971489999850746,
+              "make_manifest": 7.091032700001961,
+              "publish_report": 0.06412249998538755
+            },
+            "queries": {
+              "total": 37
+            },
+            "loaded_rows": {
+              "trade_qualified": 1151142
+            },
+            "peak_rss_mib": 583.10546875
+          }
+        },
+        "trade": {
+          "seconds_median": 29.15143500000704,
+          "seconds_max": 32.14156189997448,
+          "peak_rss_mib": 585.75,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 4.137223900004756,
+          "samples": [
+            {"seconds":22.66719170002034,"phases_seconds":{"load_research_bars":11.311743700003717,"load_funding_history":3.405038199998671,"_replay":3.28231149999192,"make_manifest":4.141176999983145,"publish_report":0.04690159999881871},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":583.9765625},
+            {"seconds":28.65909550001379,"phases_seconds":{"load_research_bars":14.631784900004277,"load_funding_history":3.493971700023394,"_replay":4.137223900004756,"make_manifest":5.747500199999195,"publish_report":0.0602536000078544},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":584.84765625},
+            {"seconds":32.14156189997448,"phases_seconds":{"load_research_bars":13.112251399987144,"load_funding_history":4.218114599992987,"_replay":6.727330099995015,"make_manifest":7.396832800004631,"publish_report":0.04845280002336949},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":585.75},
+            {"seconds":29.15143500000704,"phases_seconds":{"load_research_bars":13.698047799989581,"load_funding_history":3.558462299988605,"_replay":4.153071600012481,"make_manifest":7.104369300010148,"publish_report":0.058796800003619865},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":584.9375},
+            {"seconds":31.10609379998641,"phases_seconds":{"load_research_bars":17.022048399987398,"load_funding_history":3.5486500000115484,"_replay":4.128798000019742,"make_manifest":5.7617657000082545,"publish_report":0.051775200001429766},"queries":{"total":37},"loaded_rows":{"trade_qualified":1151142},"peak_rss_mib":584.66796875}
+          ],
+          "warmup": {
+            "seconds": 33.75082700001076,
+            "phases_seconds": {
+              "load_research_bars": 15.235564200003864,
+              "load_funding_history": 4.353214400005527,
+              "_replay": 6.246615299984114,
+              "make_manifest": 7.095599299995229,
+              "publish_report": 0.06403969999519177
+            },
+            "queries": {
+              "total": 37
+            },
+            "loaded_rows": {
+              "trade_qualified": 1151142
+            },
+            "peak_rss_mib": 585.19921875
+          }
+        },
+        "mark": {
+          "seconds_median": 41.14654469999368,
+          "seconds_max": 61.92007309998735,
+          "peak_rss_mib": 860.296875,
+          "queries_mark": 13,
+          "mark_rows": 1136610,
+          "mark_hash_seconds_median": 4.03892559997621,
+          "replay_seconds_median": 3.479687900020508,
+          "samples": [
+            {"seconds":32.80703250001534,"phases_seconds":{"load_research_bars":11.27858070001821,"load_research_marks":6.483816100022523,"load_funding_history":3.0516616000095382,"_hash_mark_rows":2.9536490999744274,"_fingerprint_inputs":7.603334699990228,"_replay":2.8825348999816924,"make_manifest":0.13299709997954778,"publish_report":0.09044890000950545},"queries":{"total":151,"mark_selects":13},"loaded_rows":{"trade_qualified":1151142,"mark_raw":1136610,"mark_matched":1136610},"peak_rss_mib":857.04296875},
+            {"seconds":30.930105100007495,"phases_seconds":{"load_research_bars":10.738152500009164,"load_research_marks":6.21475020001526,"load_funding_history":2.546933999983594,"_hash_mark_rows":2.8523758000228554,"_fingerprint_inputs":6.942424099979689,"_replay":2.9659435000212397,"make_manifest":0.1662363999930676,"publish_report":0.08877420000499114},"queries":{"total":151,"mark_selects":13},"loaded_rows":{"trade_qualified":1151142,"mark_raw":1136610,"mark_matched":1136610},"peak_rss_mib":859.5859375},
+            {"seconds":41.14654469999368,"phases_seconds":{"load_research_bars":13.786716600006912,"load_research_marks":8.49696469999617,"load_funding_history":3.0840571000007913,"_hash_mark_rows":4.733402600017143,"_fingerprint_inputs":10.413965399988228,"_replay":3.479687900020508,"make_manifest":0.1673534000001382,"publish_report":0.08747689999290742},"queries":{"total":151,"mark_selects":13},"loaded_rows":{"trade_qualified":1151142,"mark_raw":1136610,"mark_matched":1136610},"peak_rss_mib":860.296875},
+            {"seconds":41.96402300000773,"phases_seconds":{"load_research_bars":14.990501199994469,"load_research_marks":8.628264200000558,"load_funding_history":3.1144398999749683,"_hash_mark_rows":4.03892559997621,"_fingerprint_inputs":9.660701599990716,"_replay":3.6707471999980044,"make_manifest":0.17070809999131598,"publish_report":0.09551030001603067},"queries":{"total":151,"mark_selects":13},"loaded_rows":{"trade_qualified":1151142,"mark_raw":1136610,"mark_matched":1136610},"peak_rss_mib":857.66015625},
+            {"seconds":61.92007309998735,"phases_seconds":{"load_research_bars":19.47359010000946,"load_research_marks":14.88063189998502,"load_funding_history":4.498211199999787,"_hash_mark_rows":5.883176800009096,"_fingerprint_inputs":14.231567300012102,"_replay":5.967274499998894,"make_manifest":0.19403790001524612,"publish_report":0.14460450000478886},"queries":{"total":151,"mark_selects":13},"loaded_rows":{"trade_qualified":1151142,"mark_raw":1136610,"mark_matched":1136610},"peak_rss_mib":858.234375}
+          ],
+          "warmup": {
+            "seconds": 39.748413499997696,
+            "phases_seconds": {
+              "load_research_bars": 15.412395299994387,
+              "load_research_marks": 10.063616500003263,
+              "load_funding_history": 2.5265328999958,
+              "_hash_mark_rows": 3.229709200008074,
+              "_fingerprint_inputs": 7.673293100000592,
+              "_replay": 2.567174099996919,
+              "make_manifest": 0.12968260000343435,
+              "publish_report": 0.06567650000215508
+            },
+            "queries": {
+              "total": 151,
+              "mark_selects": 13
+            },
+            "loaded_rows": {
+              "trade_qualified": 1151142,
+              "mark_raw": 1136610,
+              "mark_matched": 1136610
+            },
+            "peak_rss_mib": 857.28515625
+          }
+        }
+      },
+      "digests": {
+        "baseline": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":2,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"4a933b04d34f9693dddaa4a563973225452665a7359427135d0d5570b56e832f","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"685d28c56ce19548ea3c367c5222e0361322cc8d092a28d25d781a594debf184","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"4a933b04d34f9693dddaa4a563973225452665a7359427135d0d5570b56e832f","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"685d28c56ce19548ea3c367c5222e0361322cc8d092a28d25d781a594debf184","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"4a933b04d34f9693dddaa4a563973225452665a7359427135d0d5570b56e832f","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"685d28c56ce19548ea3c367c5222e0361322cc8d092a28d25d781a594debf184","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"4a933b04d34f9693dddaa4a563973225452665a7359427135d0d5570b56e832f","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"685d28c56ce19548ea3c367c5222e0361322cc8d092a28d25d781a594debf184","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"4a933b04d34f9693dddaa4a563973225452665a7359427135d0d5570b56e832f","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"685d28c56ce19548ea3c367c5222e0361322cc8d092a28d25d781a594debf184","code_dirty":false}
+          ],
+          "warmup": {
+            "schema_version": 2,
+            "inputs_sha256": "1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0",
+            "research_scope_sha256": "4a933b04d34f9693dddaa4a563973225452665a7359427135d0d5570b56e832f",
+            "configuration_sha256": "bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e",
+            "final_equity": 3669.644864462226,
+            "trades": 430,
+            "equity_sha256": "cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+            "trades_sha256": "685d28c56ce19548ea3c367c5222e0361322cc8d092a28d25d781a594debf184",
+            "code_dirty": false
+          }
+        },
+        "trade": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"b04428354954a1c88a75c59da22c287aced1d9fc415e4c9124f62fc95c560093","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"f780ec7a87ca128f903351d9cfe7ad3984d2d0c353efab8b598e027ea2cda414","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"b04428354954a1c88a75c59da22c287aced1d9fc415e4c9124f62fc95c560093","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"f780ec7a87ca128f903351d9cfe7ad3984d2d0c353efab8b598e027ea2cda414","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"b04428354954a1c88a75c59da22c287aced1d9fc415e4c9124f62fc95c560093","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"f780ec7a87ca128f903351d9cfe7ad3984d2d0c353efab8b598e027ea2cda414","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"b04428354954a1c88a75c59da22c287aced1d9fc415e4c9124f62fc95c560093","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"f780ec7a87ca128f903351d9cfe7ad3984d2d0c353efab8b598e027ea2cda414","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0","research_scope_sha256":"b04428354954a1c88a75c59da22c287aced1d9fc415e4c9124f62fc95c560093","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462226,"trades":430,"equity_sha256":"cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb","pins_matched":null,"intake_scope_sha256":null,"code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"f780ec7a87ca128f903351d9cfe7ad3984d2d0c353efab8b598e027ea2cda414","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "1a0f870676c0b6397fb59b7900f2924f834f94507871027e51a4082b3eb991f0",
+            "research_scope_sha256": "b04428354954a1c88a75c59da22c287aced1d9fc415e4c9124f62fc95c560093",
+            "configuration_sha256": "470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01",
+            "final_equity": 3669.644864462226,
+            "trades": 430,
+            "equity_sha256": "cdd7e18d13f82747ceba28b9ac787e44b1fcacfa83f6a138b56a54edbfef9ecb",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "7185038a6bc34259e5104f0170af3e51c81e48f4-dirty",
+            "trades_sha256": "f780ec7a87ca128f903351d9cfe7ad3984d2d0c353efab8b598e027ea2cda414",
+            "code_dirty": true
+          }
+        },
+        "mark": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9","research_scope_sha256":"3d61dcbb8db923c0a262f7288a4e2c42e781e6425fd86c29ef02218c818a60c5","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.09910205405,"trades":470,"equity_sha256":"1fcf2e25a4ec56a5a4434bf6d56f248d23f1261bad34a71eb4bd8f82e96074e3","pins_matched":true,"intake_scope_sha256":"b6ac12e33bfe6c0227e25bd8ba5276a336bdbae861ab5334b66b1c758d7e2a1f","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"8963e55ac90df17dcb8606e759e8548402d13dc0efbf09938e0783d4d0ba2df1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9","research_scope_sha256":"3d61dcbb8db923c0a262f7288a4e2c42e781e6425fd86c29ef02218c818a60c5","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.09910205405,"trades":470,"equity_sha256":"1fcf2e25a4ec56a5a4434bf6d56f248d23f1261bad34a71eb4bd8f82e96074e3","pins_matched":true,"intake_scope_sha256":"b6ac12e33bfe6c0227e25bd8ba5276a336bdbae861ab5334b66b1c758d7e2a1f","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"8963e55ac90df17dcb8606e759e8548402d13dc0efbf09938e0783d4d0ba2df1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9","research_scope_sha256":"3d61dcbb8db923c0a262f7288a4e2c42e781e6425fd86c29ef02218c818a60c5","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.09910205405,"trades":470,"equity_sha256":"1fcf2e25a4ec56a5a4434bf6d56f248d23f1261bad34a71eb4bd8f82e96074e3","pins_matched":true,"intake_scope_sha256":"b6ac12e33bfe6c0227e25bd8ba5276a336bdbae861ab5334b66b1c758d7e2a1f","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"8963e55ac90df17dcb8606e759e8548402d13dc0efbf09938e0783d4d0ba2df1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9","research_scope_sha256":"3d61dcbb8db923c0a262f7288a4e2c42e781e6425fd86c29ef02218c818a60c5","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.09910205405,"trades":470,"equity_sha256":"1fcf2e25a4ec56a5a4434bf6d56f248d23f1261bad34a71eb4bd8f82e96074e3","pins_matched":true,"intake_scope_sha256":"b6ac12e33bfe6c0227e25bd8ba5276a336bdbae861ab5334b66b1c758d7e2a1f","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"8963e55ac90df17dcb8606e759e8548402d13dc0efbf09938e0783d4d0ba2df1","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9","research_scope_sha256":"3d61dcbb8db923c0a262f7288a4e2c42e781e6425fd86c29ef02218c818a60c5","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.09910205405,"trades":470,"equity_sha256":"1fcf2e25a4ec56a5a4434bf6d56f248d23f1261bad34a71eb4bd8f82e96074e3","pins_matched":true,"intake_scope_sha256":"b6ac12e33bfe6c0227e25bd8ba5276a336bdbae861ab5334b66b1c758d7e2a1f","code_version":"7185038a6bc34259e5104f0170af3e51c81e48f4-dirty","trades_sha256":"8963e55ac90df17dcb8606e759e8548402d13dc0efbf09938e0783d4d0ba2df1","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9",
+            "research_scope_sha256": "3d61dcbb8db923c0a262f7288a4e2c42e781e6425fd86c29ef02218c818a60c5",
+            "configuration_sha256": "aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633",
+            "final_equity": 3634.09910205405,
+            "trades": 470,
+            "equity_sha256": "1fcf2e25a4ec56a5a4434bf6d56f248d23f1261bad34a71eb4bd8f82e96074e3",
+            "pins_matched": true,
+            "intake_scope_sha256": "b6ac12e33bfe6c0227e25bd8ba5276a336bdbae861ab5334b66b1c758d7e2a1f",
+            "code_version": "7185038a6bc34259e5104f0170af3e51c81e48f4-dirty",
+            "trades_sha256": "8963e55ac90df17dcb8606e759e8548402d13dc0efbf09938e0783d4d0ba2df1",
+            "code_dirty": true
+          }
+        }
+      },
+      "trade_compatibility": {
+        "input_digests_equal": true,
+        "equity_sha256_equal": true,
+        "trades_counts_equal": true,
+        "final_equity_equal": true
+      }
+    },
+    "stress": {
+      "symbols": 817,
+      "bars": 2190,
+      "variants": {
+        "baseline": {
+          "seconds_median": 47.3625161999953,
+          "seconds_max": 55.41692210000474,
+          "peak_rss_mib": 844.94140625,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 8.583453700004611,
+          "samples": [
+            {"seconds":47.3625161999953,"phases_seconds":{"load_research_bars":23.76376679999521,"load_funding_history":6.943691899999976,"_replay":8.583453700004611,"make_manifest":7.645917699992424,"publish_report":0.07132580000325106},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":844.94140625},
+            {"seconds":34.4779811000044,"phases_seconds":{"load_research_bars":16.131318400002783,"load_funding_history":4.8027515999856405,"_replay":5.384108700003708,"make_manifest":7.729010300012305,"publish_report":0.06514169997535646},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":843.0390625},
+            {"seconds":53.35525749999215,"phases_seconds":{"load_research_bars":23.590370399993844,"load_funding_history":6.593919300008565,"_replay":8.854147799982456,"make_manifest":13.77413490001345,"publish_report":0.10757780002313666},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":842.48046875},
+            {"seconds":45.31471129998681,"phases_seconds":{"load_research_bars":20.637329000019236,"load_funding_history":6.055883699998958,"_replay":6.217099100002088,"make_manifest":11.992777000006754,"publish_report":0.07784620000165887},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":843.796875},
+            {"seconds":55.41692210000474,"phases_seconds":{"load_research_bars":23.50646079998114,"load_funding_history":8.005605300015304,"_replay":10.858744299999671,"make_manifest":12.557598400017014,"publish_report":0.08400989999063313},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":844.1171875}
+          ],
+          "warmup": {
+            "seconds": 55.338498800003435,
+            "phases_seconds": {
+              "load_research_bars": 25.025657899997896,
+              "load_funding_history": 6.951925100001972,
+              "_replay": 9.692877099994803,
+              "make_manifest": 13.188145399995847,
+              "publish_report": 0.08742779999738559
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.54296875
+          }
+        },
+        "trade": {
+          "seconds_median": 49.33496199999354,
+          "seconds_max": 53.46178919999511,
+          "peak_rss_mib": 845.18359375,
+          "queries_mark": 0,
+          "mark_rows": 0,
+          "mark_hash_seconds_median": 0,
+          "replay_seconds_median": 7.920359699986875,
+          "samples": [
+            {"seconds":49.204350699990755,"phases_seconds":{"load_research_bars":24.6776106999896,"load_funding_history":5.903240100014955,"_replay":7.337181299983058,"make_manifest":10.253930699982448,"publish_report":0.08976630002143793},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":844.33203125},
+            {"seconds":49.33496199999354,"phases_seconds":{"load_research_bars":19.519266399991466,"load_funding_history":6.374755800003186,"_replay":11.059704800019972,"make_manifest":11.409921599988593,"publish_report":0.09537749999435619},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":843.10546875},
+            {"seconds":52.06976630000281,"phases_seconds":{"load_research_bars":25.327232300012838,"load_funding_history":7.317954900005134,"_replay":7.920359699986875,"make_manifest":10.134299700002884,"publish_report":0.11043490000884049},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":844.41015625},
+            {"seconds":32.00704920000862,"phases_seconds":{"load_research_bars":16.363154299993766,"load_funding_history":4.358356500015361,"_replay":4.695465800003149,"make_manifest":5.8741671000025235,"publish_report":0.06039319999399595},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":845.18359375},
+            {"seconds":53.46178919999511,"phases_seconds":{"load_research_bars":23.754392800008645,"load_funding_history":7.448175400000764,"_replay":9.83967719998327,"make_manifest":11.268637699977262,"publish_report":0.1277381999825593},"queries":{"total":59},"loaded_rows":{"trade_qualified":1812106},"peak_rss_mib":843.390625}
+          ],
+          "warmup": {
+            "seconds": 55.399021999997785,
+            "phases_seconds": {
+              "load_research_bars": 25.020166399976006,
+              "load_funding_history": 7.584229300002335,
+              "_replay": 10.037372799997684,
+              "make_manifest": 11.581123099982506,
+              "publish_report": 0.10340029999497347
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.91015625
+          }
+        },
+        "mark": {
+          "seconds_median": 69.40337039998849,
+          "seconds_max": 74.81910470000003,
+          "peak_rss_mib": 1272.42578125,
+          "queries_mark": 21,
+          "mark_rows": 1789230,
+          "mark_hash_seconds_median": 6.523970199981704,
+          "replay_seconds_median": 6.102805200003786,
+          "samples": [
+            {"seconds":72.488106099976,"phases_seconds":{"load_research_bars":24.58728570002131,"load_research_marks":12.025486799975624,"load_funding_history":6.260263200005284,"_hash_mark_rows":7.0893823000078555,"_fingerprint_inputs":17.47727550001582,"_replay":9.133905499998946,"make_manifest":0.2021424999984447,"publish_report":0.1720764999918174},"queries":{"total":241,"mark_selects":21},"loaded_rows":{"trade_qualified":1812106,"mark_raw":1789230,"mark_matched":1789230},"peak_rss_mib":1271.32421875},
+            {"seconds":69.28111809998518,"phases_seconds":{"load_research_bars":18.61525889998302,"load_research_marks":16.359892500011483,"load_funding_history":6.569986999995308,"_hash_mark_rows":7.35775699999067,"_fingerprint_inputs":18.782276199985063,"_replay":5.850377099995967,"make_manifest":0.14977019999059848,"publish_report":0.10918480000691488},"queries":{"total":241,"mark_selects":21},"loaded_rows":{"trade_qualified":1812106,"mark_raw":1789230,"mark_matched":1789230},"peak_rss_mib":1272.42578125},
+            {"seconds":74.81910470000003,"phases_seconds":{"load_research_bars":24.622472699993523,"load_research_marks":16.466655800002627,"load_funding_history":7.4975457999971695,"_hash_mark_rows":5.45623219999834,"_fingerprint_inputs":16.201968399982434,"_replay":6.738556099997368,"make_manifest":0.17322679999051616,"publish_report":0.17268550000153482},"queries":{"total":241,"mark_selects":21},"loaded_rows":{"trade_qualified":1812106,"mark_raw":1789230,"mark_matched":1789230},"peak_rss_mib":1272.078125},
+            {"seconds":51.21556410001358,"phases_seconds":{"load_research_bars":14.691060400014976,"load_research_marks":9.595157300005667,"load_funding_history":3.943097499985015,"_hash_mark_rows":6.523970199981704,"_fingerprint_inputs":15.251665100018727,"_replay":5.6063518000009935,"make_manifest":0.15853680000873283,"publish_report":0.12400670000351965},"queries":{"total":241,"mark_selects":21},"loaded_rows":{"trade_qualified":1812106,"mark_raw":1789230,"mark_matched":1789230},"peak_rss_mib":1271.50390625},
+            {"seconds":69.40337039998849,"phases_seconds":{"load_research_bars":23.087922100006836,"load_research_marks":15.186276699998416,"load_funding_history":6.77858740001102,"_hash_mark_rows":5.123215700004948,"_fingerprint_inputs":14.849014600011287,"_replay":6.102805200003786,"make_manifest":0.20094569999491796,"publish_report":0.13602549998904578},"queries":{"total":241,"mark_selects":21},"loaded_rows":{"trade_qualified":1812106,"mark_raw":1789230,"mark_matched":1789230},"peak_rss_mib":1270.8671875}
+          ],
+          "warmup": {
+            "seconds": 78.91116990000592,
+            "phases_seconds": {
+              "load_research_bars": 25.691278299986152,
+              "load_research_marks": 15.7000119999866,
+              "load_funding_history": 6.684305400005542,
+              "_hash_mark_rows": 7.342404399998486,
+              "_fingerprint_inputs": 17.787791600014316,
+              "_replay": 9.572000300016953,
+              "make_manifest": 0.18710089998785406,
+              "publish_report": 0.13836320000700653
+            },
+            "queries": {
+              "total": 241,
+              "mark_selects": 21
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106,
+              "mark_raw": 1789230,
+              "mark_matched": 1789230
+            },
+            "peak_rss_mib": 1271.08203125
+          }
+        }
+      },
+      "digests": {
+        "baseline": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":2,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"13e2624260e325fe82e47692ccce3dc87d00770ce33c72e5a7f954c45c862ce5","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"6f4df47e53c9e53ca967484913b3dd6280cc9d01384d62b986afe2ce2eb0674d","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"13e2624260e325fe82e47692ccce3dc87d00770ce33c72e5a7f954c45c862ce5","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"6f4df47e53c9e53ca967484913b3dd6280cc9d01384d62b986afe2ce2eb0674d","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"13e2624260e325fe82e47692ccce3dc87d00770ce33c72e5a7f954c45c862ce5","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"6f4df47e53c9e53ca967484913b3dd6280cc9d01384d62b986afe2ce2eb0674d","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"13e2624260e325fe82e47692ccce3dc87d00770ce33c72e5a7f954c45c862ce5","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"6f4df47e53c9e53ca967484913b3dd6280cc9d01384d62b986afe2ce2eb0674d","code_dirty":false},
+            {"schema_version":2,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"13e2624260e325fe82e47692ccce3dc87d00770ce33c72e5a7f954c45c862ce5","configuration_sha256":"bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"c0121ced6b7bb74b87e5edb72436449579be75c6","trades_sha256":"6f4df47e53c9e53ca967484913b3dd6280cc9d01384d62b986afe2ce2eb0674d","code_dirty":false}
+          ],
+          "warmup": {
+            "schema_version": 2,
+            "inputs_sha256": "0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90",
+            "research_scope_sha256": "13e2624260e325fe82e47692ccce3dc87d00770ce33c72e5a7f954c45c862ce5",
+            "configuration_sha256": "bf236274559e597b7e12001d744f79dcc39a119bc3696aff62d44e38f536807e",
+            "final_equity": 3669.644864462224,
+            "trades": 430,
+            "equity_sha256": "085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "c0121ced6b7bb74b87e5edb72436449579be75c6",
+            "trades_sha256": "6f4df47e53c9e53ca967484913b3dd6280cc9d01384d62b986afe2ce2eb0674d",
+            "code_dirty": false
+          }
+        },
+        "trade": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"709da8cb8a83f1c73ffb0186a868e884f32314c5ae6fbc95e751f3cae968d2ec","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"a56c3eeee97320c7240223e49b58b3e9f327cd7d-dirty","trades_sha256":"fcf6079552c6e1e9953267cf06ace613ee9cefc0664d69d37253e4f16269c340","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"709da8cb8a83f1c73ffb0186a868e884f32314c5ae6fbc95e751f3cae968d2ec","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"fcf6079552c6e1e9953267cf06ace613ee9cefc0664d69d37253e4f16269c340","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"709da8cb8a83f1c73ffb0186a868e884f32314c5ae6fbc95e751f3cae968d2ec","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"fcf6079552c6e1e9953267cf06ace613ee9cefc0664d69d37253e4f16269c340","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"709da8cb8a83f1c73ffb0186a868e884f32314c5ae6fbc95e751f3cae968d2ec","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"fcf6079552c6e1e9953267cf06ace613ee9cefc0664d69d37253e4f16269c340","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90","research_scope_sha256":"709da8cb8a83f1c73ffb0186a868e884f32314c5ae6fbc95e751f3cae968d2ec","configuration_sha256":"470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01","final_equity":3669.644864462224,"trades":430,"equity_sha256":"085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a","pins_matched":null,"intake_scope_sha256":null,"code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"fcf6079552c6e1e9953267cf06ace613ee9cefc0664d69d37253e4f16269c340","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90",
+            "research_scope_sha256": "709da8cb8a83f1c73ffb0186a868e884f32314c5ae6fbc95e751f3cae968d2ec",
+            "configuration_sha256": "470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01",
+            "final_equity": 3669.644864462224,
+            "trades": 430,
+            "equity_sha256": "085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a",
+            "pins_matched": null,
+            "intake_scope_sha256": null,
+            "code_version": "7185038a6bc34259e5104f0170af3e51c81e48f4-dirty",
+            "trades_sha256": "fcf6079552c6e1e9953267cf06ace613ee9cefc0664d69d37253e4f16269c340",
+            "code_dirty": true
+          }
+        },
+        "mark": {
+          "stable_inputs": true,
+          "stable_config": true,
+          "stable_scope": true,
+          "stable_equity_artifacts": true,
+          "stable_trades_artifacts": true,
+          "runs": [
+            {"schema_version":3,"inputs_sha256":"6cdacc83314fd24dc64f96b2a80387594849149fc1a645508340694b9f3c3300","research_scope_sha256":"092d53a495f27b9d5944a063e0924b95e5c63cd29eb9bc3b8fee4092143fb0bb","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.099102054052,"trades":470,"equity_sha256":"9ce1885d138970bf78f34a05baa80f6a00891f3e0d7f5543fdb89423764eabde","pins_matched":true,"intake_scope_sha256":"74fee2f3dc6587b8fac432adfa00c71e56ba12fd74a575ba285aa3e98b1e807a","code_version":"a56c3eeee97320c7240223e49b58b3e9f327cd7d-dirty","trades_sha256":"2d64a0f2ab6db9a8874a7935057aac65e6a67acb714409dedd2c97ac61929696","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"6cdacc83314fd24dc64f96b2a80387594849149fc1a645508340694b9f3c3300","research_scope_sha256":"092d53a495f27b9d5944a063e0924b95e5c63cd29eb9bc3b8fee4092143fb0bb","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.099102054052,"trades":470,"equity_sha256":"9ce1885d138970bf78f34a05baa80f6a00891f3e0d7f5543fdb89423764eabde","pins_matched":true,"intake_scope_sha256":"74fee2f3dc6587b8fac432adfa00c71e56ba12fd74a575ba285aa3e98b1e807a","code_version":"a56c3eeee97320c7240223e49b58b3e9f327cd7d-dirty","trades_sha256":"2d64a0f2ab6db9a8874a7935057aac65e6a67acb714409dedd2c97ac61929696","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"6cdacc83314fd24dc64f96b2a80387594849149fc1a645508340694b9f3c3300","research_scope_sha256":"092d53a495f27b9d5944a063e0924b95e5c63cd29eb9bc3b8fee4092143fb0bb","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.099102054052,"trades":470,"equity_sha256":"9ce1885d138970bf78f34a05baa80f6a00891f3e0d7f5543fdb89423764eabde","pins_matched":true,"intake_scope_sha256":"74fee2f3dc6587b8fac432adfa00c71e56ba12fd74a575ba285aa3e98b1e807a","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"2d64a0f2ab6db9a8874a7935057aac65e6a67acb714409dedd2c97ac61929696","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"6cdacc83314fd24dc64f96b2a80387594849149fc1a645508340694b9f3c3300","research_scope_sha256":"092d53a495f27b9d5944a063e0924b95e5c63cd29eb9bc3b8fee4092143fb0bb","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.099102054052,"trades":470,"equity_sha256":"9ce1885d138970bf78f34a05baa80f6a00891f3e0d7f5543fdb89423764eabde","pins_matched":true,"intake_scope_sha256":"74fee2f3dc6587b8fac432adfa00c71e56ba12fd74a575ba285aa3e98b1e807a","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"2d64a0f2ab6db9a8874a7935057aac65e6a67acb714409dedd2c97ac61929696","code_dirty":true},
+            {"schema_version":3,"inputs_sha256":"6cdacc83314fd24dc64f96b2a80387594849149fc1a645508340694b9f3c3300","research_scope_sha256":"092d53a495f27b9d5944a063e0924b95e5c63cd29eb9bc3b8fee4092143fb0bb","configuration_sha256":"aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633","final_equity":3634.099102054052,"trades":470,"equity_sha256":"9ce1885d138970bf78f34a05baa80f6a00891f3e0d7f5543fdb89423764eabde","pins_matched":true,"intake_scope_sha256":"74fee2f3dc6587b8fac432adfa00c71e56ba12fd74a575ba285aa3e98b1e807a","code_version":"5679bb82124fc8ef0e05f0cc84d9805be840eff4-dirty","trades_sha256":"2d64a0f2ab6db9a8874a7935057aac65e6a67acb714409dedd2c97ac61929696","code_dirty":true}
+          ],
+          "warmup": {
+            "schema_version": 3,
+            "inputs_sha256": "6cdacc83314fd24dc64f96b2a80387594849149fc1a645508340694b9f3c3300",
+            "research_scope_sha256": "092d53a495f27b9d5944a063e0924b95e5c63cd29eb9bc3b8fee4092143fb0bb",
+            "configuration_sha256": "aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633",
+            "final_equity": 3634.099102054052,
+            "trades": 470,
+            "equity_sha256": "9ce1885d138970bf78f34a05baa80f6a00891f3e0d7f5543fdb89423764eabde",
+            "pins_matched": true,
+            "intake_scope_sha256": "74fee2f3dc6587b8fac432adfa00c71e56ba12fd74a575ba285aa3e98b1e807a",
+            "code_version": "a56c3eeee97320c7240223e49b58b3e9f327cd7d-dirty",
+            "trades_sha256": "2d64a0f2ab6db9a8874a7935057aac65e6a67acb714409dedd2c97ac61929696",
+            "code_dirty": true
+          }
+        }
+      },
+      "trade_compatibility": {
+        "input_digests_equal": true,
+        "equity_sha256_equal": true,
+        "trades_counts_equal": true,
+        "final_equity_equal": true
+      }
+    }
+  }
+}

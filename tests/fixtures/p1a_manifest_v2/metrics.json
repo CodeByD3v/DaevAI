@@ -1,0 +1,118 @@
+{
+  "strategy": "t6_version_fixture",
+  "timeframe": "1h",
+  "symbols": 1,
+  "bars": 4,
+  "period_days": 0.17,
+  "initial_equity": 1000,
+  "final_equity": 938.1999999999999,
+  "total_return_pct": -6.180000000000008,
+  "net_pnl": -61.800000000000004,
+  "fees_paid": 1.6,
+  "funding_paid": 0.2,
+  "trades": 1,
+  "win_rate_pct": 0.0,
+  "profit_factor": 0.0,
+  "avg_r": -0.8828571428571429,
+  "avg_win": 0.0,
+  "avg_loss": -61.800000000000004,
+  "avg_bars_held": 2.0,
+  "max_drawdown_pct": 6.180000000000007,
+  "sharpe": null,
+  "sharpe_note": "not computed: needs at least 30 days of equity history (have 0.2)",
+  "time_in_market_pct": 50.0,
+  "signals": 1,
+  "skipped": {},
+  "funding_settlements_stored": 1,
+  "funding_settlements_assumed": 0,
+  "funding_paid_stored": 0.2,
+  "funding_paid_assumed": 0.0,
+  "funding_by_rate_source": {
+    "EXACT_SETTLEMENT": {
+      "settlements": 1,
+      "amount": 0.2
+    },
+    "SNAPSHOT_DERIVED": {
+      "settlements": 0,
+      "amount": 0.0
+    },
+    "ASSUMED": {
+      "settlements": 0,
+      "amount": 0.0
+    }
+  },
+  "funding_by_price_source": {
+    "SETTLEMENT_MARK": {
+      "settlements": 1,
+      "amount": 0.2
+    },
+    "ESTIMATED_BAR_CLOSE": {
+      "settlements": 0,
+      "amount": 0.0
+    }
+  },
+  "funding_reconciliation_error": 0.0,
+  "funding_mode": "compat",
+  "replayed_symbols": [
+    "P1AT6USDT"
+  ],
+  "insufficient_data": "",
+  "funding_coverage_summary": {
+    "symbols": 1,
+    "supported": 0,
+    "with_known_missing": 0,
+    "with_ambiguous_gaps": 0,
+    "with_unknown_edges": 0,
+    "with_insufficient_evidence": 1,
+    "excluded_in_strict_mode": {}
+  },
+  "data_gaps": 0,
+  "by_exit_reason": {
+    "LIQUIDATED": {
+      "trades": 1,
+      "net_pnl": -61.800000000000004,
+      "win_rate": 0.0,
+      "avg_r": -0.8828571428571429
+    }
+  },
+  "by_direction": {
+    "LONG": {
+      "trades": 1,
+      "net_pnl": -61.800000000000004,
+      "win_rate": 0.0,
+      "avg_r": -0.8828571428571429
+    }
+  },
+  "by_symbol": {
+    "P1AT6USDT": {
+      "trades": 1,
+      "net_pnl": -61.800000000000004,
+      "win_rate": 0.0,
+      "avg_r": -0.8828571428571429
+    }
+  },
+  "coverage": {
+    "P1AT6USDT": {
+      "symbol": "P1AT6USDT",
+      "requested_start_ms": 1735689600000,
+      "requested_end_ms": 1735704000000,
+      "expected_start_ms": 1735689600000,
+      "expected_end_ms": 1735704000000,
+      "actual_start_ms": 1735689600000,
+      "actual_end_ms": 1735704000000,
+      "expected_bars": 4,
+      "observed_bars": 4,
+      "requested_actual_start_ms": 1735689600000,
+      "requested_actual_end_ms": 1735704000000,
+      "requested_expected_bars": 4,
+      "requested_observed_bars": 4,
+      "missing_intervals": [],
+      "missing_internal_intervals": [],
+      "onboard_date_ms": null,
+      "delivery_date_ms": null,
+      "required_warmup_bars": 0,
+      "available_warmup_bars": 0,
+      "reasons": []
+    }
+  }
+}
