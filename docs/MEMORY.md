@@ -1,7 +1,7 @@
 # DaevAI project memory
 
-Last updated **2026-12-09 (Asia/Calcutta)**. P0-C is merged on main. P0-D is
-locally verified for review on `codex/phase-4-1-p0-d`, based on `f7d6ee8`.
+Last updated **2026-12-17 (Asia/Calcutta)**. P0-A to P0-D are merged on main. The server is reported to run
+main `d20e82d` (owner-reported; see the labelled 2026-12-13 checkpoint below).
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -10,6 +10,40 @@ unavailable conversations or certify the current AWS runtime. Recheck the code
 and dated evidence before treating a historical statement as current.
 
 ## Current development checkpoint
+
+**2026-12-13 checkpoint (evidence classes labelled; updated with PR #20).** Three revisions are kept apart:
+the audited revision `d3745d2` (main after PR #18), the reported deployed revision `d20e82d` (Python code is
+identical between the two), and the latest repository revision at the time of writing, `3e9332d` (main after the
+docs-only PR #19, which adds engineering doc 13). Operational claims below are not independently established
+until the raw artifacts are attached; the evidence records are
+[Q01](engineering/evidence/2026-12-14_q01_exact_head_d3745d2.md),
+[F05](engineering/evidence/2026-12-14_f05_server_operational_evidence.md),
+[F06](engineering/evidence/2026-12-14_f06_funding_pipeline_qualification.md) and
+[memory M01](engineering/evidence/2026-12-14_collector_memory_investigation.md) (these links resolve once PR #21 is merged).
+
+1. **Repository-confirmed implementation.** P0-A to P0-D are merged on main. The paper exchange fails closed on
+   ledger-save failure, closes log `paper_exchange.position_closed` with the trigger mark (PR #17), and the release
+   stamp and manifest schema 2 exist (P0-D). `PostgresStateStore` rejects empty or over-32-character keys instead of
+   truncating them (PR #20). A key separates network and timeframe only; it is not account isolation (P2-A, F03).
+2. **Reported local test results** (author's scratch environment, Python 3.13.18, PostgreSQL 16.15; scope is
+   source and tests only). On `d3745d2`: 745 collected; standard run 725 passed / 20 skipped; `DAEVAI_RUN_DB_TESTS=1`
+   run 745 passed / 0 skipped; Ruff and MyPy clean. PR #20's branch adds one test (746 collected); its reported
+   PostgreSQL-enabled run was 746 passed. Older results (723, 744) are historical and not re-stated for these revisions.
+3. **Owner-reported operational observations** (command output pasted into the working session; raw artifacts and
+   checksums not attached): the server runs `d20e82d` since 2026-12-11 16:05 UTC; service active, 0 restarts, health OK,
+   0 error-level log lines after the restart; the ledger was restored on boot; funding settlements for BTCUSDT, ETHUSDT
+   and SOLUSDT backfilled (1,095 rows each, 0 issues); their 1h candles re-verified (9,434 `COMPLETE` bars each, a few
+   old partial bars corrected, originals saved in a server backup CSV); a strict-funding 3-symbol 1-year replay ran with
+   exact-settlement charges and a stamped manifest (a bounded pipeline check, not full-universe research qualification
+   and not a strategy or profitability claim); collector memory grew about 13 MB/h (about 100 MB after restart, 682 MB
+   after about 45.5 h), recorded by a 10-minute cron CSV.
+4. **Missing operational evidence.** Raw command outputs, archive and artifact checksums, request budgets, the memory
+   CSV, backup readability, restore rehearsal, representative migration rehearsal, rollback qualification, ARM/Linux
+   resource trace, a live `paper_exchange.position_closed` line (no paper exit since the restart), a multi-day paper
+   evaluation, frontend build/qualification.
+5. **Remaining work.** Collector memory investigation M01, disk recheck about 2026-12-23, full-universe funding and
+   historical coverage, and the P2-A items (cross-store exit atomicity, durable funding idempotency, paged signal
+   resolution, invalid-intent persistence, pending-order restart durability, account isolation).
 
 Recorded **2026-12-09 (Asia/Calcutta)**.
 

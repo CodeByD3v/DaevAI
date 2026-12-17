@@ -92,7 +92,7 @@ against a real database yet. Specifically still unverified:
   sandbox)
 - `tools/backfill_history.py`'s actual Binance fetch path (only its pure parsing
   logic, `_parse_klines`/`_parse_date`, is unit-tested -- same gap pattern as
-  `tools/smoke_test_binance.py` and `tools/test_dynamic_subscriptions.py`)
+  `tools/smoke_test_binance.py` and `tests/test_dynamic_subscription.py`)
 
 **Verified on a real testnet run (user, not the sandbox):** the `!markPrice@arr` stream
 connects on the `/market` route and rows land in all tables.
@@ -364,8 +364,9 @@ the remaining item is a multi-day run on the server.
 
 ### Phase 4.1 funding and release follow-ups
 
-- [x] **P0-C** merged through PRs #10 and #11. Stored settlements, funding issue evidence and strict research coverage are implemented. Venue-history qualification and the corrected baseline rerun remain open.
-- [x] **P0-D** locally verified for review. Releases carry a commit stamp and SHA-256 checksum, backtests write input manifests, and default pytest discovery excludes report archives. The full disposable PostgreSQL suite passed **723 tests** with zero failures or skips, up from the verified baseline of 721. Scoped Ruff, MyPy and `git diff --check` passed.
+- [x] **P0-B** merged (fail-closed ledger persistence, shared entry validation, protective exits kept, automatic retry); see the [P0-B report](engineering/P0B_FINANCIAL_SAFETY.md). Cross-store atomicity is not part of P0-B and remains P2-A.
+- [x] **P0-C** merged through PRs #10 and #11. Stored settlements, funding issue evidence and strict research coverage are implemented. Update 2026-12-14: a 3-symbol venue-history backfill and a strict 1h baseline have run (pipeline check only); full-universe qualification remains open.
+- [x] **P0-D** merged. Merge history: PR #12 (P0-D implementation); PR #15 (RUNBOOK command name correction); PR #16 (Ruff and MyPy cleanup, no behaviour change); PR #17 (paper close trigger-mark logging); PR #18 (later frontend/docs changes; audited revision `d3745d2`). Historical results kept: **723 tests** at first review and **744 passed, 0 skipped** at final acceptance (earlier revisions). Reported on exact main `d3745d2` (2026-12-14, scratch Python 3.13 / PostgreSQL 16): 725 passed / 20 skipped standard, 745 passed with `DAEVAI_RUN_DB_TESTS=1`; see [evidence](engineering/evidence/2026-12-14_q01_exact_head_d3745d2.md). The server has run `d20e82d` (not `d3745d2`; Python is identical between them) since 2026-12-11 16:05 UTC, per owner-reported observations. **Production qualification is NOT complete:** restore rehearsal, rollback qualification, ARM resource evidence and the collector memory investigation (doc 13, M01) remain open.
 
 ## Phase 5 — Risk & Portfolio Engine
 **Goal:** The gatekeeper that makes autonomous trading survivable.
