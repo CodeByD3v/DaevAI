@@ -46,6 +46,18 @@ Preserve these invariants:
 
 ### 2.1 Test evidence baseline
 
+> **Update 2026-12-14 / 2026-12-17 (verification ledger; the table rows below are kept as originally written and each result applies only to its own revision and environment).**
+>
+> | Result | Revision and scope | Status |
+> |---|---|---|
+> | 723 passed | P0-D initial verification, disposable PostgreSQL 18.6 | historical |
+> | 744 passed, 0 skipped | earlier P0-D final acceptance, PostgreSQL 18.6 | historical; not evidence for later revisions |
+> | 725 passed, 20 skipped (745 collected) | audited revision `d3745d2`, standard run; reproduced in the 2026-12-13 scratch run (Python 3.13.18, PostgreSQL 16.15) | current for `d3745d2` |
+> | 745 passed, 0 skipped | `d3745d2`, `DAEVAI_RUN_DB_TESTS=1`, same scratch environment; Ruff, MyPy (127 files) and `git diff --check` clean | current for `d3745d2` |
+> | 746 passed, 0 skipped (standard run 725 passed / 21 skipped) | PR #20 branch commit `d3bc4f3` (the tested code was then merged as cd9be51), scratch environment | current for that revision; the added test is the state-key guard |
+>
+> The statements "Fresh exact-HEAD PG-enabled run: NOT EXECUTED" and "745 is collected/reported total, not passing" (here, in doc 10 and in doc 11) were true on 2026-12-13 and are **superseded** by the 745-passed row for `d3745d2` only. They are kept as history, and nothing here extends the results to any newer revision. Scope of every row above is source and tests in a disposable database: not production, not ARM, no frontend build. One first attempt failed only because the scratch database lacked today's `trades` partitions; see the [Q01 evidence record](evidence/2026-12-14_q01_exact_head_d3745d2.md).
+
 | Evidence | Result | Limitation |
 |---|---|---|
 | Original supplied Phase 4 review | 489 passed, 6 skipped; 42 Phase 4 cases | Historical, not current HEAD |
@@ -104,6 +116,20 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F03 — Account/run isolation is incomplete (P2-A)
 
+> **Update 2026-12-14:** PR #20 (merged) makes `PostgresStateStore` raise `ValueError` for a key longer than 32 characters (or empty) instead of silently truncating it, with a test. The current key (`ledger:mainnet:1h`, 17 characters) is unaffected. Account/run isolation (signal, outcome and fill scoping, one writer per account) is NOT done and stays open under P2-A.
+
+> | Component | Status |
+> |---|---|
+> | Reject oversized state keys | Fixed (merged) |
+> | Reject empty state keys | Fixed (merged) |
+> | Prevent silent key truncation | Fixed (merged) |
+> | Account-scoped signals | Pending (P2-A) |
+> | Account-scoped outcomes | Pending (P2-A) |
+> | Account/run isolation | Pending (P2-A) |
+> | One writer per account | Pending (P2-A) |
+>
+> PR #20 was merged on 2026-12-17 (merge commit `cd9be51265cf1f6106be879f5cd32d91dd4c5e9f`). The overall F03 finding stays OPEN under P2-A.
+
 **Evidence:** [main.py:60–110](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/main.py#L60-L110) creates a ledger key by network and timeframe, and instantiates a global PostgresSignalStore. [storage/paper_store.py:20–101](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/storage/paper_store.py#L20-L101) uses signal ID and status queries without account/run predicates; state keys are truncated to 32 characters. Doc 11 requires isolation before a separate forward candidate.
 
 **Risk:** two accounts/strategies at the same network/timeframe can load the same state and process each other's unresolved signals. Restart may mark unrelated ORDERED rows LOST. Separate ledger keys alone do not isolate evidence.
@@ -124,6 +150,8 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F05 — Production migration, rollback and host qualification (operational)
 
+> **Update 2026-12-14 (owner-reported operational observation, command output pasted in the working session; not independently verified by the author of this note; see [F05 evidence record](evidence/2026-12-14_f05_server_operational_evidence.md), artifacts pending):** the server has run main `d20e82d` since 2026-12-11 16:05 UTC from a commit-stamped archive (checksum verified; `VERSION` and `collection_runs.code_version` carry the full commit). Service active, 0 restarts, health OK, 0 error-level logs after the restart. Backup readability, restore rehearsal, rollback test and ARM resource qualification remain OPEN; the owner deferred the restore rehearsal. The original text below is kept as written on 2026-12-13.
+
 **Evidence:** [migration f4a1c9d2e730:21–75](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/storage/migrations/versions/f4a1c9d2e730_candle_quality_and_stream_recovery.py#L21-L75) adds metadata and replaces stream_gaps PK (stream, started_ms) with (stream, connection_id, started_ms). The downgrade refuses duplicate old-key groups, then removes metadata columns if permitted. [rollback patch](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/deploy/rollback/pre-p0a-stream-gaps-compat.patch) exists. [RUNBOOK](../RUNBOOK.md), [P0-A](P0A_OPERATIONAL_STABILIZATION.md), [P0-D](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#production-qualification) keep qualification open. Historical reported DB size ~173–196 GB is not a current measurement.
 
 **Risk:** old ON CONFLICT target no longer matches the new unique key. Unqualified restart, schema lock, disk shortage or recovery load can interrupt collection or protection. Downgrading columns discards metadata; guarded downgrade is not equivalent to a routine rollback.
@@ -135,6 +163,8 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 **Acceptance evidence:** backup checksum, restore log, migration heads/current, table/key/invariant comparisons, host resource trace, rollback test matrix, runtime logs, first live recovery report, daevai-status output, timestamps and explicit owner approval. Correlate WebSocket connection/group IDs, close reasons and persisted gaps before concluding root cause. **Expected outcome:** repeatable deployment and rollback without data destruction, verified protection and bounded resource load. No AWS action authorized by this specification.
 
 ### F06 — Funding venue coverage and corrected baseline (P0-C research gate)
+
+> **Update 2026-12-14 (owner-run commands on the server, output pasted in the working session; not independently verified; see [F06 evidence record](evidence/2026-12-14_f06_funding_pipeline_qualification.md), artifact checksums pending):** A bounded 3-symbol qualification has been run on the server: BTCUSDT, ETHUSDT and SOLUSDT each have 1,095 stored settlements (2025-12-12 08:00 to 2026-12-12 00:00 UTC, 0 issues) and 9,434 `COMPLETE` 1h candles (a few old partial bars were corrected; originals backed up). A strict 1h baseline replayed 3/3 symbols with 1,298 exact-settlement charges at settlement marks and 0 assumed (manifest `code_version` = `d20e82d`). This is a pipeline check, not a strategy claim. The full active-universe qualification, the 4h research profile and the F04 liquidation-source limitation remain OPEN. The original text below is kept as written on 2026-12-13.
 
 **Evidence:** [P0-C verification](P0C_FUNDING_SETTLEMENTS.md#verification-record) explicitly leaves venue history and baseline rerun open. [tools/backfill_funding.py](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/tools/backfill_funding.py), [backtest/funding.py](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/backtest/funding.py) and [backtest/data.py](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/backtest/data.py) implement request control, stored exact evidence and strict coverage. The Nov 24 baseline is pre-settled-funding qualification.
 
@@ -210,11 +240,27 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F14 — In-memory funding dedup grows without bound (P2-A)
 
+> **Update 2026-12-14:** Based on its cardinality (keys are added only when a funding charge occurs, a few dozen per day for the current positions) and insertion frequency, `_funding_done` is unlikely to account for the observed collector memory growth by itself. Its actual contribution has not been independently quantified through memory profiling; see Investigation M01 in section 4. Durable funding idempotency and bounded deduplication remain assigned to P2-A. The original text below is kept as written on 2026-12-13.
+
 **Evidence:** [paper/exchange.py:148–155](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/paper/exchange.py#L148-L155) defines _funding_done as set; [lines 196–212](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/paper/exchange.py#L196-L212) adds keys on funding charges. No pruning shown in the inspected funding path. Actual growth depends on held positions and settlements, not all listed symbols; the original review's ~2400/day whole-universe estimate is not an observed rate.
 
 **Required design:** replace or bound cache as part of F02 durable idempotency. Persistent uniqueness is authoritative; memory cache is an optimization. Only evict when replay cannot double charge (durable identity/watermark proven); do not prune merely by wall-clock age. Measure memory on synthetic long-run workload and test late/duplicate data. **Expected outcome:** bounded in-process memory and durable dedup across restart; no additional financial exposure due to eviction.
 
 ### F15 — Documentation drift (immediate docs-only follow-up)
+
+> **Update 2026-12-17 (F15 reconciliation after PR #20, merge commit `cd9be51265cf1f6106be879f5cd32d91dd4c5e9f`):** checked against the merged source and docs.
+>
+> | F15 requirement | Status |
+> |---|---|
+> | `PAPER_TRADING.md` warm-up/readiness text (old line 34) | COMPLETE: real log names and health strings (15 of 15 grep-verified in source); startup, ledger restore, strategy warm-up, entry readiness, persistence and metadata distinguished |
+> | `PAPER_TRADING.md` persistence text (old line 76) | COMPLETE: fail-closed behaviour, backoff 15-120 s, 10 s timeout, reopening rule, no atomicity claim |
+> | `paper/service.py` expiry docstring | COMPLETE: deadline, fresh mark, reduce-only close, distinct trigger/submit/fill/price, backtest difference; no runtime change |
+> | `MEMORY.md` checkpoint | COMPLETE: evidence classes labelled; its links to the four evidence records resolve only after PR #21 merges |
+> | `ROADMAP.md` P0-B/P0-D status | COMPLETE in PR #21 (adds the P0-B line and the P0-D merge history; historical 723/744 kept) |
+> | Document limitations (log-only invalid intents, separate transactions, single-account limit, unresolved history, paper/backtest mismatch, mock frontend) | COMPLETE for the operator doc (`PAPER_TRADING.md` Known limitations table). Mock data is also stated in `docs/FRONTEND.md`. |
+> | Check stale executable/command references in docs | COMPLETE: a scripted check of backticked repository paths and relative links in `docs/` and the README found three items. `deploy/daevai-api.service` in `FRONTEND.md` is a planned F0 file, not drift. `tests/test_stream_gap_schema_compat.py` in `RUNBOOK.md` is intentionally absent from main: it is created only by applying `deploy/rollback/pre-p0a-stream-gaps-compat.patch` to the old code, as the RUNBOOK context says, so it is not drift. The dynamic-subscription live-verification script was referenced as `tools/test_dynamic_subscriptions.py` in `ROADMAP.md`, in the script's own usage docstring and in `tests/test_backfill_history.py`; the file is `tests/test_dynamic_subscription.py`. All three references are corrected (docstring/doc text only), and its usage line now reads `python -m tests.test_dynamic_subscription` from the repository root (`python tests/test_dynamic_subscription.py` fails with `ModuleNotFoundError: core`). The live run itself was not executed (it needs Binance testnet access). |
+>
+> All F15 documentation items are COMPLETE, so **F15 (documentation drift) is CLOSED as a documentation finding** with PR #21. This closes documentation drift only, not the runtime issues those documents describe: F01-F14 remain open, and a docs-only change does not change that.
 
 **Confirmed evidence and required changes:**
 - [PAPER_TRADING.md:34](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/docs/PAPER_TRADING.md#L34): references removed paper_trading.warmed_up; document actual warmup_reload behaviour and current readiness logs after checking emitted event names.
@@ -238,6 +284,30 @@ These are candidate checks, not independently reproduced defects. Do not expand 
 | Existing funding interval tracking | on_funding updates _funding_next before comparing old/new timestamp | Test out-of-order snapshot, repeated settlement, corrected history and late event; coordinate F02; no claimed reproduction |
 | Concurrent funding ingestion | storage/repository.py::store_funding_settlements uses comparison and conflict handling | Exercise concurrent writers with different rate/mark values in isolated PG; ensure no conflicting offer silently escapes issue evidence; only patch if reproduced |
 | Release integrity vs authenticity | P0-D SHA-256 checksums and VERSION | Verify archive against trusted expected checksum/source; no claim of cryptographic signing or remote attestation |
+
+### Investigation M01 - collector memory growth (registered 2026-12-14; owner: F05 operational qualification, with P2-B telemetry)
+
+**Reported observation (owner-run, not independently verified):** collector `main.py` RSS about 100 MB shortly after the 2026-12-11 16:05 UTC restart and 682 MB after about 45.5 h, roughly 13 MB/h on average; the 2 GB host reported about 428 MB available and 362 MB swap in use at that time. The behaviour predates the `d20e82d` deploy. A cron job records RSS every 10 minutes to a CSV on the server (the file is the primary evidence; not yet attached).
+
+Linear extrapolation at a constant 13 MB/h (illustration only, not measured future consumption): +78 MB in 6 h, +156 MB in 12 h, +312 MB in 24 h, +624 MB in 48 h, +2,184 MB in 7 days. The real curve may plateau (bounded cache, allocator retention) or accelerate; the CSV will show which.
+
+**Investigation checklist (all open):** process RSS, PSS and USS measurements; Python heap growth with `tracemalloc` where practical; object counts and GC behaviour; asyncio task accumulation; event-bus queue sizes and backpressure; WebSocket reconnect and subscription lifecycle; candle aggregator and recovery-window cardinalities; mark-price, funding and symbol caches; database connection-pool behaviour; native allocation and allocator retention; correlation with active positions and market-data workload.
+
+**Expected outcome:** classify the growth as a genuine leak, bounded cache growth, queued workload or allocator retention, and demonstrate stable memory under a representative workload before operational qualification is declared. Interim operational fallback (owner-decided): restart at a planned 4h window if available memory falls below about 200 MB. Diagnostics must stay bounded and must not add load to the collector without the owner's approval. This does not block merging documentation changes; it blocks declaring operational qualification complete. Evidence record: [memory investigation](evidence/2026-12-14_collector_memory_investigation.md) (pending).
+
+**M01 diagnostic plan (design only; nothing here is installed on the production collector by PR #21).** Run it locally or on a separate non-production host first; any production sampling needs the owner's approval and a reviewed, separate change.
+- **Existing CSV:** analyse `rss_daevai.csv` (RSS every 10 minutes): growth rate per hour, steps versus a smooth slope, correlation with 4h boundaries, reconnects, restarts and market load. Report the fit and its uncertainty, not a single slope.
+- **Process and host memory:** RSS, PSS and USS (`/proc/<pid>/smaps_rollup`), swap, available memory, and allocator counters; correlate with host memory to separate process growth from page cache.
+- **Python heap and objects:** `tracemalloc` snapshots (top allocation sites, diffs between snapshots) and `gc` object-type counts (`gc.get_objects` grouped by type) in a local replay or soak run, not on the live process.
+- **Asyncio and queues:** number of tasks by name over time, event-bus queue sizes and handler backlog.
+- **WebSocket lifecycle:** connect and reconnect counts, subscription counts, per-connection buffers; check that closed connections release their state.
+- **Aggregator and recovery state:** per-symbol constituent buffers, recovery windows and cursors (cardinality against the active symbol count).
+- **Caches:** funding (`_funding_done`, `_funding_next`), mark-price, symbol-spec and other per-symbol maps (cardinality over time).
+- **Native memory and allocator retention:** compare Python-level growth with RSS; test `MALLOC_ARENA_MAX` and `malloc_trim` effects only in a local replica.
+- **Diagnostic resource budgets:** the diagnostic may add at most a small fraction of the collector's CPU and memory, writes to a bounded local file, runs for a fixed duration, and stops on any health degradation. `tracemalloc` is not enabled on the live collector.
+- **Hypotheses (none confirmed):** H1 bounded cache growth that plateaus; H2 queued or backlogged work; H3 task or subscription accumulation across reconnects; H4 allocator retention without live objects; H5 a genuine leak in a specific container. Each has a predicted signature in the measurements above.
+- **Acceptance:** the growth is attributed to one or more hypotheses with supporting measurements, and memory is shown stable (or bounded with a known ceiling) under a representative workload for a pre-agreed period.
+- **Stopping conditions:** stop and report if the diagnostic itself raises memory, latency or error rates, or if evidence is sufficient to classify the growth; no root cause is claimed without it.
 
 ## 5. Immediate verification and operational/data work orders
 

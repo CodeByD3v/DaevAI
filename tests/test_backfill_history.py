@@ -2,7 +2,7 @@
 date parsing). The network/DB-driving parts (_backfill_symbol, run) are
 exercised live against real Binance testnet per the tool's own
 docstring, not here -- consistent with tools/smoke_test_binance.py and
-tools/test_dynamic_subscriptions.py both being live-verification
+tests/test_dynamic_subscription.py both being live-verification
 scripts rather than unit-tested end to end."""
 
 from __future__ import annotations

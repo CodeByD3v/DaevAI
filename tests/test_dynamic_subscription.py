@@ -25,7 +25,7 @@ runs as part of normal operation -- run it once to build confidence in
 the mechanism, not on every boot.
 
 Usage:
-    python tools/test_dynamic_subscriptions.py
+    python -m tests.test_dynamic_subscription      # run from the repository root
 
 Exits 0 if every check passes, 1 otherwise, with a clear PASS/FAIL
 summary for each step.
