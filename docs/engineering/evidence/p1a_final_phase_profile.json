@@ -1,0 +1,52 @@
+{
+  "symbols": 519,
+  "bars_per_symbol": 2190,
+  "mark_replayed_rows": 1136610,
+  "instrumented_liquidations": 120,
+  "code_version": "6db6233aaba8d316227b9dedf32aaad93412b2a8",
+  "runtime": {
+    "dependencies": {
+      "SQLAlchemy": "2.1.5",
+      "aiosqlite": "0.22.1",
+      "alembic": "1.20.0",
+      "asyncpg": "0.32.0",
+      "greenlet": "3.5.6",
+      "pydantic": "2.14.1",
+      "pydantic-settings": "2.16.1"
+    },
+    "python": "3.11.9"
+  },
+  "inputs_sha256": "76f4ae3216475059496ee00cf6ebdcf82e6a0b7174abd8b6b03125b01f92b8b9",
+  "configuration_sha256": "aee666e9977219eb41d60a33e46f75e7e259cf554491b55b0410a7c18a11d633",
+  "equity_sha256": "1fcf2e25a4ec56a5a4434bf6d56f248d23f1261bad34a71eb4bd8f82e96074e3",
+  "trades_sha256": "8963e55ac90df17dcb8606e759e8548402d13dc0efbf09938e0783d4d0ba2df1",
+  "changed_main_runtime_modules_loaded": [],
+  "seconds": {
+    "read_evidence": 0.0009688999853096902,
+    "check_scope": 0.000059600017266348004,
+    "check_configured_identity": 0.000039000005926936865,
+    "check_connected_identity": 0.0019662999839056283,
+    "trade_sql_and_normalization": 9.991235599998618,
+    "lifetime_metadata_read": 0.013974100002087653,
+    "trade_loader": 10.433618200011551,
+    "mark_validation_and_alignment": 0.7423707999987528,
+    "mark_loader": 7.859435399994254,
+    "funding_load_and_normalization": 2.4653633999987505,
+    "funding_qualification": 0.6039004000194836,
+    "calculate_intake_scope": 0.006621399981668219,
+    "hash_mark_rows": 2.684502699994482,
+    "hash_all_input_rows": 6.387782800011337,
+    "verify_pins": 0.0000033999967854470015,
+    "sensitivity_at_liquidation": 0.0032899000216275454,
+    "metrics_liquidation_summary": 0.00011199997970834374,
+    "replay_with_metrics": 2.5624168000067584,
+    "manifest_liquidation_summary": 0.00022719998378306627,
+    "build_manifest": 0.14135439999517985,
+    "publish_report": 0.06423230000655167,
+    "total": 31.157746499986388
+  },
+  "derived_seconds": {
+    "trade_validation_filtering_and_orchestration": 0.4284085000108462,
+    "mark_sql_stream_normalization_and_window_planning": 7.117064599995501
+  }
+}

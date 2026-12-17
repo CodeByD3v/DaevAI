@@ -1,6 +1,6 @@
 # P1-A Mark-Price Liquidation Acceptance
 
-**Status** PR #22 is awaiting owner merge review. All 872 tests on the final source revision and all nine measured D7 limits passed. The traceability record identifies narrower evidence and unexecuted subcases. Venue, economic and production qualifications remain open.
+**Status** Local implementation verification passed on the integrated PR #22 revision. All 882 tests passed on disposable PostgreSQL and the nine measured D7 thresholds remain applicable. Owner merge approval is pending. Venue, economic and production qualification remain open.
 
 ## Approved scope and revisions
 
@@ -65,11 +65,22 @@ The [traceability record](P1A_MARK_PRICE_LIQUIDATION_TRACEABILITY.md) identifies
 
 ## Final integrated verification
 
-PR #22 integrates `f462266db661851a5a09f8001f3b34629b57e9ee`, the main tip that merged PR #21. The integration retains the accepted PR #19 application base and the later PR #20 and #21 changes. The final verification records the merged source and both new acceptance suites.
+PR #22 integrates `f462266db661851a5a09f8001f3b34629b57e9ee`, the main tip that merged PR #21. The integrated application, tests and phase probe were verified at `6db6233aaba8d316227b9dedf32aaad93412b2a8`. The original approved application base stays recorded separately. Git merged the roadmap and documents 11 and 13 while retaining the PR #20 state-key and operator changes and the PR #21 verification ledger, F03 and F15 dispositions, F05/F06 evidence and M01 diagnostic plan.
+
+| Final criterion | Status | Result |
+| --- | --- | --- |
+| C01 / T3 lifetime coverage | PASS | Two disposable PostgreSQL cases exercised listing on either side of the grid, known and unknown delivery metadata, the half-open request boundary, mark gaps, trade-only warmup, rejected-symbol callback barriers and the published cohort. |
+| C02 / T6 v2 and v3 readers | PASS | Seven tests exercised a retained v2 report and current v3 trade and mark reports, historical field meanings and hashes, and rejection of unsupported schemas. |
+| C03 exact integrated verification | PASS | 882 collected. Standard suite 858 passed and 24 PostgreSQL opt-ins skipped. PostgreSQL-enabled suite 882 passed with zero skips. Both had zero failures. The independent 200-case probe, Ruff, MyPy, Git whitespace and link checks passed. |
+| C04 latest main | PASS | The verified main SHA is an ancestor of the tested PR branch. The overlap was merged by Git. PR #20 and #21 changes remain present. |
+| C05 performance applicability | PASS | Runtime and fixture equivalence support reuse of the nine passed numeric comparisons. A separate representative run captured the finer-grained phases and matched input, configuration, equity and trade hashes. |
+| Owner merge approval | PENDING | PR #22 remains open for approval. |
+
+The detailed record includes the exact commands, versions, skip classification, scope of the benchmark equivalence check and measured phase timings. [Final verification evidence](evidence/p1a_final_verification.md)
 
 ## Follow-up source verification before integration
 
-The final application and test sources were verified at `e7d349a1092251286685562a7705c1f8ac707156` on December 17, 2026. The benchmark runtime is `a56c3eeee97320c7240223e49b58b3e9f327cd7d`. Its four changed runtime file blobs match the verified source revision. The later acceptance commit records evidence only.
+The pre-integration follow-up application and test sources were verified at `e7d349a1092251286685562a7705c1f8ac707156` on December 17, 2026. The benchmark runtime is `a56c3eeee97320c7240223e49b58b3e9f327cd7d`. Its changed runtime file blobs match the integrated revision.
 
 | Check | Executed result |
 | --- | --- |
@@ -171,7 +182,8 @@ The harness measures loading and qualification together and includes sensitivity
 | --- | --- |
 | Local P1-A code behavior | Implemented and exercised on synthetic and disposable PostgreSQL inputs. The measured threshold outcomes are recorded in the performance sections. |
 | Venue-data qualification | **Open.** ASTSUSDT remains **UNVERIFIED**. F06 and F07 remain open as separate coverage gates. |
-| Economic research qualification | **Open.** The sensitivity results describe fixed replayed trades and need separate doc 12 research approval. F12 remains open for retained snapshots. |
-| Production and execution parity | **Open.** P3-A, deployment, ARM capacity and account parity require separate qualification. All database writes in this follow-up were confined to disposable loopback fixtures. |
+| Economic research qualification | **Open.** The sensitivity results describe fixed replayed trades. Economic evaluation and the prospective holdout follow separate doc 12 qualification. F12 retained research snapshots remain open under P1-D. |
+| Account isolation and collector memory | **Open.** F03 full account isolation stays under P2-A. M01 remains an open collector memory investigation. |
+| Production and execution parity | **Open.** Restore and rollback, ARM resource qualification, and P3-A paper/backtester parity remain open. All database writes in the integrated verification were confined to disposable loopback fixtures. |
 
 For historical financial comparisons use `--liquidation-source trade`. For original version 2 output use the pinned baseline in a fresh output directory. A source rollback can revert the implementation commit or use an approved checkout of the base. Neither option requires schema downgrade, row deletion or a balance reset. Final owner review precedes merging.
