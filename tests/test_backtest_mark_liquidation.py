@@ -51,23 +51,36 @@ def replay(trade, mark, orders, *, funding=None, **settings):
 
 
 @pytest.mark.parametrize(
-    ("side", "trade_extreme", "mark_extreme", "reason", "balance"),
+    ("side", "trade_ohlc", "mark_ohlc", "reason", "price", "fees", "balance"),
     [
-        (Direction.LONG, 80, 69, "LIQUIDATED", 958.20),
-        (Direction.LONG, 69, 80, "END", 999.60),
-        (Direction.SHORT, 120, 131, "LIQUIDATED", 957.40),
-        (Direction.SHORT, 131, 120, "END", 999.60),
+        pytest.param(Direction.LONG, (100,110,80,100), (100,109,69,100),
+                     "LIQUIDATED", 80, 1.80, 958.20, id="A02"),
+        pytest.param(Direction.LONG, (100,110,69,100), (100,109,80,100),
+                     "END", 100, .40, 999.60, id="A03"),
+        pytest.param(Direction.SHORT, (100,120,90,100), (100,131,91,100),
+                     "LIQUIDATED", 120, 2.60, 957.40, id="A17"),
+        pytest.param(Direction.SHORT, (100,131,90,100), (100,120,91,100),
+                     "END", 100, .40, 999.60, id="A18"),
     ],
 )
-def test_liquidation_uses_mark_crossing(side, trade_extreme, mark_extreme, reason, balance):
-    def series(extreme):
-        tail = candle(2, 100, max(100, extreme), min(100, extreme), 100)
-        return [candle(0), candle(1), tail, candle(3)]
-
-    result = replay({"A": series(trade_extreme)}, {"A": series(mark_extreme)}, {("A", 0): intent(side)})
+def test_liquidation_uses_mark_crossing(side, trade_ohlc, mark_ohlc, reason, price, fees, balance):
+    trade = [candle(0), candle(1), candle(2, *trade_ohlc), candle(3)]
+    marks = [candle(0), candle(1), candle(2, *mark_ohlc), candle(3)]
+    result = replay({"A": trade}, {"A": marks}, {("A", 0): intent(side)})
     record, = result.trades
+    assert result.config.liquidation_source == "mark"
     assert record.exit_reason == reason
     assert record.quantity == pytest.approx(2)
+    assert (record.exit_price, record.execution_reference, record.fees) == pytest.approx((price, price, fees))
+    assert record.funding == 0 and record.risk_amount == pytest.approx(70)
+    assert record.r_multiple == pytest.approx((balance - 1000) / 70)
+    if reason == "LIQUIDATED":
+        assert (record.trigger_source, record.trigger_kind) == ("mark", "intrabar_barrier")
+        assert (record.exit_interval_start_ms, record.exit_interval_end_ms) == (2 * H, 3 * H)
+        assert record.trigger_price == pytest.approx(70 if side is Direction.LONG else 130)
+    else:
+        assert record.exit_boundary_ms == 4 * H
+        assert result.equity_curve[-2][1] == pytest.approx(999.80)
     assert result.equity_curve[-1][1] == pytest.approx(balance)
 
 

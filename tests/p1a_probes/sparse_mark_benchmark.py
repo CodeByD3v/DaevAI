@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backtest.data import load_research_bars, load_research_marks
 from core.database import Database
+from strategy.ema_cross import EmaCrossStrategy
 from tools.benchmark_p1a import HOUR_MS, SHAPES, START, _symbols
 
 
@@ -32,6 +33,7 @@ async def run() -> dict[str, object]:
     step = hours * HOUR_MS
     end = START + bars * step
     names = _symbols(count)
+    warmup = EmaCrossStrategy().warmup_bars + 1
     queries: Counter[str] = Counter()
 
     def count_queries(_conn, _cursor, statement, _parameters, _context, _executemany):
@@ -44,7 +46,7 @@ async def run() -> dict[str, object]:
         start = perf_counter()
         trade = await load_research_bars(
             db, timeframe, requested_start_ms=START, requested_end_ms=end,
-            data_start_ms=START - 100 * step, symbols=names, required_warmup_bars=100,
+            data_start_ms=START - warmup * step, symbols=names, required_warmup_bars=warmup,
         )
         trade_seconds = perf_counter() - start
         assert sorted(trade.bars) == names
@@ -87,6 +89,8 @@ async def run() -> dict[str, object]:
         return {
             "fixture": "representative sparse temporary view",
             "trade_qualified_symbols": count,
+            "warmup_bars": warmup,
+            "trade_qualified_rows": sum(map(len, trade.bars.values())),
             "mark_qualified_symbols": len(marks.bars),
             "mark_excluded_symbols": len(marks.excluded),
             "raw_mark_rows": raw_rows,

@@ -306,6 +306,8 @@ def test_single_liquidation_profit_condition_blocks(trade_open, rate, raw_price,
     assert result.equity_curve[-1][1] == pytest.approx(1000 + raw_net)
     diagnostics = liquidation_diagnostics(result)
     assert (diagnostics["positive_proxy_price_count"], diagnostics["positive_raw_net_count"]) == (price_flags, net_flags)
+    assert diagnostics["positive_proxy_price_pnl"] == pytest.approx(max(0, raw_price))
+    assert diagnostics["positive_raw_net_pnl"] == pytest.approx(max(0, raw_net))
     assert diagnostics["research_screen"]["status"] == "blocked_unverified_liquidation_profit"
     assert set(diagnostics["research_screen"]["reasons"]) - {"engineering_only", "exploratory_funding_policy"} == {
         "blocked_unverified_liquidation_profit",
@@ -323,6 +325,7 @@ def test_A44_zero_liquidation_rate_has_no_cost_uplift():
     assert result.equity_curve[-1][1] == pytest.approx(959.80)
     diagnostics = liquidation_diagnostics(result)
     assert diagnostics["positive_proxy_price_count"] == diagnostics["positive_raw_net_count"] == 0
+    assert diagnostics["sensitivity_net_deltas"]["cost_only"] == 0
     assert set(diagnostics["research_screen"]["reasons"]) == {"engineering_only", "exploratory_funding_policy"}
 
 
