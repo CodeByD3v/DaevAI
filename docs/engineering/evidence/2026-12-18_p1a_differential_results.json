@@ -1,0 +1,334 @@
+{
+  "old_revision": "f462266db661851a5a09f8001f3b34629b57e9ee",
+  "new_revision": "7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550",
+  "engine_blobs": {
+    "f462266db661851a5a09f8001f3b34629b57e9ee": "879755d1413972c47cbb7f80ed2f86b84e6e9051",
+    "7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550": "a1793420aad3280091e0d696835f402b7d6e7b5a"
+  },
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "trade_compatibility": {
+    "seed": 202612181,
+    "scenarios": 400,
+    "trades": 6050,
+    "liquidations": 1034,
+    "exact_projected_trade_and_equity_matches": 400
+  },
+  "equal_mark_and_trade": {
+    "seed": 202612182,
+    "scenarios": 400,
+    "exact_matches": 37,
+    "different": 363,
+    "higher_final_equity": 32,
+    "lower_final_equity": 331,
+    "same_final_equity_within_1e_9": 0
+  },
+  "examples": {
+    "different_fill_reference": {
+      "trade": {
+        "trades": [
+          {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 3600000,
+            "exit_time_ms": 10800000,
+            "entry_price": 100.0,
+            "exit_price": 70.0,
+            "quantity": 2.0,
+            "gross_pnl": -60.0,
+            "fees": 1.6,
+            "funding": 0.0,
+            "net_pnl": -61.6,
+            "risk_amount": 70.0,
+            "r_multiple": -0.88,
+            "bars_held": 2,
+            "exit_reason": "LIQUIDATED",
+            "rationale": ""
+          }
+        ],
+        "equity": [
+          [
+            0,
+            1000.0
+          ],
+          [
+            3600000,
+            1000.0
+          ],
+          [
+            7200000,
+            999.8
+          ],
+          [
+            10800000,
+            938.4
+          ],
+          [
+            14400000,
+            938.4
+          ]
+        ]
+      },
+      "equal_marks": {
+        "trades": [
+          {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 3600000,
+            "exit_time_ms": 10800000,
+            "entry_price": 100.0,
+            "exit_price": 69,
+            "quantity": 2.0,
+            "gross_pnl": -62.0,
+            "fees": 1.58,
+            "funding": 0.0,
+            "net_pnl": -63.58,
+            "risk_amount": 70.0,
+            "r_multiple": -0.9082857142857143,
+            "bars_held": 2,
+            "exit_reason": "LIQUIDATED",
+            "rationale": ""
+          }
+        ],
+        "equity": [
+          [
+            0,
+            1000.0
+          ],
+          [
+            3600000,
+            1000.0
+          ],
+          [
+            7200000,
+            999.8
+          ],
+          [
+            10800000,
+            936.42
+          ],
+          [
+            14400000,
+            936.42
+          ]
+        ]
+      }
+    },
+    "simultaneous_stop_and_liquidation": {
+      "trade": {
+        "trades": [
+          {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 3600000,
+            "exit_time_ms": 10800000,
+            "entry_price": 100.0,
+            "exit_price": 85.0,
+            "quantity": 2.0,
+            "gross_pnl": -30.0,
+            "fees": 0.37,
+            "funding": 0.0,
+            "net_pnl": -30.37,
+            "risk_amount": 30.0,
+            "r_multiple": -1.0123333333333333,
+            "bars_held": 2,
+            "exit_reason": "STOP",
+            "rationale": ""
+          }
+        ],
+        "equity": [
+          [
+            0,
+            1000.0
+          ],
+          [
+            3600000,
+            1000.0
+          ],
+          [
+            7200000,
+            999.8
+          ],
+          [
+            10800000,
+            969.63
+          ],
+          [
+            14400000,
+            969.63
+          ]
+        ]
+      },
+      "equal_marks": {
+        "trades": [
+          {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 3600000,
+            "exit_time_ms": 10800000,
+            "entry_price": 100.0,
+            "exit_price": 69,
+            "quantity": 2.0,
+            "gross_pnl": -62.0,
+            "fees": 1.58,
+            "funding": 0.0,
+            "net_pnl": -63.58,
+            "risk_amount": 30.0,
+            "r_multiple": -2.119333333333333,
+            "bars_held": 2,
+            "exit_reason": "LIQUIDATED",
+            "rationale": ""
+          }
+        ],
+        "equity": [
+          [
+            0,
+            1000.0
+          ],
+          [
+            3600000,
+            1000.0
+          ],
+          [
+            7200000,
+            999.8
+          ],
+          [
+            10800000,
+            936.42
+          ],
+          [
+            14400000,
+            936.42
+          ]
+        ]
+      }
+    },
+    "causal_opening_size": {
+      "trade": {
+        "trades": [
+          {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 3600000,
+            "exit_time_ms": 10800000,
+            "entry_price": 100.0,
+            "exit_price": 90.0,
+            "quantity": 7.0,
+            "gross_pnl": -70.0,
+            "fees": 1.33,
+            "funding": 0.0,
+            "net_pnl": -71.33,
+            "risk_amount": 70.0,
+            "r_multiple": -1.019,
+            "bars_held": 2,
+            "exit_reason": "STOP",
+            "rationale": ""
+          },
+          {
+            "symbol": "B",
+            "direction": "LONG",
+            "entry_time_ms": 7200000,
+            "exit_time_ms": 14400000,
+            "entry_price": 100.0,
+            "exit_price": 120.0,
+            "quantity": 1.85734,
+            "gross_pnl": 37.1468,
+            "fees": 0.2971744,
+            "funding": 0.0,
+            "net_pnl": 36.849625599999996,
+            "risk_amount": 65.0069,
+            "r_multiple": 0.5668571428571427,
+            "bars_held": 2,
+            "exit_reason": "TARGET",
+            "rationale": ""
+          }
+        ],
+        "equity": [
+          [
+            0,
+            1000.0
+          ],
+          [
+            3600000,
+            1000.0
+          ],
+          [
+            7200000,
+            999.3
+          ],
+          [
+            10800000,
+            928.4842659999999
+          ],
+          [
+            14400000,
+            965.5196255999999
+          ]
+        ]
+      },
+      "equal_marks": {
+        "trades": [
+          {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 3600000,
+            "exit_time_ms": 10800000,
+            "entry_price": 100.0,
+            "exit_price": 90.0,
+            "quantity": 7.0,
+            "gross_pnl": -70.0,
+            "fees": 1.33,
+            "funding": 0.0,
+            "net_pnl": -71.33,
+            "risk_amount": 70.0,
+            "r_multiple": -1.019,
+            "bars_held": 2,
+            "exit_reason": "STOP",
+            "rationale": ""
+          },
+          {
+            "symbol": "B",
+            "direction": "LONG",
+            "entry_time_ms": 7200000,
+            "exit_time_ms": 14400000,
+            "entry_price": 100.0,
+            "exit_price": 120.0,
+            "quantity": 1.9986000000000002,
+            "gross_pnl": 39.972,
+            "fees": 0.319776,
+            "funding": 0.0,
+            "net_pnl": 39.652224000000004,
+            "risk_amount": 69.95100000000001,
+            "r_multiple": 0.5668571428571428,
+            "bars_held": 2,
+            "exit_reason": "TARGET",
+            "rationale": ""
+          }
+        ],
+        "equity": [
+          [
+            0,
+            1000.0
+          ],
+          [
+            3600000,
+            1000.0
+          ],
+          [
+            7200000,
+            999.3
+          ],
+          [
+            10800000,
+            928.47014
+          ],
+          [
+            14400000,
+            968.322224
+          ]
+        ]
+      }
+    }
+  }
+}

@@ -1,6 +1,14 @@
 # P1-A Mark-Price Liquidation Acceptance
 
-**Status** Local implementation verification passed on the integrated PR #22 revision. All 882 tests passed on disposable PostgreSQL and the nine measured D7 thresholds remain applicable. Owner merge approval is pending. Venue, economic and production qualification remain open.
+**Status** P1-A and the tested F04 remediation are merged and locally verified. Venue, economic and production qualification remain open.
+
+## Post-merge verification
+
+PR #22 merged at `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550` on 2026-12-17 at 13:17:42 UTC. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files on that merge revision. The integrated pre-merge runs, their exact commands and the nine D7 measurements remain recorded below and in their original evidence files. [Merged PR](https://github.com/CodeByD3v/DaevAI/pull/22) · [Integrated verification evidence](evidence/p1a_final_verification.md)
+
+The last documented deployment is the owner-reported server revision `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. [Server evidence](evidence/2026-12-14_f05_server_operational_evidence.md)
+
+Conservative liquidation modeling changes preconditions, timing and the cash outcome of individual exits. Those exits can change position sizing, later exposure, fees and the rest of the portfolio path. Aggregate returns may therefore move in either direction. [Differential evidence](evidence/2026-12-18_p1a_differential_review.md)
 
 ## Approved scope and revisions
 
@@ -74,7 +82,7 @@ PR #22 integrates `f462266db661851a5a09f8001f3b34629b57e9ee`, the main tip that 
 | C03 exact integrated verification | PASS | 882 collected. Standard suite 858 passed and 24 PostgreSQL opt-ins skipped. PostgreSQL-enabled suite 882 passed with zero skips. Both had zero failures. The independent 200-case probe, Ruff, MyPy, Git whitespace and link checks passed. |
 | C04 latest main | PASS | The verified main SHA is an ancestor of the tested PR branch. The overlap was merged by Git. PR #20 and #21 changes remain present. |
 | C05 performance applicability | PASS | Runtime and fixture equivalence support reuse of the nine passed numeric comparisons. A separate representative run captured the finer-grained phases and matched input, configuration, equity and trade hashes. |
-| Owner merge approval | PENDING | PR #22 remains open for approval. |
+| Owner merge approval at integrated verification | PENDING at the time | PR #22 later merged on 2026-12-17. |
 
 The detailed record includes the exact commands, versions, skip classification, scope of the benchmark equivalence check and measured phase timings. [Final verification evidence](evidence/p1a_final_verification.md)
 
@@ -180,10 +188,10 @@ The harness measures loading and qualification together and includes sensitivity
 
 | Gate | Status |
 | --- | --- |
-| Local P1-A code behavior | Implemented and exercised on synthetic and disposable PostgreSQL inputs. The measured threshold outcomes are recorded in the performance sections. |
-| Venue-data qualification | **Open.** ASTSUSDT remains **UNVERIFIED**. F06 and F07 remain open as separate coverage gates. |
-| Economic research qualification | **Open.** The sensitivity results describe fixed replayed trades. Economic evaluation and the prospective holdout follow separate doc 12 qualification. F12 retained research snapshots remain open under P1-D. |
+| Local P1-A code behavior and tested F04 remediation | **Merged and locally verified.** The measured threshold outcomes are recorded in the performance sections. |
+| Venue-data qualification | **Open.** ASTSUSDT remains **UNVERIFIED**. F06 full funding and venue qualification and F07 historical coverage inventory remain open. |
+| Economic research qualification | **Open.** The sensitivity results describe fixed replayed trades. Economic evaluation and the prospective holdout follow separate doc 12 qualification. F12 immutable snapshots remain open under P1-D. |
 | Account isolation and collector memory | **Open.** F03 full account isolation stays under P2-A. M01 remains an open collector memory investigation. |
-| Production and execution parity | **Open.** Restore and rollback, ARM resource qualification, and P3-A paper/backtester parity remain open. All database writes in the integrated verification were confined to disposable loopback fixtures. |
+| Production and execution parity | **Open.** F05 production restore, rollback and ARM resource qualification and F10 / P3-A paper and backtest parity remain open. Other unresolved findings stay with their assigned packages. |
 
-For historical financial comparisons use `--liquidation-source trade`. For original version 2 output use the pinned baseline in a fresh output directory. A source rollback can revert the implementation commit or use an approved checkout of the base. Neither option requires schema downgrade, row deletion or a balance reset. Final owner review precedes merging.
+For historical financial comparisons use `--liquidation-source trade`. For original version 2 output use the pinned baseline in a fresh output directory. Local comparisons can use an approved checkout of the base. Production rollback retains its separate F05 qualification. [Runbook](../RUNBOOK.md#p1-a-historical-replay-on-a-research-database)

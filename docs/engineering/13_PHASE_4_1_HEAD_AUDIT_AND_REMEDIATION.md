@@ -55,6 +55,7 @@ Preserve these invariants:
 > | 725 passed, 20 skipped (745 collected) | audited revision `d3745d2`, standard run; reproduced in the 2026-12-13 scratch run (Python 3.13.18, PostgreSQL 16.15) | current for `d3745d2` |
 > | 745 passed, 0 skipped | `d3745d2`, `DAEVAI_RUN_DB_TESTS=1`, same scratch environment; Ruff, MyPy (127 files) and `git diff --check` clean | current for `d3745d2` |
 > | 746 passed, 0 skipped (standard run 725 passed / 21 skipped) | PR #20 branch commit `d3bc4f3` (the tested code was then merged as cd9be51), scratch environment | current for that revision; the added test is the state-key guard |
+> | 882 passed, 0 skipped, Ruff clean, MyPy clean across 138 source files | PR #22 merge `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`, owner-reported post-merge local verification | applies to the merge revision |
 >
 > The statements "Fresh exact-HEAD PG-enabled run: NOT EXECUTED" and "745 is collected/reported total, not passing" (here, in doc 10 and in doc 11) were true on 2026-12-13 and are **superseded** by the 745-passed row for `d3745d2` only. They are kept as history, and nothing here extends the results to any newer revision. Scope of every row above is source and tests in a disposable database: not production, not ARM, no frontend build. One first attempt failed only because the scratch database lacked today's `trades` partitions; see the [Q01 evidence record](evidence/2026-12-14_q01_exact_head_d3745d2.md).
 
@@ -79,7 +80,7 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 | F01 | S+D | High | P2-A / integrated paper, live | Open |
 | F02 | S+D | High | P2-A / integrated paper, live | Open |
 | F03 | S+D | High for parallel accounts | P2-A / before independent challenger | Open |
-| F04 | S+D | High for research | P1-A / corrected liquidation replay | Open |
+| F04 | S+D | High for research | P1-A / corrected liquidation replay | Tested remediation merged and locally verified |
 | F05 | S+D+O | High | Operational / release rollout | Open |
 | F06 | D+O | High for research | P0-C / funding-qualified baseline | Open |
 | F07 | S+D | Medium | Data recovery / durable evidence decision | Open |
@@ -140,7 +141,7 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F04 — Backtest liquidation uses trade OHLC (P1-A)
 
-**Evidence:** [backtest/engine.py:390–417](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/backtest/engine.py#L390-L417) derives stop/liquidation from the same Bar open/low/high. [ROADMAP Phase 3](../ROADMAP.md#phase-3--backtesting-engine) leaves mark-price liquidation unchecked. Doc 11 P1-A calls for aligned mark_price_klines and a trade-price comparison mode.
+**Evidence at the audited revision.** The stop and liquidation derive from the same trade bar open, low and high. The roadmap at that revision listed mark-price liquidation as unfinished. Doc 11 P1-A called for aligned `mark_price_klines` and a trade-price comparison mode. [Audited engine](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/backtest/engine.py#L390-L417) · [Audited roadmap](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/docs/ROADMAP.md#phase-3--backtesting-engine)
 
 **Risk:** trade-only crossing can cause a simulated liquidation that would not occur on mark price; mark-only crossing can be missed. Simultaneous stop/target/mark liquidation within an OHLC interval has unknown ordering.
 
@@ -150,7 +151,9 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 **Local implementation evidence, 2026-12-15.** P1-A passed 778 tests on disposable PostgreSQL and met the approved local resource limits. The 519-symbol workload used 13 mark SELECTs and completed in 50.46 s median. Explicit trade-mode input and equity hashes matched the approved application base on that fixture. This resolves the tested F04 code behavior for final owner review. ASTSUSDT venue-history, economic research, paper parity and production qualification remain open. [P1-A acceptance report](P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md)
 
-**Final P1-A integration evidence.** PR #22 incorporates main through PR #21. The final local verification includes combined listing and delivery PostgreSQL coverage, an actual archived v2 report and a v3 dispatch test, and the retained D7 benchmark evidence. F04 local implementation is awaiting owner merge approval. [Exact-revision verification](P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md#final-integrated-verification)
+**Final P1-A integration evidence.** PR #22 incorporated main through PR #21. Its local verification includes combined listing and delivery PostgreSQL coverage, an archived v2 report and a v3 dispatch test, and the retained D7 benchmark evidence. [Exact-revision verification](P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md#final-integrated-verification)
+
+**Post-merge closeout, 2026-12-18.** P1-A and the tested F04 remediation are merged and locally verified. PR #22 merged at `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550` on 2026-12-17 at 13:17 UTC. The reported post-merge suite had 882 passed and zero skipped, with Ruff clean and MyPy clean across 138 source files. The last documented server revision is owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`. ASTSUSDT, F06, F07, F12, F03, M01, F05 restore, rollback and ARM, prospective holdout and economic qualification, and F10 / P3-A remain open. [P1-A acceptance](P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md#post-merge-verification) · [Server evidence](evidence/2026-12-14_f05_server_operational_evidence.md)
 
 ### F05 — Production migration, rollback and host qualification (operational)
 
@@ -175,6 +178,10 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 **Required work:** on local or separately approved research host, qualify real endpoint depth for a small explicit symbol set via dry-run; log network, request window, actual earliest/latest/count and status without secrets. Estimate full active USDT COIN perpetual scope, use request caps and explicit dates, stop on 429/418, resume/repair bounded intervals. Do not classify pagination completion as coverage proof. Keep conflicts/Special issue evidence, distinguish listing/delivery truncation, delisted-history and survivorship limitations. Do not drop evidence to make strict pass. Verify contiguous COMPLETE 4h candles, warmup and required exact funding exposure window; record all exclusions. Strict permits estimated settlement price when mark absent; report rate and price source counts and cash amounts separately. Prefer exact settlement marks or register a price-quality sensitivity criterion. If all symbols excluded, record INSUFFICIENT DATA and exit 2.
 
 **Baseline:** rerun frozen EMA control using same registered scope, configuration, costs and universe policy; preserve Nov 14/24 historical records (do not overwrite). If F04 is pending, explicitly identify liquidation-source limitation and rerun after it lands. Compare strict/compat only as labelled separate experiments, no unregistered tuning on prospective holdout. Save manifest schema 2, artifacts and checksums, coverage summary, per-symbol excluded reasons, actual replayed universe and funding reconciliation. Compare fees/funding/net PnL and equity change. **Expected outcome:** a defensible funding-qualified baseline or an explicit insufficient-data report, not a target return or promise of profitability.
+
+> **Clarification, 2026-12-18.** For new replays on the merged runner, retain the schema version 3 manifest, report artifacts and checksums, coverage and exclusions, actual replayed cohort, and funding and equity reconciliation. This supersedes the schema version 2 instruction above for new runs. Keep existing version 2 reports and their checksums with their historical evidence.
+>
+> **F04 status.** The tested local remediation merged in PR #22 at `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550` and is locally verified. For a new mark-mode research baseline, use strict funding and the reviewed intake and pinned-replay workflow. Use explicit `--liquidation-source trade` for a labelled historical comparison. F06 empirical qualification remains **OPEN** for full active-universe funding and venue coverage and the 4h research baseline. The earlier three-symbol 1h pipeline check retains its original scope. [P1-A acceptance](P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md#post-merge-verification) · [Replay runbook](../RUNBOOK.md#p1-a-historical-replay-on-a-research-database)
 
 ### F07 — Historical gap inventory is process-local (data recovery)
 

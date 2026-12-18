@@ -441,6 +441,102 @@ The 3-second detail cannot be re-fetched from Binance later; minute-level mark p
 `python tools/backfill_history.py --symbols BTCUSDT --timeframe 1m --data-type mark_price --days-back 7`.
 The setting only affects `mark_prices`; the `mark_price_klines` table and all other tables are unchanged.
 
+## P1-A historical replay on a research database
+
+Run from the repository root on an authorized research workstation against its approved database copy. Use the original
+data snapshot, code and settings for a historical comparison. The fill model and report layouts are described separately.
+[Backtesting guide](BACKTESTING.md#mark-price-mode-and-evidence-intake)
+
+### Reproduce the historical trade baseline
+
+Fill in the PowerShell placeholders from the archived run. Match its universe, timeframe, dates, symbols, warmup,
+strategy and cost flags. Omit `--no-warmup` when the archived run used warmup. Select its actual funding policy.
+Trade compatibility uses trade candles for liquidation and does not use the mark evidence registry. A byte-for-byte
+version 2 replay requires the archived writer revision as well as the original inputs.
+
+```powershell
+$start = '<START_YYYY-MM-DD>'
+$end = '<EXCLUSIVE_END_YYYY-MM-DD>'
+$timeframe = '<1m_OR_5m_OR_15m_OR_1h_OR_4h>'
+$symbols = '<APPROVED_COMMA_SEPARATED_SYMBOLS>'
+$universe = '<all_OR_usdt-perp-crypto>'
+$window = @('--start', $start, '--end', $end, '--timeframe', $timeframe,
+            '--symbols', $symbols, '--universe', $universe)
+$baselineFunding = '<compat_OR_strict_FROM_BASELINE>'
+python tools/run_backtest.py @window --liquidation-source trade --funding-mode $baselineFunding --out './reports/<UNUSED-TRADE-RUN>'
+```
+
+### Bind, review and run a mark replay
+
+1. **Confirm scope and provenance.** Use an owner-managed absolute `DAEVAI_P1A_EVIDENCE_DIR` and select its
+   `<ID>.json` via `--history-evidence <ID>`. The record binds `dataset_id`, `source_kind`, `network`,
+   `host`, `port`, `database`, `server_ip`, `timeframe`, `universe`, `symbols`, `authorized_start_ms`,
+   `authorized_end_ms_exclusive`, `closed_through_ms` and `attestation_ref`. Mainnet development replay
+   requires `source_kind=mainnet`, a `venue_verification_ref`, an approved source and mainnet settings.
+   A synthetic record uses loopback and yields engineering-only evidence. Registry IDs use letters, digits,
+   underscores or hyphens and start with a letter or digit. The approved record stays under owner control.
+2. **Check the complete read window.** Use fixed UTC dates and explicit approved symbols. The start is inclusive and
+   the end is exclusive. Keep the requested end at or before the approved closed-data watermark and the current UTC
+   time. Authorize the earlier of the trade warmup start and nine hours before replay start. The funding loader can
+   read through nine hours after replay end, so the exclusive authorization bound must be later than that instant.
+   Default EMA settings require 28 trade-only warmup bars. Match any approved changes to strategy settings or warmup
+   in both commands. Use `--no-warmup` only for an approved window without warmup.
+3. **Use TCP and check both database identities.** Configure the research connection as `postgresql+asyncpg`
+   with explicit TCP host, port and database and no URL query options. Keep credentials in the approved local settings.
+   The configured host, effective port and database must match the record. Within a read-only transaction the
+   runner also compares the connected database name, numeric server IP and TCP port. A Unix-socket connection
+   returns null network identity fields and fails admission.
+
+```sql
+SELECT current_database(), host(inet_server_addr()), inet_server_port();
+```
+
+4. **Run intake.** Reuse `$window` after setting it from the approved mark scope. Use strict funding for this
+   qualification workflow. Intake reads the admitted history and proposes two digests without calling the strategy
+   or producing performance results. A successful intake produces only the intake manifest.
+
+```powershell
+$env:DAEVAI_P1A_EVIDENCE_DIR = '<ABSOLUTE_OWNER_REGISTRY_PATH>'
+$evidenceId = '<APPROVED_EVIDENCE_ID>'
+$markReplay = $window + @('--liquidation-source', 'mark', '--history-network', 'mainnet',
+                          '--history-evidence', $evidenceId, '--funding-mode', 'strict')
+python tools/run_backtest.py @markReplay --intake --out './reports/<UNUSED-INTAKE-RUN>'
+```
+
+5. **Review before pinning.** Check that the intake manifest says `intake_only`. Review the independent source
+   evidence and attestation against the database identity, approved dates, requested symbols, closed watermark,
+   trade and mark coverage, funding coverage, and each exclusion. Check that the retained cohort is fit for the
+   intended use. A successful intake can still report unsupported funding coverage. An authorized owner records
+   both `inputs_sha256` and `intake_scope_sha256` in the registry only after that review. Strict funding excludes
+   symbols without supported exact-settlement rate evidence. A missing settlement mark can still use a disclosed
+   estimated bar-close price. Inspect rate and price provenance separately.
+6. **Replay with the reviewed parameters and a fresh directory.** Preserve the agreed dataset, dates, scope and
+   funding policy. Use a different path from intake and every earlier attempt.
+
+```powershell
+python tools/run_backtest.py @markReplay --out './reports/<UNUSED-MARK-REPLAY>'
+```
+
+### Check the result before using it
+
+- On a completed replay, expect `metrics.json`, `coverage.json`, `trades.csv` and `equity.csv`, followed by
+  `manifest.json`. Check `schema_version=3`, `outcome`, `dataset_pins_matched=true`, code and database schema
+  provenance, input, configuration and scope hashes, and the artifact sizes and SHA-256 entries. Compare the actual
+  replayed symbols and coverage with the intake review. Check liquidation trigger and simulated execution fields,
+  funding provenance, and the sensitivity and research screen.
+- Reconcile final minus starting equity with the sum of trade net PnL within rounding tolerance. Reconcile gross
+  PnL less fees and signed funding with net PnL, using the recorded capped gross values where applicable.
+  Compare settlement counts and amounts by rate and price source. Keep the sensitivity variants separate from
+  the booked trade and equity ledger. [Accounting and reporting contract](engineering/P1A_MARK_PRICE_LIQUIDATION_SPECIFICATION.md#5-price-timing-and-accounting-contract)
+- Identity or digest mismatches, out-of-scope windows, missing or malformed mark coverage, and unsupported strict
+  funding can reject the attempt or exclude complete symbols. Mark replay caps expected mark rows at 2,000,000 and
+  funding candidates at 256 per position per funding window, and uses a 30-second PostgreSQL statement timeout.
+  A rejected or insufficient-data mark attempt can produce only a manifest. Check the exit status and reason.
+  Common reasons include `mark_source_unverified`, `insufficient_mark_coverage`, `strict_funding_coverage`,
+  `mark_row_limit_exceeded` and `funding_history_unavailable`.
+  A directory without a final manifest is incomplete. Diagnose the cause and obtain fresh intake review if the
+  data or scope changes.
+
 ## Liquidations
 
 `main.py` collects forced liquidations from `!forceOrder@arr` (set `COLLECT_LIQUIDATIONS=false` in `.env`
