@@ -1,7 +1,6 @@
 # DaevAI project memory
 
-Last updated **2026-12-17 (Asia/Calcutta)**. P0-A to P0-D are merged on main. The server is reported to run
-main `d20e82d` (owner-reported; see the labelled 2026-12-13 checkpoint below).
+Last updated **2026-12-18 (Asia/Calcutta)**. P0-A to P0-D and P1-A are merged on main. The last documented server revision is owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. [Server evidence](engineering/evidence/2026-12-14_f05_server_operational_evidence.md)
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -11,6 +10,10 @@ and dated evidence before treating a historical statement as current.
 
 ## Current development checkpoint
 
+**2026-12-18 P1-A closeout.** PR #22 merged on 2026-12-17 at 13:17 UTC as `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. P1-A and the tested F04 remediation are merged and locally verified. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files on the merge revision. The mark replay workflow uses independently reviewed dataset and scope pins on an authorized research database. [P1-A acceptance](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md) · [Runbook](RUNBOOK.md#p1-a-historical-replay-on-a-research-database)
+
+F06 full funding and venue qualification, F07 historical coverage, F12 immutable snapshots, F03 full account isolation, M01 collector memory, F05 production restore, rollback and ARM qualification, ASTSUSDT venue coverage, prospective holdout and economic qualification, and F10 / P3-A paper and backtest parity remain open. The other unresolved findings remain with their assigned packages. [Finding register](engineering/13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#3-finding-register)
+
 **2026-12-13 checkpoint (evidence classes labelled; updated with PR #20).** Three revisions are kept apart:
 the audited revision `d3745d2` (main after PR #18), the reported deployed revision `d20e82d` (Python code is
 identical between the two), and the latest repository revision at the time of writing, `3e9332d` (main after the
@@ -19,7 +22,7 @@ until the raw artifacts are attached; the evidence records are
 [Q01](engineering/evidence/2026-12-14_q01_exact_head_d3745d2.md),
 [F05](engineering/evidence/2026-12-14_f05_server_operational_evidence.md),
 [F06](engineering/evidence/2026-12-14_f06_funding_pipeline_qualification.md) and
-[memory M01](engineering/evidence/2026-12-14_collector_memory_investigation.md) (these links resolve once PR #21 is merged).
+[memory M01](engineering/evidence/2026-12-14_collector_memory_investigation.md).
 
 1. **Repository-confirmed implementation.** P0-A to P0-D are merged on main. The paper exchange fails closed on
    ledger-save failure, closes log `paper_exchange.position_closed` with the trigger mark (PR #17), and the release

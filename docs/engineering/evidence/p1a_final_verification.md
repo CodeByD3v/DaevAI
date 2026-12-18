@@ -1,5 +1,7 @@
 # PR #22 integrated verification evidence
 
+This record preserves the checks performed before merge. PR #22 subsequently merged on 2026-12-17 at 13:17 UTC as `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. [Post-merge verification](../P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md#post-merge-verification)
+
 ## Revisions
 
 | Revision | SHA |

@@ -1,5 +1,7 @@
 # P1-A requirement traceability
 
+P1-A and the tested F04 remediation are merged and locally verified at `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files after merging PR #22 at 13:17 UTC on 2026-12-17. [Post-merge verification](P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md#post-merge-verification)
+
 The scenario rows identify the executable assertion and the outcome it verifies. The group rows identify the corresponding requirements and any narrower evidence or unexecuted subcase. See the [acceptance report](P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md) for run status, benchmark thresholds and outstanding qualification.
 
 - [Mark engine](../../tests/test_backtest_mark_liquidation.py)
@@ -10,6 +12,7 @@ The scenario rows identify the executable assertion and the outcome it verifies.
 - [Manifest version-dispatch assertions](../../tests/test_p1a_manifest_compatibility.py) and [retained v2 fixture](../../tests/fixtures/p1a_manifest_v2/README.md)
 - [Approved-base probe](P1A_MARK_PRICE_LIQUIDATION_SPECIFICATION.md#appendix-a-executable-baseline-reproduction)
 - [Independent reviewer probe and oracle](../../tests/p1a_probes/opening_budget_review.py), executable with `python -m tests.p1a_probes.opening_budget_review`
+- [Post-merge differential evidence and scope](evidence/2026-12-18_p1a_differential_review.md)
 
 ## Approved scenarios
 
@@ -86,7 +89,7 @@ The scenario rows identify the executable assertion and the outcome it verifies.
 | T5 | R05, R06, R08 | A26, A34, A40, A42–A43 and A48–A49, and `test_funding_settlements.py`. Tests assert raw endpoints, signed exact and estimated payments, strict coverage conflicts, event source/counters, and the chosen booking once. | Coverage and engine fixtures use synthetic settlement evidence. |
 | T6 | R03, R09, R10 | A23–A24 and A29–A31, `test_t6_mark_fields_change_digest_even_for_excluded_history`, the publication and digest regressions, and the explicit v2/v3 consumer assertions. The consumer checks retained artifact bytes, shared manifest values, the historical trade CSV columns, normalized input identity, equity bytes, and unsupported versions. Its v3 mark case reads trigger, execution, sensitivity and provenance as distinct fields. | The repository’s CLI writes reports. The version-dispatch consumer is a test fixture. |
 | T7 | R01, R02, R10, D7 | Run matrix, worker samples, queries, EXPLAIN, row counts and timings in the acceptance report. The integrated representative probe records separate extraction, validation, admission, sensitivity, hashing and publication measurements. | The original matched harness used combined loader and replay phases. The finer split comes from one instrumented representative sample. [Integrated phase timings](evidence/p1a_final_verification.md#benchmark-equivalence-and-phase-measurements) |
-| T8 | R01–R10 | Baseline Appendix A, complete test and static checks, independent seed-1457 probe, traceability table, rollback and the open qualifications in the acceptance report. | Owner merge acceptance and protected holdout review remain external gates. |
+| T8 | R01–R10 | Baseline Appendix A, complete test and static checks, independent seed-1457 probe, traceability table, local merge closeout and open qualifications in the acceptance report. | Protected holdout, venue coverage, economic qualification and production qualification remain separate. |
 | T9 | R04–R06, R08–R10, D3 | A02, A27, A33, A41–A44. `test_missing_sensitivity_is_an_independent_block` tests absent and nonfinite evidence. `test_nonconservative_sensitivity_is_an_independent_block` exercises a stressed net more favorable than raw with an unusually large modeled fee. The ordinary A44 control has neither sensitivity block. | Engineering-only and exploratory labels remain present as separate policy reasons. |
 | T10 | R04–R08, D4 | A28, A37, A40 and A45–A59, `test_t10_mark_open_skips_quantity_below_minimum_notional`, and the independent 200-case opening-budget probe. The baseline probe retains the historical trade behavior. | A51 runtime integrity loss is injected after preflight; it does not represent an observed venue outage. |
 | T11 | R01–R03, R09–R10, D2 | `test_t11_unauthorized_admission_never_opens_a_database`, real PostgreSQL identity and pin probes, same-name address mismatch, substitute record, trade/funding/mark mutations, nonexecuting intake, direct claim rejection, and direct caller mutation after admission. | Trade/mark tables lack per-row network labels. Mixed venue price history cannot be independently certified by replay; approved segregation and external provenance remain required. |

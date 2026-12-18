@@ -84,6 +84,10 @@ trader are running. Use `--symbols`, a shorter `--start`, or a bigger machine fo
 
 ## Fill model (all of it)
 
+Conservative mark-mode liquidation rules govern individual exit decisions. They can also change entry sizes,
+subsequent exposure, fees and the sequence of portfolio outcomes. Aggregate mark-mode returns may be higher,
+lower or unchanged relative to trade compatibility on a paired fixture. [Differential evidence](engineering/evidence/2026-12-18_p1a_differential_review.md)
+
 - A strategy sees a bar only after it closes. Its intent is filled at the **next** bar's open. No look-ahead.
 - Entry: market order, open moved against us by slippage, plus the taker fee.
 - Inside a bar the order of events is unknown, so the engine is **pessimistic**:
