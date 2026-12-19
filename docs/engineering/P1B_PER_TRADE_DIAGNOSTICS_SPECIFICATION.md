@@ -1,6 +1,6 @@
 # P1-B / W06 — Per-trade diagnostics, financial attribution and capital-time analysis
 
-**Status:** Proposed for owner approval, 2026-12-19. **Audited main:** `29dcc2cf5c4d47907beff27272e88927776b67eb`. P1-A merged in PR #22 at `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. PR #23 retained and reconciled the closeout evidence at the audited revision. All P1-B behavior, fields and budgets below are proposals. The existing replay is the financial authority.
+**Status:** D1–D5 approved by the owner subject to B01–B04 below, 2026-12-19. **Audited main:** `29dcc2cf5c4d47907beff27272e88927776b67eb`. P1-A merged in PR #22 at `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. PR #23 retained and reconciled the closeout evidence at the audited revision. The existing replay is the financial authority.
 
 ## 1. Current-state audit
 
@@ -280,4 +280,46 @@ The implementation acceptance record must identify the exact approved and tested
 | D4 · Acceptance and resource limits | Approve §7 numerical fixtures, tie/invalid-data policy, monetary reconciliation tolerance and all §8 limits before implementation measurements. Retain criteria that fail for owner review. |
 | D5 · Evidence boundary | Approve synthetic and separately authorized development inputs only, with F06, F07, F12, ASTSUSDT, F10/P3-A, production and economic qualification and protected holdout access outside this approval. Bind any later empirical run to document 12. |
 
-Implementation begins on a dedicated implementation branch only after the owner approves this revision and resolves D1–D5.
+The owner approved D1–D5 and authorized implementation on a dedicated branch with the following final clarifications. Changes to architecture, dependencies, database schema, accepted performance limits or financial behavior require further approval.
+
+## 11. Owner-approved implementation clarifications
+
+### B01. Optional protection
+
+`TradeIntent` and the internal position support nullable target and expiry in their types. At audited main, `validate_trade_intent` requires both for a new entry. Preserve that validator and its original `invalid_target` and `invalid_expiry` outcomes. In diagnostic capture and isolated supported position-state fixtures, retain null `original_target_price`, null `target_distance_price` and null `original_max_bars` when absent. A null target contributes no target threshold. A null expiry does not trigger an expiry close. Test an admitted stop-only position exiting at its stop, an admitted no-expiry position reaching END, terminal closure with both values absent, and rejection of new incomplete intents by the unpatched validator in both modes.
+
+### B02. Chosen trigger and execution
+
+For mark mode retain the existing `TradeRecord` fields `trigger_source`, `trigger_kind`, `trigger_price`, `execution_reference`, `execution_convention`, `exit_boundary_ms`, `exit_interval_start_ms`, `exit_interval_end_ms`, `confirming_mark_extreme` and `competing_exits`. Keep their values and meanings. The sidecar adds `protection_threshold_price` from the chosen stop, target or liquidation level and `trigger_observation_price` from the actual supporting candle open, high, low or close. One supported observation provides evidence of crossing, not the first price or timestamp within the candle. Use the P1-A confirming mark extreme for inferred liquidations, the chosen P1-A trigger price for opening mark liquidations, and the corresponding trade observation for trade-based triggers. A gap-through target uses the trade open as the observation and the limit as the execution reference. For expiry and END there is no protection threshold and the modeled close is the supporting observation and execution reference.
+
+Trade compatibility captures the selected resolver reference, opening flag, reason and supporting OHLC observation when available. Label the source `trade` and the observation kind `open_observation`, `intrabar_barrier` or `bar_close` using the selected path. Legacy `TradeRecord` attribution fields remain untouched. In both modes `exit_price` is the executed price, including modeled slippage where applicable. Keep unknown or unsupported threshold/observation/reference fields null independently. Add `trigger_source`, `trigger_kind`, `protection_threshold_price` and `trigger_observation_price` immediately after `exit_reason` in the v1 CSV layout and `original_max_bars` after `original_target_price`.
+
+### B03. Failure isolation and state lifetime
+
+An enabled run owns a fresh observer, including all pending snapshots, positions, reductions and failure state. Dropping or disabling the observer never resets strategy state or changes replay control flow. Catch ordinary exceptions only at diagnostic capture, reduction and diagnostic-only publication boundaries. When capture or reduction fails, discard diagnostic rows and counters, retain successful base artifacts, and use descriptor status `unavailable` with `capture_failed` or `aggregation_failed`. Reconciliation failures follow the same policy with `reconciliation_failed`. Do not catch base replay failures or interrupts as diagnostic errors.
+
+Stage optional sidecars separately inside the existing staged report. A serialization, checksum or optional installation failure removes or leaves unreferenced any optional file already put in place, omits both from the final manifest and uses `unavailable` with `publication_failed`. Base files continue through their existing staging and manifest-last path. A required base publication failure keeps the existing incomplete-report semantics. Fault-inject capture, aggregation, optional serialization and optional installation after the first sidecar. Compare the base bytes and booked results to capture-disabled results. Repeat a run on the same engine after a failed and successful diagnostic attempt to verify observer state is fresh.
+
+### B04. Exact v1 JSON contract
+
+JSON numeric values are finite. Integer counts are nonnegative, timestamps are integer milliseconds, and amounts and ratios are JSON numbers. Optional numerics are `null` when unavailable. Reasons and statuses are strings. The only status values in a sidecar are `complete` and `partial`.
+
+| Location | Required fields and types |
+| --- | --- |
+| Manifest `trade_diagnostics` | Optional object. When present its fields are `schema_version: int=1`, `status: string`, `reasons: list[string]`, `rows: int`, and `policy_sha256: string` (64 hex characters). Status is `complete`, `partial`, `unavailable` or `rejected`. Rows is zero when neither sidecar is referenced. |
+| Sidecar root | `schema_version: int=1`, `status: string`, `reasons: list[string]`, `policy: object`, `support: object`, `opportunities: object`, `portfolio: object`, `reconciliation: object`, `groups: object`. |
+| Policy | Strings `quote_currency` (`USDT`), `price_domain` (`trade_ohlc`), `clock` (`modeled_bar_bounds`), `timestamp_unit` (`ms`), `duration_unit` (`hour`), `capital_time_unit` (`USDT-hour`). `forward_horizon_bars: list[int]` is [1,3,6]. `reconciliation_abs_usdt` and `reconciliation_relative` are numbers. |
+| Support | Integer `trades`, `accounting_verified`, `known_exit_clock`, `bounded_exit_clock`, `unavailable_exit_clock`, `complete_paths`, `bounded_paths`, `zero_duration_paths`, `unavailable_paths`, `reservation_supported`. `held_close_samples: object[string,int]` has keys `1`, `3`, `6`. |
+| Opportunities | Integer `emitted`, `filled`, `unfilled`, `rejected_at_signal`, `rejected_at_fill`, `discarded_pending`. `skip_reasons: object[string,int]`. `venue_cancellations` and `actual_latency_ms` are null. |
+| Group rollup | Integer `trades` and `wins`. Numeric `raw_gross_usdt`, `booked_gross_usdt`, `cap_adjustment_usdt`, `entry_fee_usdt`, `exit_fee_usdt`, `signed_funding_usdt`, `net_usdt`, `executed_turnover_usdt`, and `initial_risk_usdt` (null if a required risk is unsupported). Nullable numeric `reference_gross_usdt`, `entry_slippage_usdt`, `exit_slippage_usdt`, `risk_weighted_net_r`, `mean_net_r`, `reservation_hours`, `reserved_margin_hours`, `held_hours_lo`, `held_hours_hi`, `held_margin_hours_lo`, `held_margin_hours_hi`, `entry_notional_hours_lo`, `entry_notional_hours_hi`, `net_per_reserved_margin_hour`, `net_per_held_margin_hour_lo`, `net_per_held_margin_hour_hi`. Each group also has `support` with the same field types. A symbol group adds nullable `turnover_share` and `reserved_margin_hours_share` fractions. |
+| Portfolio and groups | `portfolio` contains the group rollup fields plus positive `observation_window_ms: int`, `initial_equity_usdt: number`, nullable numeric `slot_utilization_pct`, `average_reserved_margin_usdt`, `peak_reserved_margin_usdt`, `reserved_margin_vs_initial_equity_pct`, `time_in_market_pct_lo`, `time_in_market_pct_hi`, `average_concurrent_exposure_lo`, `average_concurrent_exposure_hi` and `turnover_over_initial_equity`. `peak_occupied_slots` is a nullable int. `groups` is an object with keys `direction`, `symbol`, `timeframe`, `exit_reason`, each a string-keyed object of group rollups. |
+| Reconciliation | String `status` is `verified` for a published successful bridge. Numbers `initial_equity_usdt`, `final_equity_usdt`, `equity_change_usdt`, `total_trade_net_usdt`, `residual_usdt`, `tolerance_usdt`. The residual is signed equity change minus booked net. |
+
+Representative projections (whole sidecars also contain the other required fields):
+
+```json
+{"status":"complete","reasons":[],"support":{"trades":0},"portfolio":{"observation_window_ms":7200000,"executed_turnover_usdt":0,"reserved_margin_hours":0,"slot_utilization_pct":0,"net_per_reserved_margin_hour":null}}
+{"status":"partial","reasons":["invalid_trade_observation"],"support":{"trades":1,"unavailable_paths":1},"portfolio":{"net_usdt":19.3,"held_hours_lo":2,"held_hours_hi":2}}
+```
+
+A valid zero-fill window has observed positive duration, no sidecar trade rows and numeric zero exposure/utilization when supported. No executable observations gives `unavailable` / `no_executable_observations` and no sidecars. A preceding admission or coverage failure gives `rejected` / `base_replay_rejected`, preserving the base reason and artifact rules. Diagnostic integrity or publication failure gives `unavailable` with the corresponding B03 reason. Requested `partial` sidecars retain identifiable observations, reasons and nulls. Intake keeps its existing `outcome: "intake_only"` manifest and omits the diagnostic descriptor and sidecars. Disabled replay omits the descriptor and both artifacts.
