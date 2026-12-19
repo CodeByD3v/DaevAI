@@ -42,12 +42,17 @@ from __future__ import annotations
 import heapq
 import zlib
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import groupby
 from math import isfinite
 from typing import NamedTuple
 
+from backtest.diagnostics import (
+    DiagnosticIntegrityError,
+    DiagnosticRecorder,
+    ReplayDiagnostics,
+)
 from backtest.funding import (
     MAX_MARK_FUNDING_CANDIDATES,
     FundingEventLimitError,
@@ -190,18 +195,31 @@ class Backtester:
         self._last_open: dict[str, int] = {}
         self._held_slots = 0        # positions that exit during this bar but were open at its open
         self._held_margin = 0.0
+        self._diagnostics: DiagnosticRecorder | None = None
+        self._diagnostic_failure: str | None = None
+
+    def _capture(self, observe: Callable[..., None], *args: object, **kwargs: object) -> None:
+        try:
+            observe(*args, **kwargs)
+        except DiagnosticIntegrityError:
+            self._diagnostics = None
+            self._diagnostic_failure = "reconciliation_failed"
+        except Exception:  # noqa: BLE001 - optional callback boundary
+            # Optional evidence cannot affect the selected financial path.
+            self._diagnostics = None
+            self._diagnostic_failure = "capture_failed"
 
     # ── public ──────────────────────────────────────────────────────────────
 
     def run(
         self, bars_by_symbol: Mapping[str, Sequence[Bar]], trade_from_ms: int | None = None,
-        *, mark_history: MarkHistory | None = None,
+        *, mark_history: MarkHistory | None = None, capture_diagnostics: bool = False,
     ) -> BacktestResult:
         """Run legacy trade replay or a structurally verified in-memory synthetic mark fixture."""
         if self.config.liquidation_source == "trade":
             if mark_history is not None:
                 raise ValueError("trade compatibility does not consume mark history")
-            return self._run(bars_by_symbol, trade_from_ms)
+            return self._run(bars_by_symbol, trade_from_ms, capture_diagnostics=capture_diagnostics)
         if type(mark_history) is not MarkHistory or mark_history.timeframe != self.config.timeframe:
             raise ValueError("mark replay requires raw MarkHistory for the configured timeframe")
         if trade_from_ms is not None and trade_from_ms != mark_history.start_ms:
@@ -213,13 +231,15 @@ class Backtester:
         # Freeze caller-owned mutable sequences before consuming any strategy callbacks.
         trade = {symbol: tuple(bars) for symbol, bars in bars_by_symbol.items()}
         marks = qualify_marks(self.config.timeframe, windows, trade, mark_history.bars, require_native_prices=True)
-        return self._run(trade, mark_history.start_ms, marks, "engineering_only")
+        return self._run(trade, mark_history.start_ms, marks, "engineering_only",
+                         capture_diagnostics=capture_diagnostics)
 
     def _run(
         self, bars_by_symbol: Mapping[str, Sequence[Bar]], trade_from_ms: int | None,
         marks: _QualifiedMarks | None = None, input_classification: str = "legacy_comparison_only",
         *,
         funding_scope: tuple[dict[str, dict[str, object]], dict[str, str]] | None = None,
+        capture_diagnostics: bool = False,
     ) -> BacktestResult:
         cfg = self.config
         bar_ms = cfg.bar_ms
@@ -231,6 +251,11 @@ class Backtester:
         for symbol, bars in bars_by_symbol.items():
             validate_contiguous_bars(bars, bar_ms, symbol=symbol)
         self._reset()
+        if capture_diagnostics:
+            try:
+                self._diagnostics = DiagnosticRecorder(bar_ms)
+            except Exception:  # noqa: BLE001 - optional recorder construction
+                self._diagnostic_failure = "capture_failed"
         requested = len(bars_by_symbol)
         if marks is not None:
             bars_by_symbol = {symbol: bars_by_symbol[symbol] for symbol in marks.bars}
@@ -280,6 +305,8 @@ class Backtester:
                     # adjacent one: it would fill at a price from hours later. Drop it instead.
                     if self._pending.pop(sym, None) is not None:
                         self._skipped["stale_intent"] += 1
+                        if self._diagnostics is not None:
+                            self._capture(self._diagnostics.discard, sym)
                 self._last_open[sym] = t
 
             if marks is None:
@@ -294,14 +321,20 @@ class Backtester:
                 self._signals += 1
                 if sym in self._positions or sym in self._pending:
                     self._skipped["position_open"] += 1
+                    if self._diagnostics is not None:
+                        self._capture(self._diagnostics.reject_signal)
                 else:
                     reason = validate_trade_intent(
                         intent.direction, bar.close, intent.stop_loss, intent.take_profit, intent.max_bars,
                     )
                     if reason is not None:
                         self._skipped[reason] += 1
+                        if self._diagnostics is not None:
+                            self._capture(self._diagnostics.reject_signal)
                     else:
                         self._pending[sym] = intent
+                        if self._diagnostics is not None:
+                            self._capture(self._diagnostics.queue, sym, bar)
             equity_curve.append((bar_end, self._equity()))
 
         # End of data: close what is left at the last close; drop unfilled intents.
@@ -309,12 +342,14 @@ class Backtester:
             end = self._last_open[pos.symbol] + bar_ms
             event = self._close_event(END, pos.last_close) if marks is not None else None
             self._close(pos, pos.last_close, bar_end_ms=end, reason=END, event=event)
-        for _ in self._pending:
+        for sym in self._pending:
             self._skipped["no_next_bar"] += 1
+            if self._diagnostics is not None:
+                self._capture(self._diagnostics.discard, sym)
         if equity_curve:
             equity_curve[-1] = (equity_curve[-1][0], self._balance)
 
-        return BacktestResult(
+        result = BacktestResult(
             config=cfg,
             strategy_name=getattr(self.strategy, "name", type(self.strategy).__name__),
             trades=self._trades,
@@ -341,6 +376,17 @@ class Backtester:
             mark_excluded=marks.excluded if marks is not None else {},
             input_classification=input_classification,
         )
+        if self._diagnostic_failure is not None:
+            result.diagnostics = ReplayDiagnostics("unavailable", (self._diagnostic_failure,))
+        elif self._diagnostics is not None:
+            try:
+                common_grid = len({series[0].open_time_ms % bar_ms for series in bars_by_symbol.values() if series}) <= 1
+                result.diagnostics = self._diagnostics.finish(result, common_grid=common_grid)
+            except DiagnosticIntegrityError:
+                result.diagnostics = ReplayDiagnostics("unavailable", ("reconciliation_failed",))
+            except Exception:  # noqa: BLE001 - optional aggregation boundary
+                result.diagnostics = ReplayDiagnostics("unavailable", ("aggregation_failed",))
+        return result
 
     # ── helpers ─────────────────────────────────────────────────────────────
 
@@ -381,10 +427,14 @@ class Backtester:
             del self._pending[symbol]
             if symbol in self._positions:
                 self._skipped["position_open"] += 1
+                if self._diagnostics is not None:
+                    self._capture(self._diagnostics.discard, symbol, at_fill=True)
                 continue
             mark = marks.at(symbol, t, end - t)
             pos = self._open(symbol, bar, intent, t, sizing=(sizing_equity, margin))
             if pos is None:
+                if self._diagnostics is not None:
+                    self._capture(self._diagnostics.discard, symbol, at_fill=True)
                 continue
             hit = self._mark_liquidation(pos, bar, mark, at_open=True)
             adverse = min(0.0, self._unrealized(pos, bar.open))
@@ -397,10 +447,11 @@ class Backtester:
 
         # Entries above keep every carry and accepted fill reserved, even with a known exit.
         batch = carried + opened
-        for pos, _, _, hit in batch:
+        for pos, bar, _, hit in batch:
             pos.bars_held += 1
             if hit is not None:
-                self._close(pos, hit.reference, bar_end_ms=end, reason=hit.reason, event=hit)
+                self._close(pos, hit.reference, bar_end_ms=end, reason=hit.reason, event=hit,
+                            diagnostic_bar=bar, diagnostic_open=True)
         for pos, bar, mark, hit in batch:
             if hit is not None:
                 continue
@@ -412,7 +463,10 @@ class Backtester:
             if event is None and pos.max_bars is not None and pos.bars_held >= pos.max_bars:
                 event = self._close_event(EXPIRED, bar.close)
             if event is not None:
-                self._close(pos, event.reference, bar_end_ms=end, reason=event.reason, event=event)
+                self._close(pos, event.reference, bar_end_ms=end, reason=event.reason, event=event,
+                            diagnostic_bar=bar)
+            elif self._diagnostics is not None:
+                self._capture(self._diagnostics.hold, pos.symbol, bar)
 
     def _slipped(self, price: float, sign_of_trade: int) -> float:
         """Price moved against the trader by slippage. ``sign_of_trade`` is +1 for a buy fill, -1 for a sell."""
@@ -445,6 +499,8 @@ class Backtester:
             pos = self._open(sym, bar, intent, t)
             if pos is not None:
                 opened.append((pos, bar))
+            elif self._diagnostics is not None:
+                self._capture(self._diagnostics.discard, sym, at_fill=True)
         # Every entry of this bar is open at the bar's open, so each keeps its slot (and its margin)
         # until all of them are in. Exits inside the entry bar are processed only afterwards; otherwise
         # a position that stops out in its own bar would free a slot for the next intent of that bar.
@@ -492,6 +548,8 @@ class Backtester:
             rationale=intent.rationale, last_funding_ms=t, last_close=entry,
         )
         self._positions[sym] = pos
+        if self._diagnostics is not None:
+            self._capture(self._diagnostics.fill, sym, bar, sign, entry, stop, target, pos.max_bars, margin, fee, liq)
         return pos
 
     # ── one bar for one open position ───────────────────────────────────────
@@ -509,11 +567,13 @@ class Backtester:
         pos.last_funding_ms = bar_end
 
         if hit is not None:
-            price, reason, _gap_open = hit
-            self._close(pos, price, bar_end_ms=bar_end, reason=reason)
+            price, reason, gap_open = hit
+            self._close(pos, price, bar_end_ms=bar_end, reason=reason, diagnostic_bar=bar, diagnostic_open=gap_open)
             return
         if pos.max_bars is not None and pos.bars_held >= pos.max_bars:
-            self._close(pos, bar.close, bar_end_ms=bar_end, reason=EXPIRED)
+            self._close(pos, bar.close, bar_end_ms=bar_end, reason=EXPIRED, diagnostic_bar=bar)
+        elif self._diagnostics is not None:
+            self._capture(self._diagnostics.hold, pos.symbol, bar)
 
     def _charge_funding(self, pos: _Position, cutoff_ms: int, bar_close: float) -> None:
         mark_mode = self.config.liquidation_source == "mark"
@@ -536,7 +596,8 @@ class Backtester:
             pos.funding_paid += charge
             self._funding_counts[event.source.value] += 1
             self._funding_amounts[event.source.value] += charge
-            price_key = (PriceSource.SETTLEMENT_MARK if exact_price else PriceSource.ESTIMATED_BAR_CLOSE).value
+            price_source = PriceSource.SETTLEMENT_MARK if exact_price else PriceSource.ESTIMATED_BAR_CLOSE
+            price_key = price_source.value
             self._funding_price_counts[price_key] += 1
             self._funding_price_amounts[price_key] += charge
             if event.source is RateSource.ASSUMED:
@@ -545,6 +606,8 @@ class Backtester:
             else:
                 self._funding_actual += 1
                 self._funding_actual_amount += charge
+            if self._diagnostics is not None:
+                self._capture(self._diagnostics.fund, pos.symbol, event.source, price_source, charge)
 
     def _exit_level(self, pos: _Position, bar: Bar, entry_bar: bool) -> tuple[float, str, bool] | None:
         """(raw price, reason, filled_at_open) if the bar triggers an exit, with pessimistic ordering."""
@@ -636,6 +699,7 @@ class Backtester:
 
     def _close(
         self, pos: _Position, raw_price: float, *, bar_end_ms: int, reason: str, event: _Exit | None = None,
+        diagnostic_bar: Bar | None = None, diagnostic_open: bool = False,
     ) -> None:
         price, fee, gross, net = self._exit_cash(pos, raw_price, reason)
         # The entry fee and the funding were already taken from the balance; settle the rest now.
@@ -693,3 +757,5 @@ class Backtester:
                     stress_joint_net=self._exit_cash(pos, stressed, LIQUIDATED, fee_scale=1.5).net,
                 )
         self._trades.append(record)
+        if self._diagnostics is not None:
+            self._capture(self._diagnostics.close, record, raw_price, fee, diagnostic_bar, diagnostic_open)

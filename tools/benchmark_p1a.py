@@ -101,6 +101,11 @@ def _worker(checkout: Path, telemetry: Path, arguments: list[str]) -> int:
                  "_fingerprint_inputs", "publish_report"):
         measure(run_backtest, name)
     measure(backtest_report, "_hash_mark_rows")
+    if "--trade-diagnostics" in arguments:
+        from backtest.diagnostics import DiagnosticRecorder
+
+        measure(DiagnosticRecorder, "finish")
+        measure(backtest_report, "_write_diagnostics")
     start = time.perf_counter()
     sampler = threading.Thread(target=sample_rss)
     sampler.start()
