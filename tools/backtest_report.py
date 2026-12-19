@@ -293,14 +293,14 @@ def _publish_diagnostics(
     installed: list[Path] = []
     try:
         assert result is not None
-        optional = stage / "diagnostics"
-        optional.mkdir()
-        files = _write_diagnostics(optional, diagnostics, result.config.timeframe)
-        artifacts = {name: _artifact_entry(optional / name) for name in files}
-        for name in files:
-            destination = out / name
-            (optional / name).rename(destination)
-            installed.append(destination)
+        with TemporaryDirectory(prefix="diagnostics-", dir=stage) as directory:
+            optional = Path(directory)
+            files = _write_diagnostics(optional, diagnostics, result.config.timeframe)
+            artifacts = {name: _artifact_entry(optional / name) for name in files}
+            for name in files:
+                destination = out / name
+                (optional / name).rename(destination)
+                installed.append(destination)
     except Exception:  # noqa: BLE001 - optional publication boundary
         for path in installed:
             with suppress(OSError):

@@ -313,7 +313,7 @@ def test_t11_direct_input_is_frozen_before_callback_mutation():
     assert result.equity_curve[-1][1] == pytest.approx(958.20)
 
 
-@pytest.mark.parametrize("scenario", ["A23", "A24", "A29", "A30", "T4-strict-funding-cohort"])
+@pytest.mark.parametrize("scenario", ["A23", "A24", "A29", "A30", "T4-strict-funding-cohort", "P1B-pinned"])
 async def test_mark_report_scenarios(tmp_path, monkeypatch, scenario):
     from csv import DictReader
 
@@ -416,6 +416,11 @@ async def test_mark_report_scenarios(tmp_path, monkeypatch, scenario):
         assert manifest["outcome"]["reason"] == "insufficient_mark_coverage"
         assert manifest["research_scope"]["candle_qualified_symbols"] == ["A", "B"]
         assert manifest["research_scope"]["replayed_symbols"] == [] and not manifest["artifacts"]
+        rejected, report = await execute("diagnostics-rejected", 2, "--trade-diagnostics")
+        assert report["outcome"] == manifest["outcome"]
+        assert report["trade_diagnostics"]["status"] == "rejected"
+        assert report["trade_diagnostics"]["reasons"] == ["base_replay_rejected"]
+        assert list(rejected.iterdir()) == [rejected / "manifest.json"]
         return
 
     await pin("intake")
@@ -423,6 +428,25 @@ async def test_mark_report_scenarios(tmp_path, monkeypatch, scenario):
     (trade,) = list(DictReader((out / "trades.csv").read_text(encoding="utf-8").splitlines()))
     metrics = json.loads((out / "metrics.json").read_text(encoding="utf-8"))
     assert trade["symbol"] == "A" and float(trade["quantity"]) == pytest.approx(2)
+    if scenario == "P1B-pinned":
+        with monkeypatch.context() as patch:
+            patch.setattr(cli.EmaCrossStrategy, "on_bar", forbidden)
+            intake_path, intake = await execute("diagnostics-intake", 0, "--intake", "--trade-diagnostics")
+        assert intake["outcome"] == "intake_only"
+        assert "trade_diagnostics" not in intake
+        assert not intake["artifacts"]
+        assert list(intake_path.iterdir()) == [intake_path / "manifest.json"]
+        enabled_path, enabled = await execute("diagnostics-enabled", 0, "--trade-diagnostics")
+        assert enabled["schema_version"] == manifest["schema_version"] == 3
+        assert enabled["dataset_pins_matched"] is True
+        for key in ("configuration_sha256", "research_scope_sha256", "intake_scope_sha256", "inputs_sha256"):
+            assert enabled[key] == manifest[key]
+        for key in manifest["artifacts"]:
+            assert (enabled_path / key).read_bytes() == (out / key).read_bytes()
+            assert enabled["artifacts"][key] == manifest["artifacts"][key]
+        assert enabled["trade_diagnostics"]["status"] == "complete"
+        assert enabled["trade_diagnostics"]["rows"] == 1
+        return
     if scenario == "A24":
         scope = manifest["research_scope"]
         assert scope["candle_qualified_symbols"] == ["A", "B"] and scope["replayed_symbols"] == ["A"]

@@ -1,5 +1,7 @@
 """Approved W06 numerical fixtures and optional observer regressions."""
 
+import csv
+import json
 from dataclasses import replace
 from functools import partial
 
@@ -20,6 +22,8 @@ from shared.models import Direction
 from strategy.base import TradeIntent
 from strategy.validate import validate_entry_prices
 from tests.test_backtest_mark_liquidation import H, Scripted, candle
+from tools.backtest_report import publish_report
+from tools.run_backtest import build_parser, run
 
 CONFIG = BacktestConfig(
     initial_equity=1000, risk_per_trade=.01, leverage=4, taker_fee=0, maker_fee=0, slippage=0,
@@ -434,6 +438,19 @@ def test_n18_a37_does_not_read_later_ranges_for_opening_size(low):
     assert row["quantity"] == pytest.approx(1.99860)
 
 
+def test_n17_trade_ranked_entries_keep_one_allocation_for_the_opening_batch():
+    trade = {s: [candle(0), candle(1, 100, 110, 69, 100), candle(2)] for s in ("A", "B")}
+    orders = {(s, 0): TradeIntent(Direction.LONG, 65, 120, 10, confidence=rank)
+              for s, rank in (("A", 2), ("B", 1))}
+    args = {"leverage": 3, "max_positions": 1, "risk_per_trade": .07, "taker_fee": .001, "liquidation_fee": .01}
+    result = _run(trade, orders, **args)
+    assert replace(result, diagnostics=None) == _run(trade, orders, capture=False, **args)
+    (row,) = _rows(result)
+    assert _values(row, "symbol", "exit_reason", "allocation_release_ms") == ("A", "LIQUIDATED", 2 * H)
+    assert result.skipped == {"max_positions": 1}
+    assert _summary(result)["opportunities"]["rejected_at_fill"] == 1
+
+
 @pytest.mark.parametrize(("method", "exception", "reason"), [
     ("hold", RuntimeError, "capture_failed"),
     ("finish", RuntimeError, "aggregation_failed"),
@@ -461,7 +478,7 @@ def test_b03_failure_isolation_and_repeated_runs(monkeypatch, method, exception,
     assert _summary(end) == _summary(initial)
 
 
-def test_n16_b04_empty_absent_and_rejected_are_distinct():
+def test_n16_b04_empty_absent_and_rejected_are_distinct(tmp_path):
     bars = {"A": [candle(0), candle(1)]}
     filled_window = _run(bars, {})
     assert _rows(filled_window) == []
@@ -475,6 +492,44 @@ def test_n16_b04_empty_absent_and_rejected_are_distinct():
     too_short = _run(bars, {}, mode="mark", marks={})
     assert too_short.diagnostics is not None
     assert (too_short.diagnostics.status, too_short.diagnostics.reasons) == ("rejected", ("base_replay_rejected",))
+    for case in (filled_window, whole_warmup, too_short):
+        diagnostics = case.diagnostics
+        assert diagnostics is not None
+        folder = tmp_path / diagnostics.status
+        folder.mkdir()
+        publish_report(folder, {"schema_version": 3}, case if not case.insufficient_data else None,
+                       {"coverage": {}}, diagnostics=diagnostics)
+        doc = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        assert doc["trade_diagnostics"]["status"] == diagnostics.status
+        if diagnostics.status == "complete":
+            with (folder / "trade_diagnostics.csv").open(encoding="utf-8", newline="") as stream:
+                assert list(csv.reader(stream)) == [list(CSV_FIELDS)]
+        else:
+            assert "trade_diagnostics.csv" not in doc["artifacts"] and "diagnostics.json" not in doc["artifacts"]
+
+
+def test_b04_partial_publication_keeps_known_finances_and_empty_affected_fields(tmp_path):
+    bars = {"A": [candle(0), candle(1, 100, 95, 94, 100)]}
+    result = _run(bars, {("A", 0): TradeIntent(Direction.LONG, 90, 140, 3)})
+    publish_report(tmp_path, {"schema_version": 3}, result, {"coverage": {}}, diagnostics=result.diagnostics)
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    (row,) = csv.DictReader((tmp_path / "trade_diagnostics.csv").read_text(encoding="utf-8").splitlines())
+    summary = json.loads((tmp_path / "diagnostics.json").read_text(encoding="utf-8"))
+    assert manifest["trade_diagnostics"]["reasons"] == ["invalid_trade_observation"]
+    assert manifest["trade_diagnostics"]["status"] == summary["status"] == "partial"
+    assert _values(row, "mfe_price_lo", "mae_first_elapsed_ms_hi", "held_close_return_1") == ("", "", "")
+    assert summary["support"]["unavailable_paths"] == 1
+    assert summary["portfolio"]["net_usdt"] == 0
+
+
+async def test_cli_diagnostics_require_an_output_directory_before_replay(monkeypatch):
+    def forbidden():
+        pytest.fail("CLI continued to database setup without a diagnostics output directory")
+
+    monkeypatch.setattr("tools.run_backtest.get_config", forbidden)
+    arguments = build_parser().parse_args(["--start", "2025-01-01", "--liquidation-source", "trade",
+                                          "--trade-diagnostics"])
+    assert await run(arguments) == 1
 
 
 def test_n19_interim_equity_is_separate_from_terminal_ledger():

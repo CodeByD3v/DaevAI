@@ -663,7 +663,7 @@ def _summarize(result: BacktestResult, recorder: DiagnosticRecorder, common_grid
     status = "partial" if reasons else "complete"
     sorted_reasons = tuple(sorted(reasons))
     summary = {
-        "schema_version": 1, "status": status, "reasons": sorted_reasons, "policy": POLICY,
+        "schema_version": 1, "status": status, "reasons": sorted_reasons, "policy": dict(POLICY),
         "support": portfolio["support"],
         "opportunities": {
             "emitted": result.signals, "filled": len(rows), "unfilled": sum(result.skipped.values()),
