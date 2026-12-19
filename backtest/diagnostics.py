@@ -6,7 +6,8 @@ import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from math import fsum, isclose, isfinite
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -55,7 +56,7 @@ def _rate_bounds(net: float, capital: Bounds | None) -> tuple[float | None, floa
 
 
 def _valid_bar(bar: Bar) -> bool:
-    return 0 < bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high and isfinite(bar.high)
+    return 0 < bar.low <= bar.open <= bar.high and bar.low <= bar.close <= bar.high and isfinite(bar.high)
 
 
 def _close_enough(a: float, b: float) -> bool:
