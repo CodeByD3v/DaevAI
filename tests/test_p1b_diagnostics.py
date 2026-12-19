@@ -275,6 +275,22 @@ def test_n12_overlap_and_n13_unsupported_allocation_grid():
     assert _summary(other)["support"]["reservation_supported"] == 0
 
 
+def test_n13_unobserved_exit_clock_retains_financial_attribution():
+    observer = DiagnosticRecorder(H)
+    observer.queue("A", candle(0))
+    observer.fill("A", candle(1), 1, 100, 95, None, None, 50, 0, 70)
+    trade = TradeRecord("A", "LONG", H, 2 * H, 100, 95, 2, -10, 0, 0, -10, 10, -1, 1, "STOP")
+    observer.close(trade, 95, 0, None, False)
+    result = _finish(observer, [trade], end=2)
+    (row,) = _rows(result)
+    assert _values(row, "exit_clock", "trigger_kind", "held_hours", "net_per_held_margin_hour_lo", "net_usdt") == (
+        "unavailable", None, None, None, -10,
+    )
+    summary = _summary(result)
+    assert summary["support"]["unavailable_exit_clock"] == 1
+    assert _values(summary["portfolio"], "held_margin_hours_lo", "time_in_market_pct_hi", "net_usdt") == (None, None, -10)
+
+
 def test_n14_bad_observations_and_continuity_before_callbacks():
     trade = {"A": [candle(0), candle(1, 100, 95, 94, 100), candle(2)]}
     orders = {("A", 0): TradeIntent(Direction.LONG, 90, 140, 4)}
@@ -398,6 +414,24 @@ def test_n17_n18_liquidation_opening_and_adverse_trade_reference(mode):
         assert (record.stress_price_only_net, record.stress_cost_only_net, record.stress_joint_net) == pytest.approx(
             (-61.6, -42.6, -62.3),
         )
+
+
+@pytest.mark.parametrize("low", [95, 89])
+def test_n18_a37_does_not_read_later_ranges_for_opening_size(low):
+    trade = {"A": [candle(0), candle(1), candle(2, 100, 105, low, 100), candle(3)],
+             "B": [candle(i) for i in range(4)]}
+    marks = {s: [candle(i) for i in range(4)] for s in trade}
+    funding = FundingSchedule(0, stored={
+        "A": [Settlement(2 * H + 60_000, .01 if low == 89 else 0, RateSource.EXACT_SETTLEMENT, 100)],
+    })
+    orders = {("A", 0): TradeIntent(Direction.LONG, 90, 120, 10),
+              ("B", H): TradeIntent(Direction.LONG, 65, 120, 10)}
+    args = {"mode": "mark", "marks": marks, "funding": funding, "leverage": 3,
+            "risk_per_trade": .07, "taker_fee": .001, "liquidation_fee": .01}
+    result = _run(trade, orders, **args)
+    assert replace(result, diagnostics=None) == _run(trade, orders, capture=False, **args)
+    row = next(row for row in _rows(result) if row["symbol"] == "B")
+    assert row["quantity"] == pytest.approx(1.99860)
 
 
 @pytest.mark.parametrize(("method", "exception", "reason"), [

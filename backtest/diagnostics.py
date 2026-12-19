@@ -55,6 +55,10 @@ def _rate_bounds(net: float, capital: Bounds | None) -> tuple[float | None, floa
     return (min(low, high), max(low, high)) if isfinite(low) and isfinite(high) else (None, None)
 
 
+def _percentage(numerator: int | None, denominator: int) -> float | None:
+    return None if numerator is None else 100 * numerator / denominator
+
+
 def _valid_bar(bar: Bar) -> bool:
     return 0 < bar.low <= bar.open <= bar.high and bar.low <= bar.close <= bar.high and isfinite(bar.high)
 
@@ -195,10 +199,10 @@ class _ExitEvidence:
     reference: float
     fee: float
     clock: str
-    lo: int
-    hi: int
+    lo: int | None
+    hi: int | None
     source: str
-    kind: str
+    kind: str | None
     reference_kind: str
     threshold: float | None
     observation: float | None
@@ -210,23 +214,33 @@ def _exit_evidence(
     reason = trade.exit_reason
     threshold = {"STOP": entry.stop, "TARGET": entry.target, "LIQUIDATED": entry.liquidation_level}.get(reason)
     close = reason in ("EXPIRED", "END")
+    lo: int | None
+    hi: int | None
     if trade.exit_boundary_ms is not None:
         lo = hi = trade.exit_boundary_ms
     elif trade.exit_interval_start_ms is not None and trade.exit_interval_end_ms is not None:
         lo, hi = trade.exit_interval_start_ms, trade.exit_interval_end_ms
-    elif close:
+    elif reason == "END":
+        # END receives the selected symbol's final close boundary from the engine.
         lo = hi = trade.exit_time_ms
+    elif bar is None:
+        lo = hi = None
+    elif close:
+        lo = hi = bar.open_time_ms + bar_ms
     elif opening:
-        lo = hi = trade.exit_time_ms - bar_ms
+        lo = hi = bar.open_time_ms
     else:
-        lo, hi = trade.exit_time_ms - bar_ms, trade.exit_time_ms
-    clock = "modeled_close" if close else "modeled_open" if lo == hi else "inferred_intrabar"
+        lo, hi = bar.open_time_ms, bar.open_time_ms + bar_ms
+    clock = "unavailable" if lo is None else "modeled_close" if close else (
+        "modeled_open" if lo == hi else "inferred_intrabar"
+    )
     kind = trade.trigger_kind or {
         "modeled_close": "bar_close", "modeled_open": "open_observation", "inferred_intrabar": "intrabar_barrier",
+        "unavailable": None,
     }[clock]
     source = trade.trigger_source or "trade"
     observation: float | None
-    if close:
+    if close and clock != "unavailable":
         observation = reference
     elif source == "mark":
         observation = trade.trigger_price if clock == "modeled_open" else trade.confirming_mark_extreme
@@ -263,7 +277,9 @@ class TradeDiagnostic:
     exit_slippage: float | None
 
     @property
-    def held(self) -> Bounds:
+    def held(self) -> Bounds | None:
+        if self.exit.lo is None or self.exit.hi is None:
+            return None
         return ((self.exit.lo - self.trade.entry_time_ms) / HOUR_MS,
                 (self.exit.hi - self.trade.entry_time_ms) / HOUR_MS)
 
@@ -310,14 +326,16 @@ class TradeDiagnostic:
         for count, amount in zip(counts, amounts, strict=True):
             yield count
             yield amount
-        hours_lo, hours_hi = self.held
-        margin_hours = entry.margin * hours_lo, entry.margin * hours_hi
+        hours = self.held
+        hours_lo, hours_hi = (None, None) if hours is None else hours
+        margin_hours = None if hours is None else (entry.margin * hours[0], entry.margin * hours[1])
         notional = trade.entry_price * trade.quantity
         yield from (
             exit_.clock, exit_.lo, exit_.hi, hours_lo if hours_lo == hours_hi else None, hours_lo, hours_hi,
             trade.entry_time_ms, self.reservation_release_ms, self.reservation,
             "modeled_grid" if self.reservation_release_ms is not None else "unavailable",
-            self.reserved_margin_hours, *margin_hours, notional * hours_lo, notional * hours_hi,
+            self.reserved_margin_hours, *((None, None) if margin_hours is None else margin_hours),
+            None if hours_lo is None else notional * hours_lo, None if hours_hi is None else notional * hours_hi,
             _ratio(trade.net_pnl, self.reserved_margin_hours), *_rate_bounds(trade.net_pnl, margin_hours),
             path.status, path.reason or None, path.bar_ms, path.full_bars, path.partial_exit_bar,
         )
@@ -409,9 +427,12 @@ class DiagnosticRecorder:
         exit_ = _exit_evidence(trade, entry, bar, self.bar_ms, reference, fee, opening)
         if exit_.clock != "modeled_open" and bar is not None:
             path.observe(bar, partial=exit_.clock == "inferred_intrabar")
-        path.finish(exit_.hi)
-        if not trade.entry_time_ms <= exit_.lo <= exit_.hi <= trade.exit_time_ms:
+        if exit_.lo is None or exit_.hi is None:
+            path.reason = "unsupported_exit_clock"
+        elif not trade.entry_time_ms <= exit_.lo <= exit_.hi <= trade.exit_time_ms:
             raise DiagnosticIntegrityError("invalid diagnostic exit clock")
+        else:
+            path.finish(exit_.hi)
         if trade.entry_time_ms != entry.signal.open_time_ms + self.bar_ms:
             raise DiagnosticIntegrityError("diagnostic decision is not on the adjacent bar")
 
@@ -468,9 +489,9 @@ def _support(rows: Sequence[TradeDiagnostic]) -> dict[str, object]:
     return {
         "trades": len(rows),
         "accounting_verified": sum(r.accounting_status == "verified" for r in rows),
-        "known_exit_clock": sum(r.exit.lo == r.exit.hi for r in rows),
+        "known_exit_clock": sum(r.exit.lo is not None and r.exit.lo == r.exit.hi for r in rows),
         "bounded_exit_clock": sum(r.exit.lo != r.exit.hi for r in rows),
-        "unavailable_exit_clock": 0,
+        "unavailable_exit_clock": sum(r.exit.lo is None for r in rows),
         "complete_paths": sum(r.active.path.status == "complete" for r in rows),
         "bounded_paths": sum(r.active.path.status == "bounded_intrabar" for r in rows),
         "zero_duration_paths": sum(r.active.path.status == "zero_duration" for r in rows),
@@ -490,8 +511,13 @@ def _totals(rows: Sequence[TradeDiagnostic]) -> dict[str, object]:
     turnover = fsum(r.trade.quantity * (r.trade.entry_price + r.trade.exit_price) for r in rows)
     reserved = _sum_optional(r.reserved_margin_hours for r in rows)
     holding_lo = holding_hi = margin_lo = margin_hi = notional_lo = notional_hi = 0.0
+    holding_supported = True
     for row in rows:
-        lo, hi = row.held
+        held = row.held
+        if held is None:
+            holding_supported = False
+            break
+        lo, hi = held
         margin = row.active.entry.margin
         notional = row.trade.quantity * row.trade.entry_price
         holding_lo += lo
@@ -500,7 +526,7 @@ def _totals(rows: Sequence[TradeDiagnostic]) -> dict[str, object]:
         margin_hi += hi * margin
         notional_lo += lo * notional
         notional_hi += hi * notional
-    exposure_rate_lo, exposure_rate_hi = _rate_bounds(net, (margin_lo, margin_hi))
+    exposure_rate_lo, exposure_rate_hi = _rate_bounds(net, (margin_lo, margin_hi) if holding_supported else None)
     return {
         "trades": len(rows), "wins": sum(r.trade.net_pnl > 0 for r in rows),
         "raw_gross_usdt": fsum(r.raw_gross for r in rows),
@@ -516,20 +542,28 @@ def _totals(rows: Sequence[TradeDiagnostic]) -> dict[str, object]:
         "risk_weighted_net_r": _ratio(net, risk),
         "mean_net_r": fsum(r.trade.r_multiple for r in rows) / len(rows) if rows and risk is not None else None,
         "reservation_hours": _sum_optional(r.reservation for r in rows),
-        "reserved_margin_hours": reserved, "held_hours_lo": holding_lo, "held_hours_hi": holding_hi,
-        "held_margin_hours_lo": margin_lo, "held_margin_hours_hi": margin_hi,
-        "entry_notional_hours_lo": notional_lo, "entry_notional_hours_hi": notional_hi,
+        "reserved_margin_hours": reserved, "held_hours_lo": holding_lo if holding_supported else None,
+        "held_hours_hi": holding_hi if holding_supported else None,
+        "held_margin_hours_lo": margin_lo if holding_supported else None,
+        "held_margin_hours_hi": margin_hi if holding_supported else None,
+        "entry_notional_hours_lo": notional_lo if holding_supported else None,
+        "entry_notional_hours_hi": notional_hi if holding_supported else None,
         "net_per_reserved_margin_hour": _ratio(net, reserved),
         "net_per_held_margin_hour_lo": exposure_rate_lo, "net_per_held_margin_hour_hi": exposure_rate_hi,
         "support": _support(rows),
     }
 
 
-def _union_duration(rows: Sequence[TradeDiagnostic], *, upper: bool) -> int:
-    spans = sorted((r.trade.entry_time_ms, r.exit.hi if upper else r.exit.lo) for r in rows)
+def _union_duration(rows: Sequence[TradeDiagnostic], *, upper: bool) -> int | None:
+    spans = []
+    for row in rows:
+        stop = row.exit.hi if upper else row.exit.lo
+        if stop is None:
+            return None
+        spans.append((row.trade.entry_time_ms, stop))
     covered = 0
     end: int | None = None
-    for start, stop in spans:
+    for start, stop in sorted(spans):
         if end is None or stop > end:
             covered += stop - (start if end is None else max(end, start))
             end = stop
@@ -605,7 +639,8 @@ def _summarize(result: BacktestResult, recorder: DiagnosticRecorder, common_grid
     assert reserved is None or isinstance(reserved, (int, float))
     assert duration is None or isinstance(duration, (int, float))
     held_lo, held_hi = portfolio["held_hours_lo"], portfolio["held_hours_hi"]
-    assert isinstance(held_lo, (int, float)) and isinstance(held_hi, (int, float))
+    assert held_lo is None or isinstance(held_lo, (int, float))
+    assert held_hi is None or isinstance(held_hi, (int, float))
     actual_change = final - initial
     residual = actual_change - net
     tolerance = max(ABS_TOLERANCE, REL_TOLERANCE * max(1, abs(initial), abs(final), fsum(abs(r.trade.net_pnl) for r in rows)))
@@ -618,10 +653,11 @@ def _summarize(result: BacktestResult, recorder: DiagnosticRecorder, common_grid
         "average_reserved_margin_usdt": _ratio(reserved, window_hours),
         "peak_reserved_margin_usdt": peak_margin,
         "reserved_margin_vs_initial_equity_pct": _ratio(None if reserved is None else 100 * reserved, initial * window_hours),
-        "time_in_market_pct_lo": 100 * _union_duration(rows, upper=False) / window_ms,
-        "time_in_market_pct_hi": 100 * _union_duration(rows, upper=True) / window_ms,
-        "average_concurrent_exposure_lo": held_lo / window_hours,
-        "average_concurrent_exposure_hi": held_hi / window_hours, "turnover_over_initial_equity": _ratio(turnover, initial),
+        "time_in_market_pct_lo": _percentage(_union_duration(rows, upper=False), window_ms),
+        "time_in_market_pct_hi": _percentage(_union_duration(rows, upper=True), window_ms),
+        "average_concurrent_exposure_lo": _ratio(held_lo, window_hours),
+        "average_concurrent_exposure_hi": _ratio(held_hi, window_hours),
+        "turnover_over_initial_equity": _ratio(turnover, initial),
         "peak_occupied_slots": peak_slots,
     })
     status = "partial" if reasons else "complete"
