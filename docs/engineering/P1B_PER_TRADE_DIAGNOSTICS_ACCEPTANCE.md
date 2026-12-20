@@ -7,8 +7,9 @@ The branch is for independent review. The funding, venue, economic and deploymen
 
 Audited main is `29dcc2cf5c4d47907beff27272e88927776b67eb`. Owner decisions D1–D5 and clarifications B01–B04 are
 recorded in the specification pinned before application work at `fcdf94fe1bc4f4bf4e2a56d97bb2ccf49db52337`.
-The performance checkout is `8c092aa9ead6b6c0158380c721ae926d885c3d31`. Subsequent changes are confined
-to documentation, evidence and restart support in the benchmark harness. [Approved specification](P1B_PER_TRADE_DIAGNOSTICS_SPECIFICATION.md)
+The performance checkout for the initial review submission was `8c092aa9ead6b6c0158380c721ae926d885c3d31`.
+Changes between that checkout and initial PR head `50f75960f4becf65578df81d2383cafcd5588219` covered
+documentation, evidence and restart support in the benchmark harness. [Approved specification](P1B_PER_TRADE_DIAGNOSTICS_SPECIFICATION.md)
 
 The CLI retains manifest version 3. `--trade-diagnostics` with `--out` enables version 1 sidecars for a completed
 replay. The in-memory API exposes the same observer through `Backtester.run(capture_diagnostics=True)`. Intake
@@ -134,6 +135,57 @@ approved state and uncompressed output limits at the tested workload.
 | Limit | 512 | 2,048 | 2,048 | 31,768,576 |
 
 All high-churn limits passed. [Raw high-churn evidence](evidence/p1b_high_churn.json)
+
+## Independent review follow-up
+
+The R01 and R02 regressions reproduced both findings at draft PR #24 head
+`50f75960f4becf65578df81d2383cafcd5588219`. The tested fix revision is
+`6fbd5d6e6ddffc95fd037ee2fedd3381a681673e`. [Requirement traceability](P1B_PER_TRADE_DIAGNOSTICS_TRACEABILITY.md#independent-review-of-pr-24)
+
+- **R01.** In both modes, fault injection at aggregation and reconciliation confirms that the failed observer
+  is released before the replay returns. A weak reference confirms the recorder is gone before the engine is
+  reused. The faulted execution retains the capture-disabled base bytes. Both disabled and enabled replays
+  then succeed on the same engine.
+- **R02.** The long with quantity 2 and candle high `1e308` still books a target exit at 140 and 80 USDT net.
+  Its measured MFE price interval remains [6, `1e308`]. The lower cash and R values remain 12 and 1.2.
+  The upper cash and R endpoints are unavailable and counted separately in the portfolio and group support.
+  A separate fixture overflows only R and preserves the finite upper cash endpoint. Both replay modes publish
+  deterministic partial sidecars with finite numbers and the same base artifacts.
+
+The 2026-12-20 standard run passed 926 tests with 24 opt-in skips in 59.21 seconds. PostgreSQL 18.6
+at Alembic head `d7e2b4f9a601` passed 950 tests with zero skips in 79.73 seconds. All four frozen projections
+passed in a dedicated run on the fix revision, reproducing the audited main hashes for trade and mark with
+capture on and off. Ruff, MyPy across 144 source files and Git whitespace checks passed.
+
+Each high-turnover rerun completed 20,000 trades and selected 40,000 funding events. Retained bytes per
+open position and pending intent were 1,103.3 and 83.2 in both modes. Completed trade bytes including
+reduction scratch were 1,580.51 for trade and 1,548.56 for mark. Combined sidecar sizes were 16,929,906
+and 16,909,906 bytes respectively. Both controls met all approved limits. [Review high-churn measurements](evidence/p1b_review_high_churn.json)
+
+The full resource rerun used the same audited main, synthetic pins and disposable PostgreSQL workload as
+the initial acceptance. It scored five fresh workers per mode, shape and variant after warm-up. All six
+workloads reproduced the original sidecar bytes, and audited main and the review revision matched base
+artifacts, input and scope digests, loaded rows and SQL query counts. Trade mode continued to issue zero mark
+queries. [Review matrix](evidence/p1b_review_benchmark_matrix.json)
+
+| Shape and mode | Main median (s) | Off median (s) | On median (s) | Off peak RSS delta (MiB) | On peak RSS delta (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small trade | 0.771 | 0.768 | 0.881 | +0.02 | +0.02 |
+| Small mark | 0.938 | 0.921 | 0.978 | +0.43 | +0.37 |
+| Representative trade | 40.79 | 39.47 | 40.40 | −0.10 | −1.41 |
+| Representative mark | 57.55 | 54.81 | 50.46 | +1.37 | +0.30 |
+| Stress trade | 49.75 | 52.19 | 52.46 | +0.64 | +2.21 |
+| Stress mark | 73.19 | 72.75 | 72.26 | +1.44 | −0.55 |
+
+All enabled timing, scored peak RSS and artifact limits passed. The disabled stress trade median was 4.90%
+above audited main, exceeding the 3% gate in this matrix. Loading and funding reads were among the stages
+with more time in the disabled samples, despite identical query and row counts.
+
+The isolated stress trade repeat used the same checkouts, synthetic pins, warm-up and five fresh measured
+workers per variant. It passed all four gates. Median wall time was 55.33 seconds for audited main, 55.29 for
+diagnostics off (0.07% below main) and 53.80 for diagnostics on. Peak RSS deltas were −0.66 MiB off and
+−1.18 MiB on. Both timing sets are retained. The 3% disabled gate passed on the repeat, with a first-pass
+overage under the same inputs and revisions. [Isolated stress trade repeat](evidence/p1b_review_stress_trade_repeat.json)
 
 ## Outstanding limitations and findings
 

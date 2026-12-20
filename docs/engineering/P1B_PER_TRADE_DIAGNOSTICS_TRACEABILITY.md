@@ -57,3 +57,12 @@ Executable entry points are linked below. Run status and resource evidence are r
 | B02, selected trigger versus execution | `test_b02_chosen_trade_trigger_threshold_observation_and_prices` distinguishes gap target, gap stop and inferred stop across both modes, including slipped execution. N07 and N17–N18 cover mark opening and mark/trade adverse references. N13 covers missing timing and supporting price. |
 | B03, failure isolation and reset | `test_b03_failure_isolation_and_repeated_runs` injects capture, aggregation and reconciliation faults, compares booked results and reruns the same engine. `test_b03_optional_publication_failure_preserves_artifact_bytes` injects serialization, checksum and second-install faults, and verifies preserved base bytes and unavailable status. |
 | B04, JSON status and nullability | N13, N14, N16, N20, `test_b04_partial_publication_keeps_known_finances_and_empty_affected_fields` and `test_cli_diagnostics_require_an_output_directory_before_replay` cover opt-in field shapes, valid zero, absent observations, partial, rejected, diagnostic integrity failure and intake-only. The real bound intake uses the flag while forbidding strategy callbacks. |
+
+## Independent review of PR #24
+
+| ID | Retained assertion | Verified outcome |
+| --- | --- | --- |
+| R01 | `test_b03_failure_isolation_and_repeated_runs` in trade and mark modes | Injects capture, aggregation, trade reconciliation and portfolio reconciliation failures. The failed observer is released before any further replay. The unavailable report retains the base artifact bytes. Subsequent disabled and enabled runs on the same engine reproduce their prior results. |
+| R02 | `test_r02_nonfinite_excursion_bounds_are_partial_and_serialize` in trade and mark modes | The `1e308` candle leaves an 80 USDT booked target profit. The finite lower cash and R bounds, observed price bounds, adverse excursion and held close remain available. The affected upper endpoints are empty and counted in portfolio and group support. A separate case overflows R alone and retains finite cash. Both cases publish deterministic, finite partial sidecars. |
+
+The tests reproduced both findings at `50f75960f4becf65578df81d2383cafcd5588219`. The [review verification record](P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md#independent-review-follow-up) gives the tested fix revision and rerun results.

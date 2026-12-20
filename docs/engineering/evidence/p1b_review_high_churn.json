@@ -1,0 +1,44 @@
+{
+  "trade": {
+    "trades": 20000,
+    "selected_funding_events": 40000,
+    "peak_sampled_open_positions": 10,
+    "peak_sampled_pending": 10,
+    "retained_bytes_per_open_position": 1103.3,
+    "retained_bytes_per_pending": 83.2,
+    "retained_completed_bytes": 27893132,
+    "reduction_peak_bytes": 3717052,
+    "allowance_including_scratch_bytes_per_trade": 1580.5092,
+    "sidecar_bytes": {
+      "trade_diagnostics.csv": 16903502,
+      "diagnostics.json": 26404
+    },
+    "checks": {
+      "pending": true,
+      "open": true,
+      "completed_and_scratch": true,
+      "artifacts": true
+    }
+  },
+  "mark": {
+    "trades": 20000,
+    "selected_funding_events": 40000,
+    "peak_sampled_open_positions": 10,
+    "peak_sampled_pending": 10,
+    "retained_bytes_per_open_position": 1103.3,
+    "retained_bytes_per_pending": 83.2,
+    "retained_completed_bytes": 27259052,
+    "reduction_peak_bytes": 3712096,
+    "allowance_including_scratch_bytes_per_trade": 1548.5574,
+    "sidecar_bytes": {
+      "trade_diagnostics.csv": 16883502,
+      "diagnostics.json": 26404
+    },
+    "checks": {
+      "pending": true,
+      "open": true,
+      "completed_and_scratch": true,
+      "artifacts": true
+    }
+  }
+}
