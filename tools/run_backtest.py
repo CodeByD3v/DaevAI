@@ -37,6 +37,7 @@ from backtest.data import (
     load_research_bars,
     load_research_marks,
 )
+from backtest.diagnostics import ReplayDiagnostics
 from backtest.engine import Backtester, funding_qualification
 from backtest.funding import FundingSchedule
 from backtest.mark import MarkHistoryError
@@ -229,6 +230,10 @@ def _schedule(config: BacktestConfig, history: FundingHistory) -> FundingSchedul
 async def run(args: argparse.Namespace) -> int:
     started_at = datetime.now(UTC)
     out = Path(args.out) if args.out else None
+    capture = getattr(args, "trade_diagnostics", False) and not args.intake
+    if capture and out is None:
+        print("--trade-diagnostics requires --out.", file=sys.stderr)
+        return 1
     if out is not None:
         try:
             out.mkdir(parents=True)
@@ -360,6 +365,7 @@ async def run(args: argparse.Namespace) -> int:
         try:
             result, metrics = _replay(
                 config, strategy, window, inputs, inputs.funding, funding, classification, scope_funding,
+                capture_diagnostics=capture,
             )
         except MarkHistoryError as exc:
             print(str(exc), file=sys.stderr)
@@ -380,7 +386,15 @@ async def run(args: argparse.Namespace) -> int:
             input_sha256=content_sha, intake_scope_sha256=scope_sha, pins_matched=pins_matched,
         )
         publish_result = result if exit_code == 0 or config.liquidation_source == "trade" else None
-        publish_report(out, manifest, publish_result, metrics)
+        diagnostics = None
+        if capture:
+            if exit_code:
+                diagnostics = ReplayDiagnostics("rejected", ("base_replay_rejected",))
+            elif result is not None:
+                diagnostics = result.diagnostics
+            if diagnostics is None:
+                diagnostics = ReplayDiagnostics("unavailable", ("no_executable_observations",))
+        publish_report(out, manifest, publish_result, metrics, diagnostics=diagnostics)
         print(f"\nWrote manifest.json to {out}")
     return exit_code
 
@@ -389,6 +403,7 @@ def _replay(
     config: BacktestConfig, strategy: EmaCrossStrategy, window: ResearchWindow, inputs: ResearchInputs,
     history: FundingHistory, funding: FundingSchedule, classification: str,
     funding_scope: tuple[dict[str, dict[str, object]], dict[str, str]] | None,
+    *, capture_diagnostics: bool = False,
 ) -> tuple[BacktestResult, dict[str, object]]:
     selection = inputs.selection
     research = inputs.candles
@@ -398,11 +413,17 @@ def _replay(
     engine = Backtester(config, strategy, funding)
     if config.liquidation_source == "mark":
         assert inputs.marks is not None
-        result = engine._run(bars, window.start_ms, inputs.marks, classification, funding_scope=funding_scope)
+        result = engine._run(
+            bars, window.start_ms, inputs.marks, classification, funding_scope=funding_scope,
+            capture_diagnostics=capture_diagnostics,
+        )
         if result.insufficient_data:
             return result, {}
     else:
-        result = engine.run(bars, trade_from_ms=window.start_ms if window.warmup_bars else None)
+        result = engine.run(
+            bars, trade_from_ms=window.start_ms if window.warmup_bars else None,
+            capture_diagnostics=capture_diagnostics,
+        )
     # Everything reported below describes the symbols actually replayed (strict funding exclusions removed).
     replayed = {s: bars[s] for s in result.replayed_symbols}
     metrics = compute_metrics(result)
@@ -468,6 +489,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--history-evidence", help="Evidence ID in the owner-managed DAEVAI_P1A_EVIDENCE_DIR.")
     p.add_argument("--intake", action="store_true",
                    help="Read authorized coverage and propose digests without evaluating the strategy.")
+    p.add_argument("--trade-diagnostics", action="store_true",
+                   help="Publish versioned trade diagnostics with --out. Has no effect on intake.")
     p.add_argument("--equity", type=float, default=10_000.0)
     p.add_argument("--risk", type=float, default=0.01, help="Fraction of equity risked per trade.")
     p.add_argument("--leverage", type=float, default=3.0)

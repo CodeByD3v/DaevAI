@@ -9,6 +9,7 @@ import json
 import math
 import platform
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -21,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from backtest.data import FundingHistory, ResearchBars
+from backtest.diagnostics import CSV_FIELDS, ReplayDiagnostics
 from backtest.mark import _QualifiedMarks
 from backtest.metrics import liquidation_diagnostics
 from backtest.models import BacktestConfig, BacktestResult, TradeRecord
@@ -260,19 +262,66 @@ def _write_artifacts(stage: Path, result: BacktestResult, metrics: dict[str, obj
     return ("metrics.json", "coverage.json", "trades.csv", "equity.csv")
 
 
+def _write_diagnostics(stage: Path, diagnostics: ReplayDiagnostics, timeframe: str) -> tuple[str, str]:
+    assert diagnostics.rows is not None and diagnostics.summary is not None
+    with (stage / "trade_diagnostics.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(CSV_FIELDS)
+        for ordinal, row in enumerate(diagnostics.rows, 1):
+            cells = tuple(row.cells(ordinal, timeframe))
+            if len(cells) != len(CSV_FIELDS) or any(isinstance(cell, float) and not math.isfinite(cell)
+                                                   for cell in cells):
+                raise ValueError("Invalid diagnostic row")
+            writer.writerow(cells)
+    (stage / "diagnostics.json").write_text(
+        json.dumps(diagnostics.summary, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8",
+    )
+    return "trade_diagnostics.csv", "diagnostics.json"
+
+
+def _artifact_entry(path: Path) -> dict[str, str | int]:
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"sha256": digest, "size_bytes": path.stat().st_size}
+
+
+def _publish_diagnostics(
+    out: Path, stage: Path, diagnostics: ReplayDiagnostics, result: BacktestResult | None,
+) -> tuple[ReplayDiagnostics, dict[str, dict[str, str | int]]]:
+    if diagnostics.status not in ("complete", "partial"):
+        return diagnostics, {}
+    installed: list[Path] = []
+    try:
+        assert result is not None
+        with TemporaryDirectory(prefix="diagnostics-", dir=stage) as directory:
+            optional = Path(directory)
+            files = _write_diagnostics(optional, diagnostics, result.config.timeframe)
+            artifacts = {name: _artifact_entry(optional / name) for name in files}
+            for name in files:
+                destination = out / name
+                (optional / name).rename(destination)
+                installed.append(destination)
+    except Exception:  # noqa: BLE001 - optional publication boundary
+        for path in installed:
+            with suppress(OSError):
+                path.unlink()
+        return ReplayDiagnostics("unavailable", ("publication_failed",)), {}
+    return diagnostics, artifacts
+
+
 def publish_report(
     out: Path, manifest: dict[str, object], result: BacktestResult | None, metrics: dict[str, object],
+    *, diagnostics: ReplayDiagnostics | None = None,
 ) -> None:
     """Stage the report in the newly reserved directory and publish its manifest last."""
     with TemporaryDirectory(prefix=".staging-", dir=out) as directory:
         stage = Path(directory)
         files = _write_artifacts(stage, result, metrics) if result is not None else ()
-        artifacts: dict[str, dict[str, str | int]] = {}
-        for name in files:
-            artifact = stage / name
-            with artifact.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            artifacts[name] = {"sha256": digest, "size_bytes": artifact.stat().st_size}
+        artifacts = {name: _artifact_entry(stage / name) for name in files}
+        if diagnostics is not None:
+            diagnostics, optional = _publish_diagnostics(out, stage, diagnostics, result)
+            artifacts.update(optional)
+            manifest = {**manifest, "trade_diagnostics": diagnostics.manifest()}
         manifest_path = stage / "manifest.json"
         manifest_path.write_text(
             json.dumps({**manifest, "artifacts": artifacts}, indent=2, sort_keys=True, allow_nan=False) + "\n",

@@ -1,0 +1,369 @@
+{
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+  "postgres": "18.6",
+  "baseline_sha": "29dcc2cf5c4d47907beff27272e88927776b67eb",
+  "candidate_sha": "6fbd5d6e6ddffc95fd037ee2fedd3381a681673e",
+  "cells": {
+    "stress-trade": {
+      "symbols": 817,
+      "bars_per_symbol": 2190,
+      "runs": {
+        "baseline": [
+          {
+            "seconds": 56.00602280000021,
+            "phases_seconds": {
+              "load_research_bars": 28.5834165999986,
+              "load_funding_history": 6.774343000004592,
+              "_replay": 8.20307469999534,
+              "make_manifest": 11.292396200005896,
+              "publish_report": 0.12189710000529885
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.96484375
+          },
+          {
+            "seconds": 53.10049170000275,
+            "phases_seconds": {
+              "load_research_bars": 25.805249500001082,
+              "load_funding_history": 6.479781699999876,
+              "_replay": 8.443185399999493,
+              "make_manifest": 11.309551099999226,
+              "publish_report": 0.11330090000410564
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.71875
+          },
+          {
+            "seconds": 55.32590009999694,
+            "phases_seconds": {
+              "load_research_bars": 26.385668499999156,
+              "load_funding_history": 8.02217920000112,
+              "_replay": 8.15800379999564,
+              "make_manifest": 11.611757200000284,
+              "publish_report": 0.1324970999994548
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 842.4609375
+          },
+          {
+            "seconds": 55.47725899999932,
+            "phases_seconds": {
+              "load_research_bars": 26.02631570000085,
+              "load_funding_history": 6.590242500002205,
+              "_replay": 10.044357700004184,
+              "make_manifest": 11.672281200000725,
+              "publish_report": 0.10321059999841964
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 844.98046875
+          },
+          {
+            "seconds": 52.20388939999975,
+            "phases_seconds": {
+              "load_research_bars": 23.57044229999883,
+              "load_funding_history": 6.4775446000057855,
+              "_replay": 8.280603899998823,
+              "make_manifest": 12.75530710000021,
+              "publish_report": 0.13370139999460662
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.4375
+          }
+        ],
+        "off": [
+          {
+            "seconds": 58.18500280000444,
+            "phases_seconds": {
+              "load_research_bars": 29.429669600001944,
+              "load_funding_history": 7.717578700001468,
+              "_replay": 8.538533899998583,
+              "make_manifest": 11.226161099999445,
+              "publish_report": 0.14972860000125365
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 844.32421875
+          },
+          {
+            "seconds": 59.073623500000394,
+            "phases_seconds": {
+              "load_research_bars": 25.93000409999513,
+              "load_funding_history": 7.560231299998122,
+              "_replay": 12.722013899998274,
+              "make_manifest": 11.790168199993786,
+              "publish_report": 0.1150573000049917
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 842.84765625
+          },
+          {
+            "seconds": 55.28628649999882,
+            "phases_seconds": {
+              "load_research_bars": 23.947423600002367,
+              "load_funding_history": 6.752286799994181,
+              "_replay": 11.360610499999893,
+              "make_manifest": 12.02939509999851,
+              "publish_report": 0.11797389999992447
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 842.75
+          },
+          {
+            "seconds": 50.720308300005854,
+            "phases_seconds": {
+              "load_research_bars": 23.757616900002176,
+              "load_funding_history": 6.775740900004166,
+              "_replay": 8.176839100000507,
+              "make_manifest": 10.967194099997869,
+              "publish_report": 0.09087999999610474
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 842.84765625
+          },
+          {
+            "seconds": 52.519709899999725,
+            "phases_seconds": {
+              "load_research_bars": 25.559347800000978,
+              "load_funding_history": 6.524135300001944,
+              "_replay": 8.183130299999902,
+              "make_manifest": 11.058103400006075,
+              "publish_report": 0.11965200000122422
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 842.60546875
+          }
+        ],
+        "on": [
+          {
+            "seconds": 54.42570909999631,
+            "phases_seconds": {
+              "load_research_bars": 24.69151779999811,
+              "load_funding_history": 6.413607299997238,
+              "finish": 0.014455099997576326,
+              "_replay": 8.734929099999135,
+              "make_manifest": 13.249591400002828,
+              "_write_diagnostics": 0.07348569999885513,
+              "publish_report": 0.23591709999891464
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.48828125
+          },
+          {
+            "seconds": 55.380763100001786,
+            "phases_seconds": {
+              "load_research_bars": 23.49181939999835,
+              "load_funding_history": 7.54845639999985,
+              "finish": 0.014922700000170153,
+              "_replay": 11.356043699997826,
+              "make_manifest": 11.753210199996829,
+              "_write_diagnostics": 0.058845100000326056,
+              "publish_report": 0.17741229999955976
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.80078125
+          },
+          {
+            "seconds": 50.94505560000107,
+            "phases_seconds": {
+              "load_research_bars": 23.92898659999628,
+              "load_funding_history": 6.4964913000003435,
+              "finish": 0.014744399995834101,
+              "_replay": 8.327456699997128,
+              "make_manifest": 11.041491199997836,
+              "_write_diagnostics": 0.058240500002284534,
+              "publish_report": 0.17830119999416638
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 842.91015625
+          },
+          {
+            "seconds": 53.80179540000245,
+            "phases_seconds": {
+              "load_research_bars": 24.87240539999766,
+              "load_funding_history": 6.8255432000005385,
+              "finish": 0.0147205999965081,
+              "_replay": 9.732271699998819,
+              "make_manifest": 11.212707200000295,
+              "_write_diagnostics": 0.059800800001539756,
+              "publish_report": 0.15184900000167545
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 842.94921875
+          },
+          {
+            "seconds": 52.578288700002304,
+            "phases_seconds": {
+              "load_research_bars": 25.228804699996545,
+              "load_funding_history": 6.476283299998613,
+              "finish": 0.014402000000700355,
+              "_replay": 8.596185599999444,
+              "make_manifest": 11.143557299998065,
+              "_write_diagnostics": 0.059060699997644406,
+              "publish_report": 0.18573140000080457
+            },
+            "queries": {
+              "total": 59
+            },
+            "loaded_rows": {
+              "trade_qualified": 1812106
+            },
+            "peak_rss_mib": 843.24609375
+          }
+        ]
+      },
+      "order": [
+        "stress-trade-baseline-0",
+        "stress-trade-off-0",
+        "stress-trade-on-0",
+        "stress-trade-off-1",
+        "stress-trade-on-1",
+        "stress-trade-baseline-1",
+        "stress-trade-on-2",
+        "stress-trade-baseline-2",
+        "stress-trade-off-2",
+        "stress-trade-baseline-3",
+        "stress-trade-off-3",
+        "stress-trade-on-3",
+        "stress-trade-off-4",
+        "stress-trade-on-4",
+        "stress-trade-baseline-4",
+        "stress-trade-on-5",
+        "stress-trade-baseline-5",
+        "stress-trade-off-5"
+      ],
+      "base_report": {
+        "inputs_sha256": "0f0781a51e7a49037f022adf0cfd59880f0873003846016d6a79f171c9810f90",
+        "intake_scope_sha256": null,
+        "configuration_sha256": "470a3522967beff8c9c6623fee1d421b2bca9ee70b395888f7922e52ed241f01",
+        "research_scope_sha256": "709da8cb8a83f1c73ffb0186a868e884f32314c5ae6fbc95e751f3cae968d2ec",
+        "base_artifacts": {
+          "coverage.json": {
+            "sha256": "7e00f79c1d46cba50f0b26e663ac9dc9b9a5d5a0d128e00e1392cdd382f8e160",
+            "size_bytes": 598047
+          },
+          "equity.csv": {
+            "sha256": "085c4f8923825292f19c08524de4cbf7437e2a0085959f381e35565ff0bbb37a",
+            "size_bytes": 72225
+          },
+          "metrics.json": {
+            "sha256": "6a8cf7fdbf759948d65be694fb04dd301b40bd84ca52adabe900dc974eda63e8",
+            "size_bytes": 680708
+          },
+          "trades.csv": {
+            "sha256": "fcf6079552c6e1e9953267cf06ace613ee9cefc0664d69d37253e4f16269c340",
+            "size_bytes": 120229
+          }
+        }
+      },
+      "query_counts": {
+        "total": 59
+      },
+      "loaded_rows": {
+        "trade_qualified": 1812106
+      },
+      "diagnostic_report": [
+        {
+          "trade_diagnostics.csv": {
+            "sha256": "5c41c2f52be7574b089418471b35a3210c358c9a644277359541aefa3c174b32",
+            "size_bytes": 579235
+          },
+          "diagnostics.json": {
+            "sha256": "69eda76c2423df4f2d7740fe70079768eee33ca3a7018973ad61f0cfc9104581",
+            "size_bytes": 394764
+          }
+        },
+        430
+      ],
+      "median_seconds": {
+        "baseline": 55.32590009999694,
+        "off": 55.28628649999882,
+        "on": 53.80179540000245
+      },
+      "max_rss_mib": {
+        "baseline": 844.98046875,
+        "off": 844.32421875,
+        "on": 843.80078125
+      },
+      "extra_rss_mib": {
+        "off": -0.65625,
+        "on": -1.1796875
+      },
+      "checks": {
+        "off_wall": true,
+        "off_rss": true,
+        "on_wall": true,
+        "on_rss": true
+      }
+    }
+  }
+}

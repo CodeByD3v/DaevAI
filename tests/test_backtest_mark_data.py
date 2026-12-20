@@ -312,10 +312,11 @@ async def test_bound_postgres_intake_and_replay_rejects_changed_input(tmp_path, 
 
         with monkeypatch.context() as patch:
             patch.setattr(EmaCrossStrategy, "on_bar", forbidden_callback)
-            assert await run(args(intake_dir, "--intake")) == 0
+            assert await run(args(intake_dir, "--intake", "--trade-diagnostics")) == 0
         assert list(intake_dir.iterdir()) == [intake_dir / "manifest.json"]
         intake = json.loads((intake_dir / "manifest.json").read_text())
         assert intake["outcome"] == "intake_only"
+        assert "trade_diagnostics" not in intake
         assert intake["intake_scope"]["mark_coverage"][name]["rows_read"] == 24
         for key in ("inputs_sha256", "intake_scope_sha256"):
             record[key] = intake[key]
@@ -344,11 +345,26 @@ async def test_bound_postgres_intake_and_replay_rejects_changed_input(tmp_path, 
         for key in ("inputs_sha256", "intake_scope_sha256", "configuration_sha256", "research_scope_sha256", "artifacts"):
             assert repeated_manifest[key] == replay[key]
 
+        diagnostics_path = tmp_path / "opt-in"
+        assert await run(args(diagnostics_path, "--trade-diagnostics")) == 0
+        diagnostics_manifest = json.loads((diagnostics_path / "manifest.json").read_text())
+        descriptor = diagnostics_manifest["trade_diagnostics"]
+        assert (descriptor["schema_version"], descriptor["status"], descriptor["rows"]) == (1, "complete", 0)
+        assert diagnostics_manifest["dataset_pins_matched"] is True
+        for filename, artifact in replay["artifacts"].items():
+            assert diagnostics_manifest["artifacts"][filename] == artifact
+            assert (diagnostics_path / filename).read_bytes() == (replay_dir / filename).read_bytes()
+        for key in ("inputs_sha256", "intake_scope_sha256", "configuration_sha256", "research_scope_sha256"):
+            assert diagnostics_manifest[key] == replay[key]
+
         async def reject(label, *flags):
             out = tmp_path / label
-            assert await run(args(out, *flags)) == 2
+            assert await run(args(out, "--trade-diagnostics", *flags)) == 2
             assert list(out.iterdir()) == [out / "manifest.json"]
-            return json.loads((out / "manifest.json").read_text())
+            document = json.loads((out / "manifest.json").read_text())
+            assert document["trade_diagnostics"]["status"] == "rejected"
+            assert document["trade_diagnostics"]["reasons"] == ["base_replay_rejected"]
+            return document
 
         def forbidden_read(*_args, **_kwargs):
             pytest.fail("an unbound connection accessed protected input")

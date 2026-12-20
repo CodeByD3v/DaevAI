@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from math import isfinite
+from typing import TYPE_CHECKING
 
 from backtest.funding import validate_mark_funding_interval
+
+if TYPE_CHECKING:
+    from backtest.diagnostics import ReplayDiagnostics
 
 HOUR_MS = 3_600_000
 
@@ -142,3 +146,4 @@ class BacktestResult:
     mark_coverage: dict[str, dict[str, object]] = field(default_factory=dict)
     mark_excluded: dict[str, str] = field(default_factory=dict)
     input_classification: str = "legacy_comparison_only"
+    diagnostics: ReplayDiagnostics | None = None

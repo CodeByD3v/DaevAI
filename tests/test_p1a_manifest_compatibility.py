@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from backtest.data import FundingHistory, ResearchBars, assess_symbol_coverage
+from backtest.diagnostics import CSV_FIELDS
 from backtest.engine import Backtester
 from backtest.funding import FundingSchedule, RateSource, Settlement
 from backtest.metrics import compute_metrics
@@ -21,6 +22,7 @@ from backtest.universe import UniverseSelection
 from shared.models import Direction
 from strategy.base import Bar, TradeIntent
 from strategy.ema_cross import EmaCrossStrategy
+from tools import backtest_report
 from tools.backtest_report import (
     ResearchInputs,
     ResearchWindow,
@@ -42,7 +44,7 @@ class Scripted(EmaCrossStrategy):
         return None
 
 
-def write_fixture_report(output, *, mark=False):
+def write_fixture_report(output, *, mark=False, capture=False):
     """Used with both the approved base writer and the current writer."""
     series = [
         Bar(START, 100, 101, 99, 100, 1),
@@ -69,12 +71,13 @@ def write_fixture_report(output, *, mark=False):
         marks = {SYMBOL: rows}
         result = Backtester(config, strategy, funding).run(
             trade, mark_history=MarkHistory("1h", START, END, marks),
+            capture_diagnostics=capture,
         )
         inputs = replace(inputs, marks=qualify_marks("1h", {SYMBOL: (START, END)}, trade, marks),
                          dataset={"network": "mainnet", "timeframe": "1h", "source_kind": "synthetic"},
                          closed_through_ms=END)
     else:
-        result = Backtester(config, strategy, funding).run(trade)
+        result = Backtester(config, strategy, funding).run(trade, capture_diagnostics=capture)
     manifest = make_manifest(
         started_at=datetime(2025, 1, 2, tzinfo=UTC), config=config, strategy=strategy,
         window=ResearchWindow([SYMBOL], START, END, START, 0), inputs=inputs,
@@ -84,7 +87,7 @@ def write_fixture_report(output, *, mark=False):
     metrics = compute_metrics(result)
     metrics["coverage"] = inputs.candles.coverage_dict()
     output.mkdir()
-    publish_report(output, manifest, result, metrics)
+    publish_report(output, manifest, result, metrics, diagnostics=result.diagnostics)
 
 
 def read_manifest(path):
@@ -114,6 +117,100 @@ def check_artifact_bytes(folder, manifest):
         payload = (folder / name).read_bytes()
         assert len(payload) == descriptor["size_bytes"]
         assert hashlib.sha256(payload).hexdigest() == descriptor["sha256"]
+
+
+@pytest.mark.parametrize("mark", [False, True])
+def test_n20_v3_diagnostics_are_deterministic_and_join_existing_records(tmp_path, mark):
+    off_path, on_path, repeat_path = (tmp_path / name for name in ("off", "on", "repeat"))
+    write_fixture_report(off_path, mark=mark)
+    write_fixture_report(on_path, mark=mark, capture=True)
+    write_fixture_report(repeat_path, mark=mark, capture=True)
+    off, base_extensions = read_manifest(off_path / "manifest.json")
+    on, enabled_extensions = read_manifest(on_path / "manifest.json")
+    repeat, _ = read_manifest(repeat_path / "manifest.json")
+    assert off["schema_version"] == on["schema_version"] == 3
+    assert base_extensions == enabled_extensions
+    assert "trade_diagnostics" not in off
+    descriptor = on["trade_diagnostics"]
+    assert set(descriptor) == {"schema_version", "status", "reasons", "rows", "policy_sha256"}
+    assert (descriptor["schema_version"], descriptor["status"], descriptor["reasons"], descriptor["rows"]) == (
+        1, "complete", [], 1,
+    )
+    for key in ("configuration_sha256", "research_scope_sha256", "intake_scope_sha256", "inputs_sha256"):
+        assert off[key] == on[key] == repeat[key]
+    for filename, artifact in off["artifacts"].items():
+        assert artifact == on["artifacts"][filename]
+        assert (off_path / filename).read_bytes() == (on_path / filename).read_bytes()
+    assert on["artifacts"] == repeat["artifacts"]
+    check_artifact_bytes(on_path, on)
+    check_artifact_bytes(repeat_path, repeat)
+    with (on_path / "trade_diagnostics.csv").open(encoding="utf-8", newline="") as stream:
+        table = csv.DictReader(stream)
+        assert table.fieldnames == list(CSV_FIELDS)
+        (row,) = table
+    with (off_path / "trades.csv").open(encoding="utf-8", newline="") as stream:
+        table = csv.DictReader(stream)
+        assert len(table.fieldnames) == 36
+        (trade,) = table
+    assert row["trade_row"] == "1"
+    for column in ("symbol", "direction", "entry_price", "exit_price", "exit_reason"):
+        assert trade[column] == row[column]
+    assert trade["entry_time_ms"] == row["entry_ms"]
+    assert float(row["signed_funding_usdt"]) == pytest.approx(.20)
+    report = json.loads((on_path / "diagnostics.json").read_text(encoding="utf-8"))
+    assert set(report) == {
+        "schema_version", "status", "reasons", "policy", "support", "opportunities", "portfolio",
+        "reconciliation", "groups",
+    }
+    assert report["schema_version"] == 1
+    assert report["reconciliation"]["final_equity_usdt"] == pytest.approx(936.22 if mark else 938.20)
+    assert set(report["groups"]) == {"direction", "symbol", "timeframe", "exit_reason"}
+    assert report["opportunities"]["venue_cancellations"] is None
+    assert report["opportunities"]["actual_latency_ms"] is None
+
+
+@pytest.mark.parametrize("stage", ["serialize", "checksum", "install"])
+def test_b03_optional_publication_failure_preserves_artifact_bytes(tmp_path, monkeypatch, stage):
+    expected, output = tmp_path / "base", tmp_path / "fault"
+    write_fixture_report(expected)
+
+    def fail(*_a, **_kw):
+        raise OSError("diagnostic publication fixture failure")
+
+    if stage == "serialize":
+        monkeypatch.setattr(backtest_report, "_write_diagnostics", fail)
+    elif stage == "checksum":
+        artifact_entry = backtest_report._artifact_entry
+
+        def hash_file(path):
+            if path.name == "diagnostics.json":
+                fail()
+            return artifact_entry(path)
+
+        monkeypatch.setattr(backtest_report, "_artifact_entry", hash_file)
+    else:
+        rename = Path.rename
+
+        def install(src, dst):
+            if dst == output / "diagnostics.json":
+                assert (output / "trade_diagnostics.csv").is_file()
+                assert not (output / "manifest.json").exists()
+                fail()
+            return rename(src, dst)
+
+        monkeypatch.setattr(Path, "rename", install)
+    write_fixture_report(output, capture=True)
+    baseline, _ = read_manifest(expected / "manifest.json")
+    degraded, _ = read_manifest(output / "manifest.json")
+    assert degraded["outcome"] == baseline["outcome"]
+    assert degraded["artifacts"] == baseline["artifacts"]
+    descriptor = degraded["trade_diagnostics"]
+    assert (descriptor["status"], descriptor["rows"], descriptor["reasons"]) == (
+        "unavailable", 0, ["publication_failed"],
+    )
+    assert {path.name for path in output.iterdir()} == {*baseline["artifacts"], "manifest.json"}
+    for filename in baseline["artifacts"]:
+        assert (output / filename).read_bytes() == (expected / filename).read_bytes()
 
 
 def test_t6_v2_reader_and_v3_trade_preserve_historical_fields_and_financial_output(tmp_path):
