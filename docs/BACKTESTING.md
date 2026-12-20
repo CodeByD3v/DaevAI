@@ -66,6 +66,38 @@ configuration and research-scope fingerprints and retain the source and data
 needed to reproduce the run. The full manifest also contains a unique run ID
 and UTC start time. See the [P0-D reproducibility report](engineering/P0D_PROVENANCE_AND_REPRODUCIBILITY.md).
 
+### Opt-in trade diagnostics
+
+Add `--trade-diagnostics` to an executing replay with a fresh `--out DIR`. This works in explicit trade
+compatibility and in a pinned mark replay. Intake produces its existing manifest without diagnostics.
+
+```powershell
+python tools/run_backtest.py --liquidation-source trade --timeframe 1h --start 2026-11-05 --end 2026-11-07 --symbols BTCUSDT,ETHUSDT --trade-diagnostics --out reports/ema-diagnostics-001
+```
+
+The v3 manifest includes an optional `trade_diagnostics` descriptor with independent version 1, status,
+reasons, row count and policy digest. Use the hashes in `artifacts` to verify both sidecars. Join
+`trade_diagnostics.csv` to `trades.csv` by one-based `trade_row` in close order. Check symbol, direction and
+entry timestamp across the two files. `diagnostics.json` reports opportunity counts, observation support,
+portfolio and group totals, and the reconciliation from initial equity through booked net to final equity.
+Existing metrics and trade CSV columns retain their format.
+
+The sidecars separate protection thresholds, OHLC observations, execution references and executed prices.
+The adverse or favorable trade-candle movement is measured only during modeled holdings. An inferred
+intrabar exit contributes bounds, and uncertain attainment times remain empty. Trade compatibility can infer
+an entry-bar barrier exit even if the opening observation already crossed the barrier. The observation
+establishes a candle-bound condition and supplies no exact intrabar sequence. An opening exit ends economic
+holding at the modeled open, while the position can reserve margin and a slot through the allocation batch.
+For a portfolio's net per reserved margin-hour, divide total booked net by total reserved margin-hours.
+
+In `complete` or `partial` reports the manifest references both sidecars. Partial reports carry explicit
+reasons, observation support and nullable fields. A valid zero-fill window carries a CSV header and zero
+measured turnover and utilization. `unavailable` and `rejected` carry reasons in the descriptor and no valid
+sidecars. Missing final manifests still indicate incomplete publication. An optional diagnostic failure
+preserves successfully published base artifacts. These observations explain the booked path under the specified
+model. Venue fill evidence, post-exit prices and outcomes under alternative sizing or fee policies require
+separate evidence. [Field and status contract](engineering/P1B_PER_TRADE_DIAGNOSTICS_SPECIFICATION.md#b04-exact-v1-json-contract)
+
 **Memory:** a year of 1h bars for the whole universe is too much for the 2 GB server while the collector and the paper
 trader are running. Use `--symbols`, a shorter `--start`, or a bigger machine for those runs.
 

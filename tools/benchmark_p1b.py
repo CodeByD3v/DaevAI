@@ -50,17 +50,67 @@ def _report(path: Path, variant: str) -> dict[str, Any]:
     return {**stable, "base_artifacts": artifacts}
 
 
+def _save(path: Path, data: dict[str, Any]) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def _sample_worker(
+    args: argparse.Namespace, env: dict[str, str], cell: dict[str, Any],
+    arguments: list[str], name: str, variant: str,
+) -> dict[str, Any]:
+    path = args.out / name
+    extra = ["--trade-diagnostics"] if variant == "on" else []
+    sample = _invoke(args.baseline if variant == "baseline" else args.candidate, args.out, name,
+                     [*arguments, *extra, "--out", str(path)], env)
+    report = _report(path, variant)
+    if variant == "on":
+        current = (report.pop("diagnostic_artifacts"), report.pop("diagnostic_trade_rows"))
+        prior = cell.get("diagnostic_report")
+        assert prior is None or tuple(prior) == current
+        cell["diagnostic_report"] = current
+    comparable = (report, sample["queries"], sample["loaded_rows"])
+    if "base_report" in cell:
+        expected = (cell["base_report"], cell["query_counts"], cell["loaded_rows"])
+        assert expected == comparable, (name, expected, comparable)
+    cell["base_report"], cell["query_counts"], cell["loaded_rows"] = comparable
+    print(f"{name} {sample['seconds']:.3f} s, {sample['peak_rss_mib']:.2f} MiB", flush=True)
+    return sample
+
+
 def _run(args: argparse.Namespace) -> None:
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", DAEVAI_P1A_EVIDENCE_DIR=str(args.evidence.resolve()))
     url = make_url(env["DATABASE_URL"])
     if url.host != "127.0.0.1" or url.username != "p1a_test":
         raise ValueError("Use the disposable loopback PostgreSQL P1-A fixture with role p1a_test")
-    args.out.mkdir(parents=True, exist_ok=False)
-    summary: dict[str, Any] = {
-        "platform": platform.platform(), "python": sys.version, "postgres": args.postgres,
-        "baseline_sha": args.baseline_sha, "candidate_sha": args.candidate_sha, "cells": {},
-    }
+    args.out = args.out.resolve()
+    args.candidate = args.candidate.resolve()
+    args.baseline = args.baseline.resolve()
     output = args.out / "summary.json"
+    metadata = {
+        "platform": platform.platform(), "python": sys.version, "postgres": args.postgres,
+        "baseline_sha": args.baseline_sha, "candidate_sha": args.candidate_sha,
+    }
+    continuation: dict[str, Any] | None
+    if args.resume:
+        summary = json.loads(output.read_text(encoding="utf-8"))
+        if any(summary[key] != value for key, value in metadata.items()):
+            raise ValueError("Use the same benchmark revision and runtime when resuming")
+        continuations = summary.setdefault("continuations", [])
+        continuation = {
+            "resumed_at_utc": dt.datetime.now(dt.UTC).isoformat(),
+            "prior_completed_samples": {key: len(cell["order"]) for key, cell in summary["cells"].items()},
+            "additional_warmups": {},
+        }
+        continuations.append(continuation)
+        suffix = f"-continuation-{len(continuations)}"
+        _save(output, summary)
+    else:
+        args.out.mkdir(parents=True, exist_ok=False)
+        summary = {**metadata, "cells": {}}
+        continuation = None
+        suffix = ""
     for shape in args.shapes:
         count, bars, timeframe, hours = SHAPES[shape]
         end = START + bars * hours * HOUR_MS
@@ -76,41 +126,43 @@ def _run(args: argparse.Namespace) -> None:
             flags = ["--liquidation-source", mode]
             if mode == "mark":
                 flags += ["--history-network", "mainnet", "--history-evidence", shape]
-            runs: dict[str, list[dict[str, Any]]] = {variant: [] for variant in VARIANTS}
-            cell: dict[str, Any] = {"symbols": count, "bars_per_symbol": bars, "runs": runs, "order": []}
-            summary["cells"][f"{shape}-{mode}"] = cell
-            expected = None
-            optional = None
+            cell_key = f"{shape}-{mode}"
+            worker_count = (args.repeats + 1) * len(VARIANTS)
+            cell = summary["cells"].setdefault(
+                cell_key, {"symbols": count, "bars_per_symbol": bars, "runs": {variant: [] for variant in VARIANTS},
+                           "order": []},
+            )
+            runs = cell["runs"]
+            already_measured = len(cell["order"])
+            if already_measured > worker_count:
+                raise ValueError(f"Existing cell {cell_key} has more samples than requested")
+            arguments = [*common, *flags]
+            if continuation is not None and 0 < already_measured < worker_count:
+                warmups: list[dict[str, Any]] = []
+                continuation["additional_warmups"][cell_key] = warmups
+                for variant in VARIANTS:
+                    name = f"{cell_key}-{variant}-warmup{suffix}"
+                    warmups.append({"name": name, **_sample_worker(args, env, cell, arguments, name, variant)})
+                    _save(output, summary)
             for index in range(args.repeats + 1):
                 for offset in range(len(VARIANTS)):
+                    if index * len(VARIANTS) + offset < already_measured:
+                        continue
                     variant = VARIANTS[(offset + index) % len(VARIANTS)]
-                    name = f"{shape}-{mode}-{variant}-{index}"
-                    path = args.out / name
-                    extra = ["--trade-diagnostics"] if variant == "on" else []
-                    sample = _invoke(args.baseline if variant == "baseline" else ROOT, args.out, name,
-                                     [*common, *flags, *extra, "--out", str(path)], env)
-                    report = _report(path, variant)
-                    if variant == "on":
-                        current = (report.pop("diagnostic_artifacts"), report.pop("diagnostic_trade_rows"))
-                        assert optional is None or optional == current
-                        optional = current
-                    comparable = (report, sample["queries"], sample["loaded_rows"])
-                    assert expected is None or expected == comparable, (name, expected, comparable)
-                    expected = comparable
-                    cell["base_report"], cell["query_counts"], cell["loaded_rows"] = comparable
-                    cell["diagnostic_report"] = optional
+                    name = f"{cell_key}-{variant}-{index}{suffix}"
+                    sample = _sample_worker(args, env, cell, arguments, name, variant)
                     cell["order"].append(name)
                     if index:
                         runs[variant].append(sample)
-                    output.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-                    print(f"{name} {sample['seconds']:.3f} s, {sample['peak_rss_mib']:.2f} MiB", flush=True)
+                    _save(output, summary)
             cell.update(_limits(shape, runs))
-            output.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            _save(output, summary)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, default=ROOT)
     parser.add_argument("--baseline-sha", required=True)
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument("--postgres", required=True)
@@ -119,6 +171,7 @@ def main() -> None:
     parser.add_argument("--shapes", nargs="+", choices=SHAPE_NAMES, default=SHAPE_NAMES)
     parser.add_argument("--modes", nargs="+", choices=("trade", "mark"), default=("trade", "mark"))
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
