@@ -4,6 +4,8 @@ import csv
 import json
 from dataclasses import replace
 from functools import partial
+from math import isfinite
+from weakref import ref
 
 import pytest
 
@@ -451,29 +453,57 @@ def test_n17_trade_ranked_entries_keep_one_allocation_for_the_opening_batch():
     assert _summary(result)["opportunities"]["rejected_at_fill"] == 1
 
 
+@pytest.mark.parametrize("mode", ["trade", "mark"])
 @pytest.mark.parametrize(("method", "exception", "reason"), [
-    ("hold", RuntimeError, "capture_failed"),
-    ("finish", RuntimeError, "aggregation_failed"),
-    ("close", DiagnosticIntegrityError, "reconciliation_failed"),
+    pytest.param("hold", RuntimeError, "capture_failed", id="capture"),
+    pytest.param("finish", RuntimeError, "aggregation_failed", id="aggregation"),
+    pytest.param("close", DiagnosticIntegrityError, "reconciliation_failed", id="trade-reconciliation"),
+    pytest.param("finish", DiagnosticIntegrityError, "reconciliation_failed", id="portfolio-reconciliation"),
 ])
-def test_b03_failure_isolation_and_repeated_runs(monkeypatch, method, exception, reason):
-    replay = Backtester(CONFIG, Scripted({("A", 0): TradeIntent(Direction.LONG, 95, 140, 2)}))
+def test_b03_failure_isolation_and_repeated_runs(monkeypatch, tmp_path, mode, method, exception, reason):
+    replay = Backtester(replace(CONFIG, liquidation_source=mode),
+                        Scripted({("A", 0): TradeIntent(Direction.LONG, 95, 140, 2)}))
     data = {"A": [candle(0), candle(1), candle(2, 100, 106, 98, 103)]}
-    expected = replay.run(data)
-    initial = replay.run(data, capture_diagnostics=True)
+    history = None
+    if mode == "mark":
+        history = MarkHistory("1h", 0, 3 * H, {
+            "A": [MarkBar(b.open_time_ms, b.open, b.high, b.low, b.close) for b in data["A"]],
+        })
+    expected = replay.run(data, mark_history=history)
+    initial = replay.run(data, mark_history=history, capture_diagnostics=True)
+    observed = []
 
-    def fail(*_args, **_kwargs):
+    def fail(observer, *_args, **_kwargs):
+        if method == "finish":
+            assert len(observer.rows) == len(expected.trades) == 1
+        observed.append(ref(observer))
         raise exception("diagnostic fixture failure")
 
     with monkeypatch.context() as patch:
         patch.setattr(DiagnosticRecorder, method, fail)
-        failed = replay.run(data, capture_diagnostics=True)
+        failed = replay.run(data, mark_history=history, capture_diagnostics=True)
+    assert replay._diagnostics is None
+    (observer_ref,) = observed
+    assert observer_ref() is None
     assert failed.diagnostics is not None
     assert (failed.diagnostics.status, failed.diagnostics.reasons, failed.diagnostics.rows) == (
         "unavailable", (reason,), None,
     )
-    assert replace(failed, diagnostics=None) == expected == replay.run(data)
-    end = replay.run(data, capture_diagnostics=True)
+    assert failed.diagnostics.summary is None
+    assert replace(failed, diagnostics=None) == expected
+    for result, label in ((expected, "base"), (failed, "failed")):
+        output = tmp_path / label
+        output.mkdir()
+        publish_report(output, {"schema_version": 3}, result, {"coverage": {}}, diagnostics=result.diagnostics)
+    original = json.loads((tmp_path / "base" / "manifest.json").read_text())
+    degraded = json.loads((tmp_path / "failed" / "manifest.json").read_text())
+    assert degraded["trade_diagnostics"]["status"] == "unavailable"
+    assert degraded["artifacts"] == original["artifacts"]
+    for name in original["artifacts"]:
+        assert (tmp_path / "base" / name).read_bytes() == (tmp_path / "failed" / name).read_bytes()
+    assert expected == replay.run(data, mark_history=history)
+    assert replay._diagnostics is None
+    end = replay.run(data, mark_history=history, capture_diagnostics=True)
     assert _rows(end) == _rows(initial)
     assert _summary(end) == _summary(initial)
 
@@ -520,6 +550,62 @@ def test_b04_partial_publication_keeps_known_finances_and_empty_affected_fields(
     assert _values(row, "mfe_price_lo", "mae_first_elapsed_ms_hi", "held_close_return_1") == ("", "", "")
     assert summary["support"]["unavailable_paths"] == 1
     assert summary["portfolio"]["net_usdt"] == 0
+
+
+@pytest.mark.parametrize("mode", ["trade", "mark"])
+@pytest.mark.parametrize(("high", "stop", "cash_high"), [
+    pytest.param(1e308, 95, None, id="cash-and-r"),
+    pytest.param(1e307, 99.99, 2e307, id="r-only"),
+])
+def test_r02_nonfinite_excursion_bounds_are_partial_and_serialize(tmp_path, mode, high, stop, cash_high):
+    bars = {"A": [candle(0), candle(1, 100, 106, 100, 103), candle(2, 100, high, 100, 101)]}
+    orders = {("A", 0): TradeIntent(Direction.LONG, stop, 140, 10)}
+    risk = 2 * (100 - stop)
+    settings = {"mode": mode, "risk_per_trade": risk / CONFIG.initial_equity}
+    baseline = _run(bars, orders, capture=False, **settings)
+    result = _run(bars, orders, **settings)
+    assert replace(result, diagnostics=None) == baseline
+    (trade,) = result.trades
+    assert (trade.quantity, trade.entry_price, trade.exit_price, trade.net_pnl) == (2, 100, 140, 80)
+    assert trade.exit_reason == "TARGET"
+    assert result.equity_curve[-1][1] == 1080
+    (row,) = _rows(result)
+    assert result.diagnostics is not None
+    assert (result.diagnostics.status, result.diagnostics.reasons) == ("partial", ("nonfinite_excursion_arithmetic",))
+    assert _values(row, "mfe_price_lo", "mfe_price_hi", "mfe_usdt_lo", "mfe_usdt_hi",
+                   "mfe_r_lo", "mfe_r_hi") == (6, high, 12, cash_high, 12 / risk, None)
+    assert _values(row, "path_status", "path_reason", "mae_usdt_hi", "mae_r_hi", "held_close_return_1") == (
+        "bounded_intrabar", "nonfinite_excursion_arithmetic", 0, 0, .03,
+    )
+    affected = {"mfe_r_hi": 1}
+    if cash_high is None:
+        affected["mfe_usdt_hi"] = 1
+    summary = _summary(result)
+    assert _values(summary["support"], "bounded_paths", "unavailable_paths", "accounting_verified") == (1, 0, 1)
+    assert summary["support"]["nonfinite_excursion_bounds"] == affected
+    assert summary["groups"]["symbol"]["A"]["support"]["nonfinite_excursion_bounds"] == affected
+    assert summary["reconciliation"]["status"] == "verified"
+    assert summary["portfolio"]["net_usdt"] == 80
+
+    for label, replay in (("base", baseline), ("first", result), ("again", _run(bars, orders, **settings))):
+        output = tmp_path / label
+        output.mkdir()
+        publish_report(output, {"schema_version": 3}, replay, {"coverage": {}}, diagnostics=replay.diagnostics)
+    reports = [json.loads((tmp_path / label / "manifest.json").read_text()) for label in ("base", "first", "again")]
+    base_report, first_report, repeat_report = reports
+    assert first_report == repeat_report
+    assert first_report["trade_diagnostics"]["status"] == "partial"
+    for name in base_report["artifacts"]:
+        assert (tmp_path / "base" / name).read_bytes() == (tmp_path / "first" / name).read_bytes()
+    for name in ("trade_diagnostics.csv", "diagnostics.json"):
+        assert (tmp_path / "first" / name).read_bytes() == (tmp_path / "again" / name).read_bytes()
+    (serialized,) = csv.DictReader((tmp_path / "first" / "trade_diagnostics.csv").read_text().splitlines())
+    for name in affected:
+        assert serialized[name] == ""
+    assert isfinite(float(serialized["mfe_price_hi"]))
+    sidecar = json.loads((tmp_path / "first" / "diagnostics.json").read_text())
+    assert sidecar["support"]["nonfinite_excursion_bounds"] == affected
+    json.dumps(sidecar, allow_nan=False)
 
 
 async def test_cli_diagnostics_require_an_output_directory_before_replay(monkeypatch):

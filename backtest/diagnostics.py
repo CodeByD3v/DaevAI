@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -36,6 +36,7 @@ POLICY_SHA256 = hashlib.sha256(json.dumps(POLICY, sort_keys=True, separators=(",
 _RATE_INDEX = {source: i for i, source in enumerate(RateSource)}
 _PRICE_INDEX = {source: len(_RATE_INDEX) + i for i, source in enumerate(PriceSource)}
 _FUNDING_KEYS = tuple(source.value.lower() for source in (*RateSource, *PriceSource))
+_NONFINITE_EXCURSION_ARITHMETIC = "nonfinite_excursion_arithmetic"
 
 Cell = str | int | float | bool | None
 Bounds = tuple[float, float]
@@ -46,6 +47,11 @@ def _ratio(numerator: float | None, denominator: float | None) -> float | None:
         return None
     ratio = numerator / denominator
     return ratio if isfinite(ratio) else None
+
+
+def _excursion_amounts(price: float, quantity: float, risk: float) -> tuple[float | None, float | None]:
+    cash = price * quantity
+    return (cash, _ratio(cash, risk)) if isfinite(cash) else (None, None)
 
 
 def _rate_bounds(net: float, capital: Bounds | None) -> tuple[float | None, float | None]:
@@ -147,17 +153,29 @@ class _HoldingPath:
             return "bounded_intrabar"
         return "complete" if self.full_bars else "zero_duration"
 
+    def nonfinite_bounds(self, quantity: float, risk: float) -> Iterator[str]:
+        if self.reason:
+            return
+        for kind, observed, possible in (
+            ("mfe", self.favorable.value, self.possible_favorable),
+            ("mae", self.adverse.value, self.possible_adverse),
+        ):
+            for endpoint, price in (("lo", observed), ("hi", observed if possible is None else possible)):
+                cash, normalized = _excursion_amounts(price, quantity, risk)
+                if cash is None:
+                    yield f"{kind}_usdt_{endpoint}"
+                if risk > 0 and normalized is None:
+                    yield f"{kind}_r_{endpoint}"
+
     def excursion(self, extremum: _Extremum, possible: float | None, quantity: float, risk: float) -> Iterator[Cell]:
         if self.reason:
             yield from (None,) * 8
             yield "unavailable"
             return
         low, high = extremum.value, extremum.value if possible is None else possible
-        cash_lo, cash_hi = low * quantity, high * quantity
-        if not isfinite(cash_hi):
-            yield from (low, high, None, None, None, None, None, None, "unavailable")
-            return
-        yield from (low, high, cash_lo, cash_hi, _ratio(cash_lo, risk), _ratio(cash_hi, risk))
+        cash_lo, r_lo = _excursion_amounts(low, quantity, risk)
+        cash_hi, r_hi = _excursion_amounts(high, quantity, risk)
+        yield from (low, high, cash_lo, cash_hi, r_lo, r_hi)
         if low == high and extremum.first_lo is not None and extremum.first_hi is not None:
             yield extremum.first_lo - self.entry_ms
             yield extremum.first_hi - self.entry_ms
@@ -275,6 +293,7 @@ class TradeDiagnostic:
     reference_gross: float | None
     entry_slippage: float | None
     exit_slippage: float | None
+    nonfinite_excursion_bounds: tuple[str, ...] = ()
 
     @property
     def held(self) -> Bounds | None:
@@ -330,6 +349,7 @@ class TradeDiagnostic:
         hours_lo, hours_hi = (None, None) if hours is None else hours
         margin_hours = None if hours is None else (entry.margin * hours[0], entry.margin * hours[1])
         notional = trade.entry_price * trade.quantity
+        path_reason = path.reason or (_NONFINITE_EXCURSION_ARITHMETIC if self.nonfinite_excursion_bounds else None)
         yield from (
             exit_.clock, exit_.lo, exit_.hi, hours_lo if hours_lo == hours_hi else None, hours_lo, hours_hi,
             trade.entry_time_ms, self.reservation_release_ms, self.reservation,
@@ -337,7 +357,7 @@ class TradeDiagnostic:
             self.reserved_margin_hours, *((None, None) if margin_hours is None else margin_hours),
             None if hours_lo is None else notional * hours_lo, None if hours_hi is None else notional * hours_hi,
             _ratio(trade.net_pnl, self.reserved_margin_hours), *_rate_bounds(trade.net_pnl, margin_hours),
-            path.status, path.reason or None, path.bar_ms, path.full_bars, path.partial_exit_bar,
+            path.status, path_reason, path.bar_ms, path.full_bars, path.partial_exit_bar,
         )
         yield from path.excursion(path.favorable, path.possible_favorable, trade.quantity, risk)
         yield from path.excursion(path.adverse, path.possible_adverse, trade.quantity, risk)
@@ -486,7 +506,7 @@ def _sum_optional(values: Iterator[float | None]) -> float | None:
 
 
 def _support(rows: Sequence[TradeDiagnostic]) -> dict[str, object]:
-    return {
+    support: dict[str, object] = {
         "trades": len(rows),
         "accounting_verified": sum(r.accounting_status == "verified" for r in rows),
         "known_exit_clock": sum(r.exit.lo is not None and r.exit.lo == r.exit.hi for r in rows),
@@ -503,6 +523,10 @@ def _support(rows: Sequence[TradeDiagnostic]) -> dict[str, object]:
             "6": sum(not r.active.path.reason and r.active.path.horizon_6 is not None for r in rows),
         },
     }
+    nonfinite_bounds = Counter(bound for row in rows for bound in row.nonfinite_excursion_bounds)
+    if nonfinite_bounds:
+        support["nonfinite_excursion_bounds"] = dict(sorted(nonfinite_bounds.items()))
+    return support
 
 
 def _totals(rows: Sequence[TradeDiagnostic]) -> dict[str, object]:
@@ -627,6 +651,9 @@ def _summarize(result: BacktestResult, recorder: DiagnosticRecorder, common_grid
             row.reservation_release_ms = terminal_ms
         if row.active.path.reason:
             reasons.add(row.active.path.reason)
+        row.nonfinite_excursion_bounds = tuple(row.active.path.nonfinite_bounds(row.trade.quantity, row.trade.risk_amount))
+        if row.nonfinite_excursion_bounds:
+            reasons.add(_NONFINITE_EXCURSION_ARITHMETIC)
         if row.trade.risk_amount <= 0:
             reasons.add("unsupported_initial_risk")
         if row.exit.observation is None:

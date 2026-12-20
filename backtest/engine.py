@@ -383,8 +383,10 @@ class Backtester:
                 common_grid = len({series[0].open_time_ms % bar_ms for series in bars_by_symbol.values() if series}) <= 1
                 result.diagnostics = self._diagnostics.finish(result, common_grid=common_grid)
             except DiagnosticIntegrityError:
+                self._diagnostics = None
                 result.diagnostics = ReplayDiagnostics("unavailable", ("reconciliation_failed",))
             except Exception:  # noqa: BLE001 - optional aggregation boundary
+                self._diagnostics = None
                 result.diagnostics = ReplayDiagnostics("unavailable", ("aggregation_failed",))
         return result
 
