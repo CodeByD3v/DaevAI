@@ -53,7 +53,9 @@ VARIANTS = {
     "representative": ("driver", "compute", "encoded", "incremental"),
     "stress": ("driver", "compute", "encoded", "incremental"),
     "long": ("driver", "incremental"),
-    "scale_1x": ("incremental",), "scale_2x": ("incremental",), "cap": ("incremental",),
+    "scale_1x": ("driver", "compute", "incremental"),
+    "scale_2x": ("driver", "compute", "incremental"),
+    "cap": ("incremental",),
 }
 MIB = 1024 ** 2
 
@@ -112,7 +114,7 @@ def _bytes(root: object, seen: set[int] | None = None) -> int:
         return size + sum(_bytes(item, seen) for item in root)
     if is_dataclass(root):
         return size + sum(_bytes(getattr(root, f.name), seen) for f in fields(root))
-    if type(root).__module__.startswith("features."):
+    if isinstance(root, FeatureEngine) or type(root).__module__.startswith("features."):
         slots = getattr(type(root), "__slots__", ())
         return size + _bytes(getattr(root, "__dict__", None), seen) + sum(
             _bytes(getattr(root, name), seen) for name in slots if hasattr(root, name)
@@ -131,6 +133,8 @@ class _Timed(FeatureEngine):
     def __init__(self, fixture: Fixture, parameters: Parameters) -> None:
         super().__init__(fixture.scope, fixture.request, parameters=parameters)
         self.hist = array("Q", [0]) * 10_001
+        self.batches = array("Q", [0]) * 1001
+        self.batch_ns = 0
         self.delivery_ns: dict[MarketKey, int] = {}
 
     def _seal_market(self, market: Any, decision: int) -> FeatureSnapshot | None:
@@ -140,16 +144,22 @@ class _Timed(FeatureEngine):
         self.hist[min(len(self.hist) - 1, tick)] += 1
         return result
 
-    def percentile(self, fraction: float) -> int:
-        need = math.ceil(sum(self.hist) * fraction)
-        for tick, count in enumerate(self.hist):
+    def record_batch(self, duration: int) -> None:
+        self.batch_ns += duration
+        tick = (duration + 999_999) // 1_000_000
+        self.batches[min(len(self.batches) - 1, tick)] += 1
+
+    @staticmethod
+    def percentile(histogram: array[int], fraction: float) -> int:
+        need = math.ceil(sum(histogram) * fraction)
+        for tick, count in enumerate(histogram):
             need -= count
             if need <= 0:
                 return tick
         raise AssertionError("empty latency samples")
 
 
-def _drivers(fixture: Fixture) -> int:
+def _drivers(fixture: Fixture, measure_heap: bool) -> dict[str, Any]:
     windows = admit(fixture.scope, fixture.request, CANDLE_ONLY)
     cursors = {key: iter(fixture.read(window)) for key, window in windows.items()}
     heads = {key: next(cursor, None) for key, cursor in cursors.items()}
@@ -164,17 +174,17 @@ def _drivers(fixture: Fixture) -> int:
                     head = next(cursors[key], None)
                 heads[key] = head
             decisions += 1
-    return decisions
+    return {"decisions": decisions, "retained_bytes": _bytes((windows, cursors, heads)) if measure_heap else None}
 
 
 def _incremental(fixture: Fixture, parameters: Parameters, shape: str) -> dict[str, Any]:
     engine = _Timed(fixture, parameters)
-    empty_bytes = _bytes(engine) if shape in ("scale_1x", "scale_2x", "cap") else 0
     cursors = {key: iter(fixture.read(window)) for key, window in engine.windows.items()}
     heads = {key: next(cursor, None) for key, cursor in cursors.items()}
     growth = {}
     decisions = 0
     for index, (decision, markets) in enumerate(engine.decisions(), 1):
+        batch_started = perf_counter_ns()
         for market in markets:
             started = perf_counter_ns()
             for family in FAMILIES:
@@ -187,22 +197,35 @@ def _incremental(fixture: Fixture, parameters: Parameters, shape: str) -> dict[s
                 engine.watermark(key, decision)
             engine.delivery_ns[market] = perf_counter_ns() - started
         decisions += len(engine.seal(decision))
+        engine.record_batch(perf_counter_ns() - batch_started)
         if shape == "long" and index in (10_000, 100_000):
             growth[str(index)] = _bytes(engine)
+    retained = _bytes((engine, cursors, heads)) if shape.startswith("scale_") else None
+    max_key_bytes = None
+    if shape == "cap":
+        max_key_bytes = max(
+            _bytes((market, tuple(engine.windows[StreamKey(key, family)] for family in FAMILIES)))
+            for key, market in engine._markets.items()
+        )
     return {
-        "decisions": decisions, "p95_us": engine.percentile(.95), "p99_us": engine.percentile(.99),
-        "retained_empty_bytes": empty_bytes,
-        "retained_bytes": _bytes(engine) if empty_bytes else None,
+        "decisions": decisions, "p95_us": engine.percentile(engine.hist, .95),
+        "p99_us": engine.percentile(engine.hist, .99),
+        "timestamp_batch_seconds": engine.batch_ns / 1_000_000_000,
+        "timestamp_batch_p95_ms": engine.percentile(engine.batches, .95),
+        "timestamp_batch_p99_ms": engine.percentile(engine.batches, .99),
+        "retained_bytes": retained, "max_retained_key_bytes": max_key_bytes,
         "state_samples_bytes": growth,
     }
 
 
 def _worker(shape: str, variant: str) -> dict[str, Any]:
+    setup_started = perf_counter()
     fixture = Fixture(shape)
     parameters = Parameters(atr=256, ema=256, adx=256, volume=256, donchian=256) if shape == "cap" else DEFAULT_PARAMETERS
+    setup_seconds = perf_counter() - setup_started
     started = perf_counter()
     if variant == "driver":
-        result: dict[str, Any] = {"decisions": _drivers(fixture)}
+        result = _drivers(fixture, measure_heap=shape.startswith("scale_"))
     elif variant == "incremental":
         result = _incremental(fixture, parameters, shape)
     else:
@@ -217,7 +240,8 @@ def _worker(shape: str, variant: str) -> dict[str, Any]:
             result["stream_sha256"] = checksum.hexdigest()
     elapsed = perf_counter() - started
     assert result["decisions"] == fixture.count * fixture.bars
-    return {**result, "seconds": elapsed, "decisions_per_second": result["decisions"] / elapsed,
+    return {**result, "seconds": elapsed, "setup_seconds": setup_seconds,
+            "decisions_per_second": result["decisions"] / elapsed,
             "records_read": fixture.records_read, "peak_rss_mib": _rss() / MIB}
 
 
@@ -240,7 +264,7 @@ def _checks(shape: str, samples: dict[str, list[dict[str, Any]]]) -> dict[str, A
                      for item in samples["incremental"])
         checks.update(state_growth=growth <= MIB, rss_uplift=uplift <= 16)
     elif shape == "cap":
-        checks["state_per_key"] = max(item["retained_bytes"] for item in samples["incremental"]) <= 64 * 1024 * 2000
+        checks["state_per_key"] = max(item["max_retained_key_bytes"] for item in samples["incremental"]) <= 64 * 1024
     if "encoded" in samples:
         checks["deterministic_bytes"] = len({item["stream_sha256"] for item in samples["encoded"]}) == 1
     checks["same_inputs"] = len({item["records_read"] for trial in samples.values() for item in trial}) == 1
@@ -285,13 +309,16 @@ def _run(args: argparse.Namespace) -> None:
         _save(output, evidence)
     if "scale_1x" in evidence["shapes"] and "scale_2x" in evidence["shapes"]:
         small, big = (evidence["shapes"][shape] for shape in ("scale_1x", "scale_2x"))
-        time_ratio = big["median_seconds"]["incremental"] / small["median_seconds"]["incremental"]
+        time_ratio = big["median_seconds"]["compute"] / small["median_seconds"]["compute"]
         heaps = [
-            max(item["retained_bytes"] - item["retained_empty_bytes"] for item in cell["samples"]["incremental"])
+            max(item["retained_bytes"] for item in cell["samples"]["incremental"])
+            - max(item["retained_bytes"] for item in cell["samples"]["driver"])
             for cell in (small, big)
         ]
+        assert min(heaps) > 0
         heap_ratio = heaps[1] / heaps[0]
         evidence["scaling"] = {"time_ratio": time_ratio, "heap_ratio": heap_ratio,
+                               "driver_adjusted_heap_bytes": heaps,
                                "checks": {"time": time_ratio <= 2.5, "heap": heap_ratio <= 2.25}}
         _save(output, evidence)
 
