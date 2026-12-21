@@ -183,30 +183,35 @@ def _incremental(fixture: Fixture, parameters: Parameters, shape: str) -> dict[s
     heads = {key: next(cursor, None) for key, cursor in cursors.items()}
     growth = {}
     decisions = 0
+    max_key_bytes = None
     for index, (decision, markets) in enumerate(engine.decisions(), 1):
+        fill_cap_slots = shape == "cap" and index == fixture.bars - 1
         batch_started = perf_counter_ns()
         for market in markets:
             started = perf_counter_ns()
             for family in FAMILIES:
                 key = StreamKey(market, family)
                 head = heads[key]
-                while head is not None and head.evidence.available_ms <= decision:  # type: ignore[operator]
+                through = decision + fixture.width if fill_cap_slots and family == "candle" else decision
+                while head is not None and head.evidence.available_ms <= through:  # type: ignore[operator]
                     engine.ingest(key, head)
                     head = next(cursors[key], None)
                 heads[key] = head
                 engine.watermark(key, decision)
             engine.delivery_ns[market] = perf_counter_ns() - started
+        if fill_cap_slots:
+            probe_started = perf_counter_ns()
+            assert all(len(market.slots) == 2 and market.current is not None for market in engine._markets.values())
+            max_key_bytes = max(
+                _bytes((market, tuple(engine.windows[StreamKey(key, family)] for family in FAMILIES)))
+                for key, market in engine._markets.items()
+            )
+            batch_started += perf_counter_ns() - probe_started
         decisions += len(engine.seal(decision))
         engine.record_batch(perf_counter_ns() - batch_started)
         if shape == "long" and index in (10_000, 100_000):
             growth[str(index)] = _bytes(engine)
     retained = _bytes((engine, cursors, heads)) if shape.startswith("scale_") else None
-    max_key_bytes = None
-    if shape == "cap":
-        max_key_bytes = max(
-            _bytes((market, tuple(engine.windows[StreamKey(key, family)] for family in FAMILIES)))
-            for key, market in engine._markets.items()
-        )
     return {
         "decisions": decisions, "p95_us": engine.percentile(engine.hist, .95),
         "p99_us": engine.percentile(engine.hist, .99),
