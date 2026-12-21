@@ -139,6 +139,39 @@ def test_a05_watermark_after_cutoff_and_behind_watermark_are_different():
     assert second.reasons[0] == "input_stream_failed" and second.values[-1] == .0001
 
 
+@pytest.mark.parametrize(
+    ("times", "reason"),
+    [
+        ((HOUR - 1, HOUR - 1, HOUR - 1), "invalid_candle_clock"),
+        ((HOUR, HOUR - 1, HOUR), "input_stream_failed"),
+        ((HOUR, HOUR + 1, HOUR), "input_stream_failed"),
+    ],
+)
+def test_a05_ongoing_candle_and_contradictory_clocks_are_isolated(times, reason):
+    scope, request = authorized(A, B, bars=2)
+    first = candle(request, 0)
+    event, observed, available = times
+    malformed = replace(first, evidence=replace(first.evidence, event_ms=event, observed_ms=observed,
+                                                available_ms=available))
+    healthy = StreamKey(B, "candle")
+    a, b, *_ = _replay(scope, request, {CANDLES: [malformed], healthy: [candle(request, 0, key=B)]})
+    assert a.reasons[7] == reason
+    assert b.values[7] == pytest.approx(.4)
+
+
+def test_a05_registered_decision_lag_admits_equality_and_keeps_close_separate():
+    scope, request = authorized(bars=4, evidence_class="qualified_development")
+    source = {CANDLES: [candle(request, 0, available=HOUR + 13), candle(request, 1, available=2 * HOUR + 14)]}
+    with pytest.raises(FeatureSnapshotRejected, match="unregistered_decision_timing"):
+        _replay(scope, request, source)
+    profile = replace(CANDLE_ONLY, decision_lag_ms=13, timing_evidence_ref="test-consumer-lag")
+    first, second, *_ = _replay(scope, request, source, profile)
+    assert first.decision_ms == first.max_available_ms == HOUR + 13
+    assert first.input_provenance[7].last_event_ms == HOUR
+    assert first.values[7] == pytest.approx(.4)
+    assert second.decision_ms == 2 * HOUR + 13 and second.reasons[7] == "missing_candle"
+
+
 def test_a06_a07_gaps_rewarm_and_only_timely_repairs_are_admitted():
     scope, request = authorized(bars=11)
     values = (100, 103, 99, 102, 100)
@@ -200,6 +233,38 @@ def test_a10_funding_expires_when_as_of_schedule_coverage_ends():
     first, second, *_ = _replay(scope, request, {FUNDING: explicit})
     assert first.values[-1] == 0
     assert second.reasons[-1] == "funding_schedule_unknown"
+
+
+def test_a10_requires_schedule_and_regular_rate_without_settlement_price():
+    scope, request = authorized(bars=4)
+    due = HOUR - 1
+    rate = _funding(request, due, rate=-.0002)
+    assumed = _funding(request, due, source_kind="assumed", rate=.5)
+    schedule = _funding(request, due, "schedule")
+    assert _replay(scope, request, {FUNDING: [rate]})[0].reasons[-1] == "funding_schedule_unknown"
+    assert _replay(scope, request, {FUNDING: [schedule, assumed]})[0].reasons[-1] == "missing_funding_settlement"
+    assert _replay(scope, request, {FUNDING: [schedule, assumed, rate]})[0].values[-1] == -.0002
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a02_a09_funding_schedule_tie_matches_with_ahead_of_seal_delivery(reverse):
+    scope, request = authorized(bars=4)
+    due = 2 * HOUR - 10
+    schedule = _funding(request, due, "schedule", record_id="a", covered_until_ms=4 * HOUR)
+    other = _funding(request, due, "schedule", record_id="z", covered_until_ms=3 * HOUR)
+    records = [other, schedule] if reverse else [schedule, other]
+    records.append(_funding(request, due, rate=-.0002))
+    batch = _replay(scope, request, {FUNDING: records}, parameters=SMALL)
+    engine = FeatureEngine(scope, request, parameters=SMALL)
+    for index, (decision, _) in enumerate(engine.decisions()):
+        if index == 0:
+            for item in records:
+                engine.ingest(FUNDING, item)
+        _watermark(engine, max(decision, 2 * HOUR))
+        assert engine.seal(decision) == (batch[index],)
+    assert batch[0].reasons[-1] == "funding_schedule_unknown"
+    assert batch[2].values[-1] == -.0002
+    assert batch[3].reasons[-1] == "funding_schedule_unknown"
 
 
 def test_a11_lifetime_and_network_isolation():
@@ -304,7 +369,7 @@ def test_a14_candle_funding_revision_and_buffer_bounds():
     assert b.reasons[0] == "missing_candle"
 
 
-@pytest.mark.parametrize("denied", ["purpose", "protected", "warmup", "funding", "identity", "manifest"])
+@pytest.mark.parametrize("denied", ["purpose", "protected", "decision_window", "warmup", "funding", "identity", "manifest"])
 def test_a16_scope_rejection_precedes_source_open(denied):
     scope, request = authorized(bars=5)
 
@@ -319,6 +384,8 @@ def test_a16_scope_rejection_precedes_source_open(denied):
         scope = replace(scope, protected_intervals=((0, HOUR),))
         request = replace(request, scope_sha256=scope_sha256(scope))
         approved = replace(approved, scope_sha256=request.scope_sha256)
+    elif denied == "decision_window":
+        request = replace(request, end_ms=scope.end_ms + 1)
     elif denied == "warmup":
         request = replace(request, warmup_start_ms=-1)
     elif denied == "funding":

@@ -31,6 +31,7 @@ from features.inputs import (
     first_decision,
     funding_payload,
     market_order,
+    record_order,
 )
 from features.manifest import (
     evidence_commitment,
@@ -413,6 +414,11 @@ class FeatureEngine:
             self._fail_stream(key, "input_buffer_limit")
             return
         same = [item for item in pending if item.due_ms == due and item.kind == record.kind]
+        if record.kind != "regular" and same:
+            prior = same[0]
+            if record_order(record) < record_order(prior):
+                pending[pending.index(prior)] = record
+            return
         payload = funding_payload(record)
         for item in same:
             if funding_payload(item) == payload:
@@ -427,8 +433,6 @@ class FeatureEngine:
             if len(same) + existing >= REVISION_CAP:
                 market.funding_overflows[due] = available
                 return
-        elif same:
-            return
         pending.append(record)
 
     @property
