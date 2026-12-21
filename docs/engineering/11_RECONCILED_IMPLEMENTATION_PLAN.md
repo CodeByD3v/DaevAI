@@ -168,7 +168,9 @@ Docs 07–10 apply under [12](12_RESEARCH_PREREGISTRATION_PROTOCOL.md): mandator
 
 **Capital-turnover research extension (2026-11-27; no new work-package IDs).** The user-supplied X desk descriptions are hypotheses, not demonstrated profitability or proof of Claude authorship. Canonical contract: doc 08 §6; modeling policy: MODELING.md §7.1; experiments: doc 10. No paid inference, news or market-data dependency. Reuse existing work:
 - P1-B/W06: holding/reservation time, actual net PnL per margin-hour, exposure and decision attribution.
-- P1-C/W09: causal reference-distance, volatility, OI change/reset and signed-volume features; quality, availability and coverage; order-book/whale feeds conditional only.
+- P1-C/W09: the 11-feature v1 core includes volatility, signed volume, prior price references and as-of settled
+  funding. Reference-distance, OI change/reset and cross-sectional relative strength remain conditional on data
+  evidence and separate feature approval. Order-book and whale-related feeds remain separately gated. [Feature disposition](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#3-proposed-versioned-feature-inventory)
 - P1-D/E/W10: matched factor, calibrated probability, return, net R, notional and capital-time ranking ablations; causal Kalman versus EMA/EWMA; no-trade/EMA/take-all; 4h research, 1h paper unchanged.
 - P2-C/W12: independent portfolio hard constraints, atomic reservations, candidate allocation and release; P2-A financial correctness required for integrated paper, regardless of account count.
 - P3-A/W07: consistent cohort ordering, cost/fill/duration and capital-release semantics in replay and paper; no retroactive intents.
@@ -211,6 +213,18 @@ The F labels are audit references in [13 §3](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDI
 | Concurrent funding ingestion | P0-C qualification (targeted fix only if reproduced) | Isolated PG concurrent conflict test; issue evidence preserved |
 | Persistence/event-bus telemetry | P2-B / DAI-07,13 | Accepted/persisted/dropped/failed counts reconcile; bounded diagnostics |
 | Release authenticity | P0-D operational qualification | Trusted expected checksum and source; distinguish integrity from signing/attestation |
+
+### P1-C follow-up evidence
+
+- **F06 and F07:** qualify an authorized prospective source for observation, receipt, revision and consumer-visible
+  timestamps, with retries, repairs, clock uncertainty and venue/network binding. Register unavailable history explicitly.
+- **F12 / P1-D:** preserve the exact availability and revision evidence in bounded immutable research inputs.
+  Enforce protected-data authorization through actual loader and export entry points under protocol 12.
+- **F10 / P3-A and later paper integration:** measure timing at the consumer boundary and register justified
+  lag and late-data policies. Require recorded-stream parity and separate operational approval.
+
+The follow-up plan retains each existing package owner and approval gate. P1-C's scope is the versioned
+feature provider and its engineering evidence. [Availability evidence plan](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification)
 
 ### Entry and exit gates by package
 

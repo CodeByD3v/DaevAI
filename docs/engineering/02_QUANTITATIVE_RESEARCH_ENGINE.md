@@ -94,7 +94,7 @@ class FeatureProvider(Protocol):
     def snapshot(self, symbol: str, timeframe: str, decision_ms: int) -> FeatureSnapshot: ...
 ```
 
-**Tests:** hand-calculated fixtures; batch/incremental parity; prefix invariance (future data appended cannot alter historical features); null/gap handling; stale OI; out-of-order and duplicate observations; deterministic cross-sectional ranks with tied values; late-arrival/revision provenance; bounded memory. Reject a snapshot if `max_available_ms > decision_ms` or required features invalid.
+Exercise hand-calculated fixtures, batch/incremental parity, append-stable historical snapshots, null and gap handling, late/revised/duplicate input, and bounded memory. Reject a snapshot with `max_available_ms > decision_ms`. For an otherwise usable snapshot, a consumer abstains when a required feature or quality gate is unavailable. Stale OI and cross-sectional ranking ties belong to the tests of their conditional extensions. [P1-C acceptance plan](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#8-acceptance-and-traceability-plan)
 
 ## 4. Market intelligence and opportunity scanner
 
@@ -108,7 +108,13 @@ Candidate score initially transparent and versioned: compare independent single-
 
 The conditional capital-time allocation score and candidate cohort contract are in [08 §6](08_AI_ML_INTELLIGENCE_ARCHITECTURE.md#6-scanner-ranking-and-orchestration). Extend W06/P1-B attribution with decision-to-fill, reserve-to-release and fill-to-exit duration, time-integrated allocated margin/reservations, net PnL per margin-hour, exposure, turnover, unfilled/cancelled orders and capital freed. Separate hypothetical replay from actual fills. Report portfolio net PnL / total capital-time, not an unweighted average of trade ratios; zero denominator is undefined. Track concentration, slot utilization, missed opportunities and rejection reasons.
 
-W09/P1-C: causal distance to a prior reference (Donchian/reference open/VWAP as applicable), volatility and signed-volume proxy, OI change/reset candidate (sample-aware, no inference of individual whale identity), funding known at decision, cross-sectional relative strength. Order-book state is not collected and must not be synthesized. Use 4h initial research, 1h paper control unchanged.
+W09/P1-C v1 proposes 11 outputs across historical returns, ATR and ATR%, EMA slope, ADX, relative volume,
+signed taker-buy imbalance, prior Donchian bounds and settled funding known at decision. Causal reference
+distance, OI change/reset and cross-sectional relative strength remain conditional W09 work. Reference
+distance needs an evidenced reference policy, OI needs qualified sample/receipt and reset evidence, and
+cross-sectional work needs as-of membership, synchronization and retained cohort inputs for P1-E. Any
+order-book work needs separate collection approval. Use 4h initial research with the existing 1h paper
+control. [V1 inventory and later dependencies](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#3-proposed-versioned-feature-inventory)
 
 W10/P1-D/E: subject to the staged approval and trial cap in 12, preregister matched comparisons of arrival-order/deterministic baseline, single-factor ranking, calibrated logistic/boosted probability, expected net return, net R/notional efficiency, capital-time efficiency, and causal filtering ablations. Use shared portfolio simulation with the same costs, risk and capital, no-trade/take-all/EMA controls, chronological folds, registered trial budget and prospective holdout. Do not infer strategy profitability from the source posts or speed of recycling.
 
@@ -180,6 +186,16 @@ Use [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--ca
 Qualify actual venue history using bounded dry run and capped repair; preserve source conflicts and Special issues. Strict exact-rate coverage is distinct from exact price coverage; disclose estimated settlement marks and amounts, register sensitivity. Frozen EMA control: same scope/cost/config, preserve historical reports, run strict baseline or report INSUFFICIENT DATA, rerun after P1-A if liquidation source changes. Do not tune on prospective holdout. P1-B must capture initial risk, MFE/MAE only during actual holding interval, delay, duration, gross executed PnL, fees, funding, net R and trigger/execution prices; reconcile equity with realized and any open-position components explicitly, never double-subtract embedded slippage. Hand-calculated trades, zero-trade schema and open-position reconciliation fixtures required.
 
 ### P1-C/D/E — causal features, snapshots and experiments (F12)
-Causal feature contract includes actual availability time, quality and version; missing required data yields abstention/exclusion, not zero. Prefix invariance, batch/incremental equivalence and hand fixtures. For P1-D retain the exact normalized inputs via bounded consistent read/export; cover trade/mark/funding/metadata/quality, stable ordering, checksums and extraction revision. P0-D hashes alone cannot reconstruct rows. Test concurrent repair and deterministic rerun, corruption and missing snapshot failure. Use doc 12 loader-enforced holdout rules before extraction or inspection; November 2025–November 2026 is inspected, not holdout. Keep ≥3 chronological folds, purge/embargo, registered trial budget and dependence-aware uncertainty. P1-E uses registered Donchian, regime-trend and cross-sectional momentum hypotheses and matched no-trade/take-all/EMA controls. Record pass/fail/insufficient; no profitability guarantee.
+Causal features include actual consumer availability, quality and version. Missing required data yields
+abstention or exclusion. For P1-D, retain exact normalized trade, mark, funding, metadata and quality
+inputs via bounded consistent read/export, with stable ordering, checksums, extraction revision, and
+available observation, revision and visibility evidence. Verify concurrent repair, deterministic replay
+and explicit failure for missing or corrupt snapshots. Immutable latest-row exports preserve their
+extraction and require separate historical visibility evidence to support an earlier as-of claim. Apply
+doc 12 loader-enforced holdout rules before extraction or inspection. Preserve the original November
+2025–November 2026 interval as inspected development data. Retain the chronological folds, purge and
+embargo, registered trial budget and dependence-aware uncertainty requirements. P1-E uses registered
+Donchian, regime-trend and cross-sectional momentum hypotheses and matched no-trade, take-all and EMA
+controls. Record pass, fail or insufficient. [P1-C qualification contract](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification)
 
 Do not introduce a new research phase or require P2-A financial migration for offline research. Integrated paper and independent challengers retain separate gates in 11/10. Evidence packets per 13 §7 required before closure.

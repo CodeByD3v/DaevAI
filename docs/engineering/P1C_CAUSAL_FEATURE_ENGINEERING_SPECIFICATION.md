@@ -1,6 +1,8 @@
 # P1-C / W09 — Causal feature engineering specification and approval gate
 
-**Status** Proposed on 2026-12-21. Independent review and explicit owner approval are required before application coding.
+**Status** Proposed on 2026-12-21. Independent review accepted the architecture, audit, definitions and fixtures in
+`e7440c21236ddb0d762a18993ad4ab796e517a0b`. Clarifications C01–C05 are incorporated below. Application coding
+requires final owner approval of the amended decisions.
 
 ## 1. Checkpoint and scope
 
@@ -43,7 +45,32 @@ provider concept. [Plan 11](11_RECONCILED_IMPLEMENTATION_PLAN.md) sets the minim
 This is a source audit. It sampled no production or protected data and measured no venue coverage or historical
 latency. Synthetic fixtures provide complete availability envelopes. An approved development source needs
 an observable receipt/visibility boundary and explicit dataset binding. A historical cut with only latest
-rows reports insufficient point-in-time evidence. Retaining immutable research inputs remains F12.
+rows reports insufficient point-in-time evidence.
+
+### C01. Historical availability and research qualification
+
+Latest-row historical tables retain the version visible at extraction. For a repaired or revised row, the
+original version, its delivery time and the time each consumer could have read it may all be unknown.
+Freezing those rows in an immutable snapshot makes the extraction reproducible. Missing historical availability
+remains unknown after the freeze. Event time, closure status, import time and extraction time each retain their
+own meaning. Assign consumer availability only from evidence of visibility at the declared reader.
+
+| Evidence and use | Admission and reporting |
+| --- | --- |
+| Strict point-in-time research | Each required observation, revision and eligibility fact has admissible consumer-availability evidence as of the profile's cutoff. Unknown times yield missing features or insufficient coverage. Strict feature qualification is one prerequisite. Confirmatory use also requires the registered dataset, hypothesis, holdout and review gates in protocol 12. |
+| Authorized non-confirmatory exploration | Register the purpose, source, allowed development bounds and limitations separately. A latest-row availability audit or retrospective event-time calculation belongs to that authorized exploratory record and carries a non-confirmatory label. P1-C applies the same strict feature engine to any admitted subset with real availability evidence. Rows lacking proof remain unavailable to the feature provider. There is no fallback clock, automatic downgrade or compatibility path that assigns artificial historical timestamps. |
+| Synthetic development | A fixture can declare event, observation, receipt and visibility times by construction. Its outputs carry the synthetic evidence class and serve engineering tests. |
+
+The follow-up below registers evidence work against existing packages. Each package needs its own approval
+before instrumentation or qualified research. P1-C changes no production schema or collector.
+
+| Follow-up owner | Evidence to deliver | Acceptance of that later work |
+| --- | --- | --- |
+| F06 and F07 data qualification | Propose an authorized prospective capture that distinguishes source event and observation, receipt time, version identity and supersession, and consumer-visible time for each selected record. Cover repairs, funding issues, clock source and uncertainty, restart and venue/network binding. | Trace selected candle and funding versions across these clocks. Report who could read each version and when. Retain discrepancies, missing evidence and unqualified sources explicitly. |
+| F12 / P1-D snapshot retention | Retain the exact normalized observations, availability and revision evidence, authorization and pins in a bounded immutable research snapshot. Include a separate exploratory designation when applicable. | Reproduce strict as-of cuts from retained evidence. Verify that a snapshot of latest rows alone continues to lack historical availability qualification. Enforce holdout authorization at the actual loader/export boundary under protocol 12. |
+| F10 / P3-A and later integration | Measure receipt-to-consumer latency and availability at the eventual replay or paper interface on authorized evidence. Register the decision lag, deadline, consumer clock and late-data policy against those observations. | Demonstrate parity and abstention at documented cutoffs, including restart and late arrival. Any paper integration requires its separate gate. |
+
+[Research access protocol](12_RESEARCH_PREREGISTRATION_PROTOCOL.md#5a-power-placebo-controls-and-holdout-enforcement) · [Package ownership](11_RECONCILED_IMPLEMENTATION_PLAN.md#p1-c-follow-up-evidence)
 
 ## 3. Proposed versioned feature inventory
 
@@ -83,13 +110,20 @@ initialization or availability changes. Distinct approved parameter profiles ret
 
 | Candidate family | Classification | Conditions or disposition |
 | --- | --- | --- |
-| Prior-reference distance | Conditional | Distance `(C_t−reference)/reference` to a valid Donchian boundary is derivable from the mandatory outputs. A UTC day-open reference needs the correct declared timeframe/boundary and eligible data. A candle VWAP from matching quote/base sums needs verified quote-volume coverage and positive total volume. Submit a separate feature and reference policy before adding any distance column. |
-| OI change and resets | Conditional | Need trustworthy per-response availability, network and units, two comparably sampled positive OI quantities, a declared lag and maximum sample age/skew, and known reset or lifecycle boundaries. Missing/stale/reset samples yield null and start a new comparison segment. Current poll-cycle timestamps and default zeros do not meet those conditions. No OI-derived notional, inferred whale positions or repair of historical values. |
-| Cross-sectional relative strength | Conditional | Needs registered, as-of membership, synchronized decision grid and explicit per-symbol deadlines, watermark and minimum cohort completeness. Do not join to modern listings or fill late constituents. For a later rank proposal, sort by return and canonical symbol key for reproducible presentation and give equal values equal rank. Freeze tie and completeness rules before adding features. |
-| Mark/index/last divergence, funding change/z scores, quote turnover, realized volatility, RSI, broader candle/structure/regime features | Deferred | Candidate families remain in the research catalogue. They need an explicit use case, coverage, causal join and version approval before inclusion. The mandatory feature set contains the latest settled funding rate only. |
-| Liquidation clusters, multi-venue basis, depth/BBO, whale/owner identity, wallet, order-book, news and paid feeds | Deferred | Existing capture and permissions do not provide reliable inputs. V1 adds no ingestion service, external feed or dependency. |
+| Prior-reference distance | Conditional W09 follow-up | Donchian distance can use the v1 prior bounds and an eligible current close. UTC day open needs a registered timeframe/boundary. Candle VWAP needs matching base and quote observations, qualified quote-volume coverage and positive total volume. Register the reference and tolerance under W09 before a separate version proposal. |
+| OI change and resets | Conditional W09 follow-up | Require F07 availability/coverage evidence, trustworthy per-response receipt, source/network and units, a declared lag and maximum sample age/skew, and reset/lifecycle evidence. Missing/stale/reset samples yield null and start a new comparison segment. Add a separate versioned W09 design after qualification. |
+| Cross-sectional relative strength | Conditional W09 input to P1-E / W10 | Require F07 as-of membership and synchronized eligible observations, and F12 retention of the evaluated cohort. Register deadlines, minimum completeness and equal-value ties before including a versioned cross-sectional feature or running the P1-E hypothesis. |
+| Funding change and z scores, mark/index/last divergence, quote turnover or signed-flow extensions | Deferred research candidates | Funding extensions require F06 and qualified settlement sequences. Divergence and flow extensions require F07 evidence of comparable clocks, units and coverage. Exact source/feature contracts require separate approval. |
+| Realized volatility, RSI, broader trend, structure and regime families | Deferred research candidates | Retained under the doc 02 catalogue. Require a preregistered research use case and a versioned causal formula. V1 delivers only the registered ATR, EMA slope, ADX, returns, volume and Donchian measures. |
+| Liquidation clusters, multi-venue basis, depth/BBO, whale/owner identity, wallet, order-book, news and paid feeds | Deferred or out of scope | Depth/BBO and order-book research remain separately conditional on a supported collection design. The existing limitations on liquidations, whale/ownership evidence and basis remain. The v1 scope excludes new feeds, paid data and collection design. |
+
+This disposition carries forward doc 02 and doc 11. The v1 registry contains the same 11 mandatory implemented
+features. A feature's schema presence is independent of its availability on a given decision or its inclusion
+in a consumer's required mask. [Research catalogue](02_QUANTITATIVE_RESEARCH_ENGINE.md#3-feature-engine-specification) · [Sequencing](11_RECONCILED_IMPLEMENTATION_PLAN.md)
 
 ## 4. Decision clock, availability and continuity
+
+### C02. Cutoffs, transport watermarks and profiles
 
 | Clock | Contract |
 | --- | --- |
@@ -97,20 +131,41 @@ initialization or availability changes. Distinct approved parameter profiles ret
 | Candle interval | `[open_ms, close_ms)` with `close_ms=open_ms+timeframe_ms` on the UTC grid. Normalize an inclusive venue close-time convention to this boundary. Forming candles are ineligible. |
 | Observed `observed_ms` | Evidence of when the source or importer observed a version. Store with its clock/meaning. If required evidence is absent there is no eligibility claim. |
 | Available `available_ms` | Earliest proven time that the declared consumer could read this version from the selected source. For a received event this means usable receipt. For a database consumer it includes visible commit or equivalent evidence. Require `event_ms≤observed_ms≤available_ms` on the normalized clock. Future-dated or contradictory evidence fails closed. A later backfill uses its actual proven availability. |
-| Decision `D` | Explicitly scheduled at `close_ms + decision_lag_ms`, with a fixed lag for the entire profile and `0≤lag<timeframe_ms`. Default proposal is 0. All observations actually available at exactly `D` may be used only when delivered before the decision seal. Neither processing time nor a later extraction timestamp changes `D`. |
-| Availability watermark | Caller provides a nondecreasing frontier confirming that records with availability up to that boundary have been delivered for the declared scope. Drain and resolve the full equal-time group before sealing `D`. A completion watermark for candle market time cannot substitute for this frontier. |
+| Decision cutoff `D` | Scheduled at `close_ms + decision_lag_ms`, with a fixed lag and `0≤lag<timeframe_ms` for each timeframe in the profile. An observation available exactly at `D` is eligible if delivered before the seal. Processing and extraction times leave `D` fixed. |
+| Replay transport watermark `W` | Inclusive frontier asserting delivery of all availability-ordered envelopes through `W` for the declared scope and stream. `W≥D` and resolved equal-time groups are required before sealing `D`. The frontier may advance well beyond the historical decision during replay. All value and eligibility joins still filter by `available_ms≤D` and `event_ms≤D`. The watermark records transport progress separately from historical observations and candle closure. |
 
 Require both `event_ms≤D` and `available_ms≤D`. The current decision candle is the registered candle
 closing at `D−decision_lag_ms`. Consume prior-reference features before
 appending the current high/low/volume. Candle-derived values require an eligible current candle. Funding is
 reported independently and can remain available during a candle gap, but callers needing a current candle abstain.
 
+Zero lag is the approved synthetic/default computation convention. It supplies no live timing evidence.
+Real research and eventual paper integration must preregister and justify the lag, reader visibility
+evidence, timestamp precision, late/equal-time handling and watermark policy for the declared source. A
+later replay watermark can show that delivery of the earlier slice is complete. The earlier eligibility
+cutoff stays fixed, including for market events with old timestamps, funding issues and repaired candles.
+
+The v1 registry always computes or explicitly marks each of its 11 features unavailable. A consumer profile
+has its own ID and version, required-feature mask and quality gates. Use registry order when serializing the
+mask. When a required value or quality gate is missing, produce `ABSTAIN` and its named causes. A consumer
+can inspect the otherwise valid snapshot, including unaffected values. A fatal input rejection produces no
+usable snapshot and takes precedence over mask evaluation.
+
+| Acceptance profile | Required mask | Expected behavior on eligible synthetic fixtures |
+| --- | --- | --- |
+| `candle_only.v1` | `close_return_1.v1`, `atr.v1`, `atr_pct.v1`, `relative_volume.v1` | After warm-up, optional missing funding and taker buy yield two nulls. The required candle results remain valid and the profile is eligible. Missing required volume or an invalid OHLC candle causes abstention. |
+| `funding_dependent.v1` | The same four candle features plus `settled_funding_rate.v1` | With the same candle outputs and a missing regular settlement, abstain with that feature and its reason. When the qualified rate arrives at or before an eligible cutoff, a valid rate of zero satisfies the mask. Missing optional taker buy still affects only imbalance. |
+
+These masks are acceptance control cases, with no implied model or trading profile.
+
+### C03. Ingestion and failure boundaries
+
 Normalize records in availability order, with admitted records at the same time resolved as a group.
 Out-of-order market keys are permitted when availability ordering is valid. An older availability claim after
-its frontier is sealed is a transport/evidence violation. Abort the affected input stream with a bounded
-diagnostic, preserving already emitted snapshots. A replay without a valid ordering/watermark cannot emit a
-qualified snapshot. A batch reader may use a bounded ordered merge of authorized streams. It must not sort
-or deduplicate a whole history by market keys or use late arrivals to backdate a decision.
+its frontier is sealed is a transport/evidence violation. Resolve identical duplicates deterministically
+and use only versions whose selection evidence passes the current cutoff. A batch reader may use a bounded
+ordered merge of authorized streams. Sort or group only bounded input buckets. A record between a decision
+and the watermark remains pending for a later eligible decision or is consumed as a late notice.
 
 For a candle identity, identical duplicate payloads and scope/dataset identity collapse to the same admitted
 version, with earliest proven availability and a stable evidence-identity tie-break at equal times. Conflicting candidates for the same key require an explicit
@@ -140,6 +195,21 @@ snapshots frozen. If the due schedule or coverage is unknown, or the expected ke
 | Network and source | A provider binds one approved venue/network and dataset namespace. Reject cross-network/source substitutions and incompatible instrument identity, stamps, manifest or decisions. Never merge testnet and mainnet observation state. Synthetic fixtures have a distinct evidence class and no research qualification. |
 | Conditional OI | A future OI feature must reject a stale, missing, conflicting or reset sample and refrain from stale carry-forward. V1 consumes no OI values. |
 
+| Failure boundary | Required disposition |
+| --- | --- |
+| Invalid isolated field on a valid candle key | Emit null for dependent features and retain unaffected features and keys. Missing or invalid base volume resets the volume window and disables imbalance for that candle. Invalid taker-buy data disables only imbalance for that candle. Invalid funding rate or missing as-of funding evidence affects the funding feature for that symbol. |
+| Unusable candle key within an admitted stream | If a candle identity and slot can be determined inside the approved scope, treat a malformed core observation, missing key, invalid quality or unresolved active-key conflict as a gap at that key's seal. Reset candle state for that symbol/timeframe and keep independent funding and other candle keys usable. An off-grid timestamp cannot be snapped to a valid key. Its expected slot follows the missing-candle rule if no valid candle arrives. |
+| Timely revision or late/conflicting observation | A timely, evidenced revision may replace a candidate for the unsealed key. Unresolved conflict yields `conflicting_observation` local to that key. A genuinely late candle version, whose proven availability exceeds its own decision cutoff, records a bounded notice and never mutates sealed state. A funding issue observed late affects the attributable due key only at eligible future decisions. |
+| Stream-fatal ordering, watermarks or bounded-buffer integrity | Abort the offending input stream if availability regresses, an observation arrives behind an inclusive watermark, its normalized envelope cannot be ordered safely, or the source breaches its permitted lookahead/aggregate buffer. Preserve already emitted snapshots. Dependent later features report `input_stream_failed` or the request returns a typed rejection if a usable decision cannot be sealed. Independently bound healthy streams may continue. Report the failed stream and cutoff with bounded diagnostics. |
+| Provider-wide authorization or identity failure | Reject the requested scope before opening or iterating its source if purpose, interval, symbols, timeframe, dataset pin or network/source claims disagree with the authorization. A provider-wide identity contradiction discovered after opening aborts the whole provider and prevents qualification of that run. Previously emitted bytes can be retained as failure evidence. |
+
+Validate the request and immutable authorization metadata, including the full warm-up and any funding
+read bounds, before invoking the source factory, opening a cursor or pulling an iterator. Use a fail-closed
+allowlist for synthetic and separately approved development scopes. Requests reaching a protected interval
+are rejected before any callback or read. Feature-envelope checks cover this proposed feature boundary.
+F12 / P1-D remains responsible for enforcing holdout access across the actual database, snapshot and export
+loaders. Later contradictions receive defense-in-depth rejection even if preflight metadata had matched.
+
 ## 5. Public interface and provenance
 
 Keep the doc 02 `FeatureProvider.snapshot(symbol, timeframe, decision_ms)` lookup shape. A provider instance
@@ -152,7 +222,7 @@ has the following contract.
 | `decision_ms`, `feature_set_version`, `manifest_sha256` | Integer UTC ms, version string, and digest of the ordered feature manifest. |
 | `values` and `status` | Ordered immutable tuples in registry order. Values are finite binary64 or null. Per-feature status contains `valid` or `unavailable`, stable reason codes and an optional feature dependency reference. Zero is distinct from null. An ordered name-to-value view can be exposed without letting callers change registry order. |
 | `max_available_ms` | Maximum availability of the actual admitted evidence used for value and quality decisions, including effective boundary/issue evidence. Null means no admitted evidence. Sanity-check `≤decision_ms` before returning. Preserve feature-level maxima as applicable. |
-| `quality_flags`, `input_provenance`, `snapshot_sha256` | Sorted stable flags, registered dataset/cut identity and per-feature dependency descriptors, and a checksum of the canonical snapshot payload. Each descriptor identifies input families, stream and source, first and last dependent key, count/recursive segment and declared availability evidence. |
+| `quality_flags`, `input_provenance`, `snapshot_sha256` | Sorted stable flags, registered dataset-scope identity, decision cutoff and per-feature dependency descriptors, and a checksum of the canonical snapshot payload. Each descriptor identifies input families, stream and source, first and last dependent key, count/recursive segment and declared availability evidence. |
 
 A fatal shape, scope, clock, manifest, or integrity error returns no usable vector and raises a typed
 `FeatureSnapshotRejected` with a stable reason. An eligible decision with partial evidence may return a
@@ -162,13 +232,28 @@ substitutes a value. Query only the exact decision from the incremental provider
 per key. A historical caller uses the batch iterator or its own authorized retained output. No unbounded
 in-memory snapshot cache or implicit earlier lookup.
 
+### C03. Ordering and stable identity
+
+Emit decisions in ascending order by `(decision_ms, canonical_symbol, timeframe_ms, canonical_timeframe)`
+within the bound provider. Compare canonical symbols and timeframe labels by UTF-8 byte order. For example,
+`A/1h`, `A/4h`, `B/1h` is the canonical order at a common cutoff. Wait until all relevant healthy streams can
+seal that cutoff, resolve equal-time records by their stable evidence identities, and drain the group before
+emitting a later decision. Preserve the same order for recorded key-local rejections, when applicable. Cross-network
+outputs belong to separate provider namespaces.
+
 The versioned manifest includes registry order, formulas/versions, parameters, clock and quality policy,
 required feature mask, timeframe widths, numerical convention, and admitted source/evidence classes. A
-scoped dataset reference records the venue/network, development authorization, source identity, provenance
-policy and study interval separately. The snapshot digest includes the static manifest and dataset-scope
-identity plus accepted dependency proofs and canonical values, nulls and flags. It excludes a whole-file hash
-that would change when future rows are appended. Keep raw whole-input checksums separately for provenance.
-This scheme cannot reconstruct rows and does not replace the P1-D immutable-input plan.
+dataset-scope ID hashes a canonical descriptor of the registered dataset ID, evidence class, venue/network,
+source identity, authorization ID, allowed symbols/timeframes and fixed authorized intervals, and provenance
+policy version. These are declared independently of rows seen, latest event time, runtime extraction bounds
+or transport watermark. Appending future observations inside the same authorized scope preserves the ID.
+Changing the registered scope or authorization creates a distinct scope ID.
+
+The snapshot digest includes the static manifest and dataset-scope ID, the decision identity and its as-of
+dependency proofs, values, nulls and flags. Include only evidence that could affect this decision under
+the applicable cutoff. Whole-input hashes, transport watermarks and future/late-feed notices belong to
+separate run provenance. Appending future-available observations inside the same scope preserves historical
+snapshot bytes and hashes. F12 remains the package for retaining the actual rows and evidence.
 
 Canonical serialization is UTF-8 JSON with fixed registry array order, sorted object keys, compact separators,
 normalized positive zero and `allow_nan=False`. Normalize float conversion at one boundary and use Python's
@@ -201,15 +286,59 @@ A prefix commitment covers the admitted stream through its declared cutoff. It c
 the dependent window. Avoid rescanning an entire prefix per snapshot.
 
 The proposed parameter cap is 256 bars per rolling period/lag, one active generation per key and up to
-2,000 scoped symbol/timeframe keys per provider. Bound pending normalized input to the current decision
-bucket and at most the next adjacent open candle per key. Admitted sources provide sorted, watermarked input.
-Collapse identical copies as they arrive. Cap distinct same-key revision candidates at four and reject an
-overflow without keeping extra payloads. Funding adapter emits current-due and issue/qualification changes
-as bounded updates, consuming them under the same frontier. Any future queue belongs to the ordered input
-adapter and its declared limit. All provider memory is O(keys × sum of configured windows), with no growth
-in the number of processed bars. Rollback consists of removing the unused feature package from the research
-path. No persistent schema, environment defaults, dependencies, collector hooks or operational services
-are part of the proposed work.
+2,000 scoped symbol/timeframe keys per provider. Admitted sources provide sorted, watermarked input.
+Bound retained input before storage as follows.
+
+- **Candle input.** Two slots per key, for the unsealed decision candle and at most the next adjacent
+  candle. Consume the current slot before advancing. Collapse identical copies on arrival. Retain at most
+  four distinct candidate versions per candle identity, including any active candidate required to resolve
+  a replacement. A fifth distinct candidate marks the routed key `revision_limit_exceeded` and discards
+  its candidate payloads. That key then follows the continuity gap policy.
+- **Funding input.** Per symbol/timeframe state retains the current expected due key and at most one next
+  due key evidenced by the available schedule. Retain at most four distinct rate candidates per due key and
+  bounded current/next schedule, coverage and issue state. Repeated issue notices collapse to fixed flags
+  and evidence references. An overflow of distinct rate candidates marks the affected due rate unavailable
+  and discards those candidates. Release obsolete due-key state as the schedule advances. An issue for a
+  superseded key can be recorded as a bounded notice outside active feature state.
+- **Ordered input.** Pull at most one lookahead envelope per authorized source iterator plus the declared
+  slots. Apply backpressure by leaving later records in the source. If a source requires more buffering
+  than the permitted envelope contract can support, fail that stream with `input_buffer_limit` before
+  retaining excess payloads. Cap registered iterators by the provider's admitted key/family count. No
+  unbounded repair, revision, funding or quarantine lists.
+
+Provider memory is O(keys × sum of configured windows), with fixed per-key admission overhead and no growth
+in the processed bar count. Rollback consists of removing the unused feature package from the research path.
+The proposal covers application-local feature computation, with no persistent schema, environment defaults,
+dependencies, collector hooks or operational services.
+
+### C04. Numerical stability within the existing resource limits
+
+Normalize valid inputs to binary64 once and protect every denominator. Evaluate mathematically equivalent
+ratios with scaled operands where the direct evaluation could overflow or underflow at an intermediate step.
+For ATR percentage, evaluate the final scaled ratio with exponent-scaled arithmetic or an equivalent
+range-safe calculation. For example, use `frexp` mantissas and exponent differences, then apply the final
+exponent with `ldexp`. Preserve representable results when an eager `100 × ATR` would overflow or when an
+unscaled ratio could underflow before multiplication by 100. Apply the same principle to intermediate
+mean, range, directional and recurrence calculations used by the registry. Check finiteness of
+the final result and each retained accumulator. Use the original formulas and tolerances. Do not clip values
+or insert numerical sentinels into the series.
+
+Use the bounded prior-volume ring with a reversible accumulator so adding and removing a dominant member
+cannot erase smaller valid members. The proposed implementation uses the exact integer sum of admitted
+binary64 volumes in units of `2^−1074`, updating by the exact departing and arriving contributions. With
+at most 256 finite nonnegative binary64 samples the sum is bounded to 2,106 bits. The output ratio is
+`(current_volume_units × window_count) / prior_sum_units`, rounded to binary64 at the end. Convert the
+integer ratio without individually converting its potentially huge operands to float. A zero integer sum
+identifies an actual zero reference. The design retains an O(n) ring and fixed-width arithmetic for the
+registered cap. Arithmetic implementation and rebuild costs must meet §9.
+
+Distinguish a detected damaged accumulator from a valid zero denominator. If its bounded ring is intact,
+rebuild in deterministic order and use the resulting valid value. If required retained evidence is damaged,
+clear only the affected family, emit null with `nonfinite_arithmetic` for overflow or an explicit
+`damaged_feature_state` reason for inconsistent state, and warm up again from verified inputs. Leave other
+features and keys available. A genuine final overflow remains unavailable. The fixtures compare against
+independent exact or high-precision reference arithmetic using the approved tolerance and verify that
+positive representable results remain positive.
 
 ## 7. Numerical fixtures
 
@@ -245,6 +374,11 @@ ATR zero and unsupported ADX. [Existing control test location](../../tests/test_
 | N07, prior Donchian | Prior highs 101, 104, 103 and lows 97, 99, 98. Current high 110 and low 95. | Current references 104 and 97. After appending the current bar, next decision sees 110 and 95. |
 | N08, as-of funding | One expected settlement at 14,399,000 ms. The 0.0001 regular rate becomes available at 14,400,001 ms. Seal decisions at 14,400,000 and 28,800,000 ms with no later expected key in that interval. Another test shifts availability to exactly the first cutoff. | First decision has null `missing_funding_settlement`, next has 0.0001. Exact-boundary case uses the rate if delivered before the seal. A newer missing expected key prevents stale carry. Known issues block the associated key from their availability boundary. |
 | N09, gap and recovery | Replace t=3 with missing, incomplete or UNKNOWN. Admit t=4 onward. Replay a repair of t=3 after its decision seal. | Original t=3 and subsequent warm-up snapshots remain unchanged. With `n=3` the next ATR and EMA slope first become valid at t=7 if t=4…7 are valid. ADX first eligible at t=9 with defined DX. One-bar return can recover at t=5 and one-bar imbalance at t=4. |
+| N10, required masks | Warm both acceptance profiles with valid closes, ATR and base volume. At one seal omit funding and taker buy. At the next seal deliver a valid zero rate for the current due key. Separately drop required base volume. | The candle-only profile remains eligible at the first seal, the funding-dependent profile abstains and common candle values agree. The funding profile becomes eligible with measured rate zero even if taker buy is still null. Both abstain for missing required relative volume without losing valid price features. |
+| N11, later transport watermark | Use N08 with `D=14,400,000` and funding availability `D+1`. Replay with `W=D` and with `W=28,800,000` at the seal. Supply a repaired candle at `D+1` and add a funding issue at `D+1` in a separate variant. | All earlier snapshots have identical values, flags, maximum availability and fingerprints. At the later eligible decision the funding rate is valid in the no-issue case and blocked in the issue case. The candle repair beyond its own cutoff follows the late-notice policy. |
+| N12, ATR normalization | With `n=1`, previous close `1e308` and a valid candle with H `1.6e308`, L `4e307`, O=C `1e308`. Separately use positive close and low `1e−300` with the same high and the same small previous close. | First ATR ≈ `1.2e308` and ATR% ≈ 120. A multiply-first implementation would overflow. In the second candle the normalized result truly exceeds binary64, so ATR remains finite, ATR% is null and the valid zero close return is retained. For the ratio helper, a minimum positive subnormal scaled by `100/100` remains that subnormal. |
+| N13, volume expiry and large sums | With prior window `n=3`, consecutive volumes `1e308, 1, 2, 3, 4, 5`. Separately use three prior volumes and one current volume each `1e308`. | At current volume 3 the ratio is positive and near `9e−308`. When the large observation leaves the prior window, the reference mean is 2 and the ratio is 2 at volume 4. Then mean 3 gives `5/3`. The all-large window yields exactly 1 despite a binary64 sum overflowing. |
+| N14, damaged state | Inject a detected inconsistent volume accumulator after a transported outlier expires, first with an intact bounded ring and then with irrecoverable ring evidence. Test damaged recursive state separately. | Rebuild the intact ring to reproduce N13. Unrecoverable damage emits the feature-local reason and restarts only that warm-up. On sufficient new valid inputs the feature recovers. Other snapshot values and unaffected symbol/timeframe outputs match the control. |
 
 The fractions above were cross-checked with independent rational arithmetic during specification review.
 No feature implementation, end-to-end features or resource thresholds have been exercised at this stage.
@@ -258,20 +392,28 @@ outcomes in a separate implementation acceptance record.
 | --- | --- | --- |
 | A01 | Mathematical correctness | `test_p1c_indicators.py`, N01–N07. Assert every derived value independently, initialization and first update for both reduced and default periods. Check scale, direction and observed zero. |
 | A02 | Historical and incremental equivalence | `test_p1c_equivalence.py`. Compare exact snapshot values, masks, provenance timestamps and digests for the same synthetic envelope stream under batch and incremental chunking changes. Cover asynchronous funding and multiple keys. |
-| A03 | Prefix invariance | `test_p1c_equivalence.py`. Freeze each valid historical prefix by decision and bytes. Append arbitrary future bar, funding, issue, listing and revision envelopes with availability after the cutoff, including old market timestamps reported late. Previously valid snapshots must have identical bytes, status, order and hashes. Also compare incomplete/rejected cases wherever a snapshot exists. Repeat with retained seeded timelines and varying cutoffs. |
+| A03 | Prefix invariance | `test_p1c_equivalence.py`. Freeze each historical prefix by decision and bytes. Append arbitrary future bar, funding, issue, listing and revision envelopes with availability after the cutoff, including old market timestamps reported late. Extend the read within the same authorized scope, change its whole-input hash and advance the watermark. Assert exact dataset-scope ID and historical snapshot bytes, status, order and hashes. A different registered scope must produce a different ID. Repeat with retained seeded timelines and varying cutoffs. |
 | A04 | Future-data poisoning | `test_p1c_equivalence.py`. Include enormous future values, future closed/ongoing bars, future funding with early event times and later as-of metadata. A future revision cannot change earlier features, eligibility or provenance. The current candle affects trailing/current features only after it is eligible and leaves prior Donchian unchanged. |
-| A05 | Availability and clock boundaries | `test_p1c_inputs.py`, N08. Test `D−1`, `D`, and `D+1`. Evidence delivered after the seal despite a claimed equal timestamp is rejected by the input ordering contract. Scope block before consumption. Reject event/observe/available contradictions and open/future candle payloads. |
+| A05 | Availability and clock boundaries | `test_p1c_inputs.py`, N08 and N11. Test `D−1`, `D`, and `D+1`. Evidence delivered after the seal despite a claimed equal timestamp is rejected by the input ordering contract. Compare two replay watermarks spanning the same historical cutoff. Reject event/observe/available contradictions and open/future candle payloads. |
 | A06 | Warm-up and continuity | `test_p1c_engine.py`. Check gap at first decision, invalid/unknown core bar, UTC grid/timeframe mismatch, exact default windows and first eligible recursive indicators. |
 | A07 | Gap, repair and recovery | `test_p1c_engine.py`, N09. Rewarm by affected family, preserve valid funding during candle gaps, prohibit after-seal splicing, and compare the as-of result against a timely evidenced revision before the seal. |
 | A08 | Missing versus zero | `test_p1c_indicators.py` and `test_p1c_engine.py`, N02–N06. Test optional volume/taker fields, zero volume, zero funding, zero denominator, false zero from unsupported observations, and positive reference. |
-| A09 | Duplicate, out-of-order and conflicting inputs | `test_p1c_inputs.py`. Shuffle equivalent equal-time arrivals and verify identical snapshots, early deduplication and explicit conflict reasons. Try contradictory identities, unproved supersession, more than four versions and out-of-order availability. |
+| A09 | Duplicate, out-of-order and conflicting inputs | `test_p1c_inputs.py`. Shuffle equivalent equal-time arrivals and verify identical snapshots, early deduplication and explicit conflict reasons. Try unproved supersession, a valid prior-dated event arriving after its seal, and an arrival behind an asserted watermark. Check the separate field, candle, stream and whole-provider failure outcomes against a healthy control. |
 | A10 | Funding staleness and irregular coverage | `test_p1c_funding.py`, N08. Use known irregular schedules, unknown schedule, trailing missing settlement, conflict/Special during and after cutoffs, and nullable settlement prices. Reject snapshot/assumed rates as sources. Conditional OI is outside the feature registry. |
 | A11 | Symbol, timeframe, lifetime and network isolation | `test_p1c_inputs.py` and `test_p1c_engine.py`. Replay the same symbol across timeframes and separate mainnet/testnet scopes, try a source substitution, and cover listing/delivery boundaries and unknown lifetime. Mutating one key leaves all others unchanged. |
-| A12 | Stable manifest, quality masks and abstention | `test_p1c_manifest.py`. Compare order and bytes across equivalent chunking, insertion order and process hash seed. Change a formula version, a parameter and a consumed record separately. Check the proper digest changes. Unsupported versions, mismatched required masks or a max availability above `D` fail closed. |
-| A13 | Non-finite arithmetic | `test_p1c_indicators.py`. Include nonpositive/nonfinite prices, malformed OHLC, nonfinite settlement/volume, intermediate and final overflow. Preserve unaffected values, enforce null rather than NaN/Inf, and verify recovery after a damaged accumulator. |
-| A14 | Bounded resources | Synthetic performance matrix and long stream in §9. Assert queue/iterator caps before retained growth, complexity with wider windows, measured resident state, peak RSS, throughput and latency. |
+| A12 | Stable manifest, canonical ordering and abstention | `test_p1c_manifest.py`, N10. Assert exact 11-feature registry for both masks, unchanged slot order and values across profiles, and abstention only for missing required values or quality evidence. Compare simultaneous decisions across symbols and timeframes under different arrival/chunk orders and process hash seeds. Change a formula version, parameter, mask and consumed record separately and check digest behavior. Reject mismatched manifests and a max availability above `D`. |
+| A13 | Numerical stability and nonfinite arithmetic | `test_p1c_indicators.py`, N12–N14. Assert representable normalization despite avoidable intermediate overflow or underflow, large prior sums and volume expiry without cancellation, and recovery after damaged state. Compare to an independent oracle at the approved tolerance. Include malformed/nonfinite inputs, genuine final overflow, preserved unaffected features and strict finite serialization. |
+| A14 | Bounded resources and buffer failures | Synthetic performance matrix and long stream in §9. Cross the candle/funding lookahead and revision caps independently with lazy iterators. Verify no excess retention, local revision-limit versus stream-fatal buffer handling, and progress for a healthy control stream. Measure resident state, peak RSS, throughput and latency against the existing limits. |
 | A15 | Historical API and replay compatibility | Run original `Bar` and strategy tests, all four P1-B frozen projections, P1-A admission/artifact suite, and full standard/disposable PostgreSQL suites. Compare base report fixtures and mark/trade artifacts to pinned main on approved synthetic input. Application work adds no legacy import requirement or CLI behavior. |
-| A16 | Authorization and provenance | `test_p1c_inputs.py`. Reject unapproved sources and authorization bounds before protected reads. Ensure fixture development never inspects prospective or production data. Demonstrate existing raw DB rows lack the evidence for an actual earlier availability claim. |
+| A16 | Authorization and historical qualification | `test_p1c_inputs.py`. Use a source-open/iterator spy and reject denied purpose, protected and out-of-bounds windows, including warm-up or funding reads, and mismatched provider identity before reading. Use a malicious iterator to exercise whole-provider rejection after an identity substitution. Verify freezing latest-row records without clock evidence keeps strict features unavailable and the separately authorized exploratory profile stays non-confirmatory. The tested boundary belongs to P1-C. |
+
+| Clarification | Traceability additions |
+| --- | --- |
+| C01 | A16, qualification and absence of historical availability for immutable latest-row input. The prospective evidence handoff is registered in §2. |
+| C02 | A05 and A12, N10 and N11. Verify separate profiles, optionality/abstention and the decision cutoff under later replay watermarks. |
+| C03 | A03, A09, A11, A12, A14 and A16. Verify canonical order, append-stable identity and hashes, failure isolation and pre-read scope validation. |
+| C04 | A13 and A14, N12–N14. Verify stable arithmetic, bounded state, recovery and unchanged performance limits. |
+| C05 | A12 and A15 plus source review of the doc 02/doc 11 links. Verify the registry contains the same 11 outputs and excludes the conditional and deferred families. |
 
 ## 9. Proposed performance limits
 
@@ -309,12 +451,12 @@ on production, protected holdout data, deployments, backfills, model training, p
 
 | ID | Owner decision requiring approval |
 | --- | --- |
-| D1 | Approve strict consumer-availability evidence, synthetic and explicitly authorized development scope, and an insufficient-data result for bare latest-row historical inputs. Authorize a specific development source separately if it can prove the required clocks and scope. |
-| D2 | Approve the mandatory registry, simple 1/6-bar returns, ATR and ATR percentage scale, EMA(20) SMA seed and one-bar slope, ADX(14) Wilder denominator policy, prior 20-bar relative volume and Donchian, and the 4h research profile. |
-| D3 | Approve the fixed decision-lag convention, equality-before-seal rule, forward-only gap/revision recovery, and latest-expected-settlement funding policy with as-of schedule and issue evidence. Default feature decision lag is zero. Any actual research profile requiring a positive lag must register it before use. |
-| D4 | Approve the provider and immutable snapshot/provenance contract, manifest versioning, per-feature nulls and abstention policy. Preserve all existing strategy, replay, paper and collector interfaces. |
-| D5 | Approve the proposed memory, throughput, latency, configuration and stream limits, exact serialization convention, and synthetic benchmark matrix. A measured breach requires review before changing limits. |
-| D6 | Approve the conditional/deferred inventory and stopping point. Keep reference-distance, OI and cross-sectional features out of v1 until evidence, formulas and separate approval are available. |
+| D1 · Qualification and access | Approve strict consumer-availability evidence and pre-read authorization. Latest-row inputs with unknown visibility remain insufficient for strict replay, including under immutable retention. Separately register explicitly authorized, non-confirmatory exploration. Route prospective visibility evidence through F06/F07, F12 and F10. [C01](#c01-historical-availability-and-research-qualification) |
+| D2 · Feature definitions and numerical behavior | Approve the existing 11-feature registry, versions, defaults and 4h research profile. Preserve formula and tolerance contracts with range-safe normalization, an exact bounded prior-volume accumulator and feature-local recovery. [Registry](#3-proposed-versioned-feature-inventory) · [C04](#c04-numerical-stability-within-the-existing-resource-limits) |
+| D3 · Clock and recovery | Approve zero lag as the synthetic/default computation convention, mandatory registration of a justified real decision lag and availability policy, independent transport watermark, equality-before-seal and forward-only repair. Retain the latest expected funding policy. [C02](#c02-cutoffs-transport-watermarks-and-profiles) |
+| D4 · Consumer and provider contract | Approve the mask and abstention contract, canonical output order, stable scope IDs and historical fingerprints, typed failure boundaries and immutable snapshots. The case profiles are candle-only and funding-dependent. [Profiles](#c02-cutoffs-transport-watermarks-and-profiles) · [C03](#c03-ordering-and-stable-identity) |
+| D5 · Limits and verification | Approve the original quantitative resource limits and benchmark matrix, bounded candle/funding/revision slots, strict serialization, and the amended acceptance assertions. Review any measured breach before changing limits. [Resource limits](#9-proposed-performance-limits) · [Traceability](#8-acceptance-and-traceability-plan) |
+| D6 · Scope and roadmap | Approve the registered conditional and deferred dispositions. Reference distance, OI change/reset and cross-sectional relative strength stay tracked under W09 and downstream owners with explicit evidence dependencies and a separate feature gate. [Inventory and dependencies](#3-proposed-versioned-feature-inventory) |
 
 After approval, pin the final specification and exact main revision. First implement independent oracle and
 clock/availability fixtures. Then add the contracts, registry and shared kernels, followed by the incremental
