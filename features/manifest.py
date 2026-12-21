@@ -21,9 +21,11 @@ from features.registry import (
     Parameters,
 )
 
+_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
 
 def canonical_bytes(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    return _ENCODER.encode(value).encode()
 
 
 def fingerprint(payload: bytes) -> str:
@@ -66,7 +68,9 @@ def snapshot_bytes(snapshot: FeatureSnapshot) -> bytes:
 
 
 def finite_field(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if type(value) is float:
+        return (value or 0.0) if isfinite(value) else None
+    if isinstance(value, bool) or not isinstance(value, int):
         return None
     try:
         number = float(value)

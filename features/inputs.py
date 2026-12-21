@@ -177,6 +177,7 @@ class FundingState:
         self.cached: tuple[Metric, Dependency | None] = (Metric(None, "funding_schedule_unknown"), None)
         self.dirty = True
         self.expired = False
+        self.next_cutoff: int | None = None
 
     def advance(self, decision: int) -> None:
         if not self.due:
@@ -236,10 +237,19 @@ class FundingState:
         return True
 
     def metric(self, decision: int) -> tuple[Metric, Dependency | None]:
+        if not self.dirty and (self.next_cutoff is None or decision < self.next_cutoff):
+            return self.cached
         self.advance(decision)
         if self.dirty:
             self.cached = self._compute()
             self.dirty = False
+        boundaries = [due for due, state in self.due.items() if state.schedule is not None and due > decision]
+        if self.latest_due is not None:
+            schedule = self.due[self.latest_due].schedule
+            assert schedule is not None and schedule.covered_until_ms is not None
+            if schedule.covered_until_ms > decision:
+                boundaries.append(schedule.covered_until_ms)
+        self.next_cutoff = min(boundaries, default=None)
         return self.cached
 
     def _compute(self) -> tuple[Metric, Dependency | None]:

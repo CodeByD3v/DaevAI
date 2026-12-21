@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from math import frexp, isfinite, ldexp
+from sys import float_info
 from typing import NamedTuple
 
 from features.registry import Parameters
@@ -32,8 +33,9 @@ def scaled_ratio(numerator: float, denominator: float, scale: float = 1) -> Metr
         return _ZERO_DENOMINATOR
     if not numerator:
         return Metric(0.0)
-    if scale == 1:
-        result = numerator / denominator
+    ratio = numerator / denominator
+    if scale == 1 or abs(ratio) >= float_info.min:
+        result = ratio * scale
     else:
         n, n_exp = frexp(numerator)
         d, d_exp = frexp(denominator)
@@ -56,32 +58,38 @@ class Smooth:
     count: int = 0
     seed_units: int = 0
     value: float | None = None
+    reason: str | None = WARMUP
 
     def reset(self) -> None:
         self.count = 0
         self.seed_units = 0
         self.value = None
+        self.reason = WARMUP
 
-    def update(self, sample: float) -> Metric:
+    def update(self, sample: float) -> float | None:
         previous = self.value
         if previous is None:
             self.seed_units += _units(sample)
             self.count += 1
             if self.count < self.period:
-                return _WARM
+                self.reason = WARMUP
+                return None
             self.value = self.seed_units / (self.period << _UNIT_SHIFT)
             self.seed_units = 0
         elif not isfinite(previous) or previous < 0:
             self.reset()
             if self.period > 1:
                 self.update(sample)
-            return _DAMAGED
+            self.reason = DAMAGED
+            return None
         else:
             self.value = sample if self.period == 1 else previous + (sample - previous) * self.weight
             if not isfinite(self.value):
                 self.reset()
-                return _NONFINITE
-        return Metric(self.value)
+                self.reason = NONFINITE
+                return None
+        self.reason = None
+        return self.value
 
 
 class VolumeWindow:
@@ -145,18 +153,20 @@ class CandleIndicators:
 
     def _directional(self, high: float, low: float, true_range: float) -> Metric:
         up, down = high - self.last_high, self.last_low - low
-        pos = self.dm_up.update(up if up > max(0.0, down) else 0.0)
-        neg = self.dm_down.update(down if down > max(0.0, up) else 0.0)
+        pos = self.dm_up.update(up if up > 0 and up > down else 0.0)
+        neg = self.dm_down.update(down if down > 0 and down > up else 0.0)
         tr = self.adx_tr.update(true_range)
-        if pos.value is None or neg.value is None or tr.value is None:
+        if pos is None or neg is None or tr is None:
             self.adx.reset()
-            return next(item for item in (pos, neg, tr) if item.value is None)
-        largest = max(pos.value, neg.value)
-        if not tr.value or not largest:
+            reason = self.dm_up.reason or self.dm_down.reason or self.adx_tr.reason
+            return Metric(None, reason)
+        largest = max(pos, neg)
+        if not tr or not largest:
             self.adx.reset()
             return _ZERO_DENOMINATOR
-        a, b = pos.value / largest, neg.value / largest
-        return self.adx.update(100 * abs(a - b) / (a + b))
+        a, b = pos / largest, neg / largest
+        value = self.adx.update(100 * abs(a - b) / (a + b))
+        return Metric(value, self.adx.reason)
 
     def _channel(self, high: float, low: float) -> tuple[Metric, Metric]:
         first = self.count - self.donchian
@@ -178,18 +188,19 @@ class CandleIndicators:
         ret_1 = ret_6 = atr = atr_pct = adx = ema_slope = _WARM
         previous_ema = self.ema.value
         ema = self.ema.update(close)
-        if ema.value is not None and previous_ema is not None:
-            ema_slope = scaled_ratio(ema.value - previous_ema, previous_ema)
-        elif ema.reason is not None:
-            ema_slope = ema
+        if ema is not None and previous_ema is not None:
+            ema_slope = scaled_ratio(ema - previous_ema, previous_ema)
+        elif self.ema.reason is not None:
+            ema_slope = Metric(None, self.ema.reason)
         if self.closes:
             previous = self.closes[-1]
             ret_1 = scaled_ratio(close - previous, previous)
             if len(self.closes) == 6:
                 ret_6 = scaled_ratio(close - self.closes[0], self.closes[0])
             true_range = max(high, previous) - min(low, previous)
-            atr = self.atr.update(true_range)
-            atr_pct = scaled_ratio(atr.value, close, 100) if atr.value is not None else atr
+            atr_value = self.atr.update(true_range)
+            atr = Metric(atr_value, self.atr.reason)
+            atr_pct = scaled_ratio(atr_value, close, 100) if atr_value is not None else atr
             adx = self._directional(high, low, true_range)
         if volume is None or volume < 0:
             relative = imbalance = Metric(None, "invalid_volume")

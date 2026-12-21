@@ -284,7 +284,7 @@ def test_a14_candle_funding_revision_and_buffer_bounds():
     for row in rows:
         engine.ingest(CANDLES, row)
     slot = engine._markets[A].slots[HOUR]
-    assert slot.versions.overflow and len(slot.versions.candidates) == 0
+    assert slot.revisions.overflow and len(slot.revisions.candidates) == 0
     due = HOUR - 10
     engine.ingest(FUNDING, _funding(request, due, "schedule"))
     for index in range(7):

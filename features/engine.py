@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from typing import NamedTuple
+from dataclasses import dataclass
+from typing import NamedTuple, cast
 
 from features.contracts import (
     ApprovedInputs,
@@ -112,14 +112,45 @@ class _Stream:
 
 @dataclass(slots=True)
 class _CandleSlot:
-    versions: Versions[CandleObservation] = field(default_factory=Versions)
+    single: CandleObservation | None = None
+    values: _CandleValues | None = None
+    revisions: Versions[CandleObservation] | None = None
     invalid_clock: CandleObservation | None = None
+
+    def offer(self, record: CandleObservation, values: _CandleValues) -> None:
+        if self.revisions is not None:
+            self.revisions.add(record, _payload(record, values))
+        elif self.single is None:
+            self.single, self.values = record, values
+        else:
+            assert self.values is not None
+            self.revisions = Versions()
+            self.revisions.add(self.single, _payload(self.single, self.values))
+            self.revisions.add(record, _payload(record, values))
+            self.single = self.values = None
+
+    def select(self) -> tuple[CandleObservation | None, str | None]:
+        if self.revisions is not None:
+            return self.revisions.select()
+        if self.single is not None and self.single.supersedes is not None:
+            return None, "conflicting_observation"
+        return self.single, None
+
+    def candidates(self) -> tuple[CandleObservation, ...]:
+        if self.revisions is not None:
+            return tuple(self.revisions.candidates.values())
+        return (self.single,) if self.single is not None else ()
 
 
 class _Market:
-    def __init__(self, key: MarketKey, parameters: Parameters, first: int, source: str) -> None:
+    def __init__(self, key: MarketKey, parameters: Parameters, first: int, source: str,
+                 candle_stream: _Stream, funding_stream: _Stream, lifetime_stream: _Stream) -> None:
         self.key, self.parameters, self.next_decision, self.source = key, parameters, first, source
         self.width = TIMEFRAMES[key.timeframe]
+        self.candle_stream = candle_stream
+        self.funding_stream = funding_stream
+        self.lifetime_stream = lifetime_stream
+        self.streams = (candle_stream, funding_stream, lifetime_stream)
         self.slots: dict[int, _CandleSlot] = {}
         self.funding_updates: list[FundingObservation] = []
         self.funding_overflows: dict[int, int] = {}
@@ -163,18 +194,19 @@ class _Market:
     def candle_metrics(self, slot: _CandleSlot | None) -> tuple[
         tuple[Metric, ...], tuple[Dependency | None, ...], tuple[str, ...],
     ]:
-        record, reason = slot.versions.select() if slot else (None, None)
+        record, reason = slot.select() if slot else (None, None)
         if slot is not None and slot.invalid_clock is not None:
             reason = reason or "invalid_candle_clock"
         local = None
         flags: tuple[str, ...] = ()
         if record is not None:
-            values = _candle_values(record)
+            assert slot is not None
+            values = slot.values if slot.values is not None else _candle_values(record)
             evidence = record.evidence
             assert evidence.available_ms is not None
             maximum = evidence.available_ms
-            if slot is not None and len(slot.versions.candidates) > 1:
-                for item in sorted(slot.versions.candidates.values(), key=lambda row: row.evidence.record_id):
+            if slot.revisions is not None and len(slot.revisions.candidates) > 1:
+                for item in sorted(slot.revisions.candidates.values(), key=lambda row: row.evidence.record_id):
                     assert item.evidence.available_ms is not None
                     maximum = max(maximum, item.evidence.available_ms)
                     self.chain = evidence_commitment(self.chain, item, _payload(item, _candle_values(item)))
@@ -206,10 +238,10 @@ class _Market:
                     self.prior_volume.dependency() or local, local, prior_range or local, prior_range or local,
                 ), flags
         if reason is not None and slot is not None:
-            sources = list(slot.versions.candidates.values())
+            sources = list(slot.candidates())
             if slot.invalid_clock is not None:
                 sources.append(slot.invalid_clock)
-            failure_time = slot.versions.failure_available_ms
+            failure_time = slot.revisions.failure_available_ms if slot.revisions is not None else None
             maximum = failure_time or 0
             commitment = fingerprint(reason.encode())
             for item in sorted(sources, key=lambda row: row.evidence.record_id):
@@ -247,7 +279,8 @@ class FeatureEngine:
             width = TIMEFRAMES[key.timeframe]
             first = first_decision(request.warmup_start_ms, width, profile.decision_lag_ms)
             if first < request.end_ms:
-                self._markets[key] = _Market(key, parameters, first, scope.source)
+                self._markets[key] = _Market(key, parameters, first, scope.source,
+                                             *(self._streams[StreamKey(key, family)] for family in FAMILIES))
                 self._calendar[width] = first
                 grouped.setdefault(width, []).append(key)
         self._timeframe_keys = {width: tuple(keys) for width, keys in grouped.items()}
@@ -289,9 +322,8 @@ class FeatureEngine:
         if stream.failed is not None:
             return None
         e = record.evidence
-        if (e.scope_sha256, e.network, e.source) != (
-            self.request.scope_sha256, self.request.network, self.request.source,
-        ):
+        request = self.request
+        if e.scope_sha256 != request.scope_sha256 or e.network != request.network or e.source != request.source:
             self._abort("source_binding_mismatch")
         if e.market != key.market:
             self._abort("market_binding_mismatch")
@@ -338,7 +370,7 @@ class FeatureEngine:
                 ) < (existing.evidence.available_ms or 0, existing.evidence.record_id):
                     slot.invalid_clock = record
             else:
-                slot.versions.add(record, _payload(record, _candle_values(record)))
+                slot.offer(record, _candle_values(record))
             return
         if not window.start_ms <= record.evidence.event_ms < window.end_ms:
             self._abort("source_outside_read_window")
@@ -422,7 +454,7 @@ class FeatureEngine:
         if any(
             stream.failed is None and stream.watermark < decision
             for market in group
-            for stream in (self._streams[StreamKey(market, family)] for family in FAMILIES)
+            for stream in self._markets[market].streams
         ):
             raise FeatureSnapshotRejected("unsealed_input_frontier")
         result = []
@@ -486,7 +518,7 @@ class FeatureEngine:
         slot = market.slots.pop(decision, None)
         opens = decision - self.profile.decision_lag_ms - market.width
         lifetime = market.lifetime
-        lifetime_failed = self._streams[StreamKey(key, "lifetime")].failed is not None
+        lifetime_failed = market.lifetime_stream.failed is not None
         if lifetime is not None and not lifetime_failed and (
             (lifetime.listed_from_ms is not None and opens < lifetime.listed_from_ms)
             or (lifetime.tradable_until_ms is not None and decision >= lifetime.tradable_until_ms)
@@ -498,14 +530,14 @@ class FeatureEngine:
         metrics: tuple[Metric, ...]
         dependencies: tuple[Dependency | None, ...]
         flags: tuple[str, ...]
-        if self._streams[StreamKey(key, "candle")].failed is not None:
+        if market.candle_stream.failed is not None:
             market.reset_candles()
             metrics, dependencies, flags = (Metric(None, "input_stream_failed"),) * 10, (None,) * 10, ()
         else:
             metrics, dependencies, flags = market.candle_metrics(slot)
         if decision < self.request.start_ms:
             return None
-        if self._streams[StreamKey(key, "funding")].failed is not None:
+        if market.funding_stream.failed is not None:
             funding, funding_dep = Metric(None, "input_stream_failed"), None
         else:
             funding, funding_dep = market.funding.metric(decision)
@@ -514,14 +546,18 @@ class FeatureEngine:
             flags = (*flags, "lifetime_unverified")
         metrics = (*metrics, funding)
         dependencies = (*dependencies, funding_dep)
-        reasons = tuple(item.reason for item in metrics)
-        maximum = max((dep.max_available_ms for dep in (*dependencies, lifetime_dep) if dep is not None), default=None)
+        columns = zip(*metrics, strict=True)
+        values = cast(tuple[float | None, ...], next(columns))
+        reasons = cast(tuple[str | None, ...], next(columns))
+        candle_dep = dependencies[7]
+        maximum = max((dep.max_available_ms for dep in (candle_dep, funding_dep, lifetime_dep) if dep is not None),
+                      default=None)
         missing = tuple(FEATURE_NAMES[index] for index in self._required if reasons[index] is not None)
         if self.profile.require_lifetime and lifetime_dep is None:
             missing = (*missing, "lifetime_unverified")
         market.current = FeatureSnapshot(
             key.symbol, key.timeframe, self.request.network, decision, FEATURE_SET_VERSION, self.manifest_sha256,
-            self.request.scope_sha256, self.scope.evidence_class, tuple(item.value for item in metrics), reasons,
+            self.request.scope_sha256, self.scope.evidence_class, values, reasons,
             dependencies, lifetime_dep, maximum, tuple(sorted(flags)), missing,
         )
         return market.current
@@ -538,21 +574,26 @@ class FeatureEngine:
 
 
 class _Cursor:
-    def __init__(self, records: Iterator[Observation]) -> None:
+    def __init__(self, key: StreamKey, state: _Stream, records: Iterator[Observation]) -> None:
+        self.key = key
+        self.state = state
         self.records = records
         self.head = next(records, None)
 
-    def deliver(self, engine: FeatureEngine, key: StreamKey, decision: int) -> None:
+    def deliver(self, engine: FeatureEngine, decision: int) -> None:
+        if self.state.watermark >= decision or self.state.failed is not None:
+            return
         while self.head is not None:
             available = self.head.evidence.available_ms
             if type(available) is int and available > decision:
-                break
-            engine.ingest(key, self.head)
-            if engine._streams[key].failed is not None:
+                self.state.watermark = available - 1
+                return
+            engine.ingest(self.key, self.head)
+            if self.state.failed is not None:
                 self.head = None
-                break
+                return
             self.head = next(self.records, None)
-        engine.watermark(key, decision)
+        self.state.watermark = engine.request.end_ms
 
 
 def replay(scope: DatasetScope, request: ResearchRequest, inputs: ApprovedInputs,
@@ -564,12 +605,15 @@ def replay(scope: DatasetScope, request: ResearchRequest, inputs: ApprovedInputs
     cursors: dict[StreamKey, _Cursor] = {}
     try:
         for key, window in engine.windows.items():
-            cursors[key] = _Cursor(inputs.open(window))
+            cursors[key] = _Cursor(key, engine._streams[key], inputs.open(window))
+        per_market = {
+            market: tuple(cursors[StreamKey(market, family)] for family in FAMILIES)
+            for market in request.markets
+        }
         for decision, markets in engine.decisions():
             for market in markets:
-                for family in FAMILIES:
-                    key = StreamKey(market, family)
-                    cursors[key].deliver(engine, key, decision)
+                for cursor in per_market[market]:
+                    cursor.deliver(engine, decision)
             yield from engine.seal(decision)
     finally:
         for cursor in cursors.values():
