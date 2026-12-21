@@ -1,0 +1,130 @@
+# P1-C / W09 implementation evidence
+
+**Status** Implementation evidence for independent review. P1-C remains open pending that review.
+
+## Scope and revisions
+
+The owner approved D1–D6 and C01–C05 at `b978c17e51c148e380311bd98f5f65f2ecea22bf`. The implementation
+branch starts from that document over audited main `d076cceb6ab38268f739bb61ca225272976d398e`.
+The independent rational oracle and hand fixtures were committed first at
+`390cf865a59d0d5597ebc93af6d836259a176900`. The initial implementation is
+`d9447eba517b66fc41271c62555174381d6d22fd`. The optimized feature and benchmark source is
+`2fbd7ea8c28cbdfa2f5cbcfd8c061a4fef3e55f2`. Revision
+`9e355511116b967de3ae2c6401d2b9aabc4bea7a` corrects the benchmark instrumentation. The final feature
+source, `3107631fdb7dd9afd817e2b6e03a542a6c8831ce`, applies the effective funding state's schedule
+tie-break to pending evidence. Benchmark revision `d444fa41b15b1a1826e549e91cfbeeeede69ba50` adds an
+occupied-slot control in the benchmark harness. [Approved specification](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md)
+
+The provider computes the fixed 11-value registry from admitted, availability-ordered input. The historical
+adapter calls the incremental engine through the same ingestion and seal boundaries. Both paths emit ordered,
+immutable snapshots. The consumer mask controls abstention. Feature calculations do not initiate reads or
+trades. The only source callback is the authorized normalized input adapter.
+
+Synthetic fixtures supply proven visibility times by construction. An explicitly authorized development
+adapter must receive actual consumer-availability evidence before producing point-in-time feature values.
+The repository's latest-row tables and equivalent immutable exports still lack historical visibility evidence
+for those rows. Exploratory snapshots carry a non-confirmatory evidence class. P1-D owns full upstream
+holdout-loader enforcement and immutable retention. F06, F07, F12, F10, F01–F03 and other P2-A findings, F05,
+M01, ASTSUSDT, economic and prospective qualification remain open. [Availability and follow-up owners](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification)
+
+## Verification on the implementation revision
+
+| Check | Actual result |
+| --- | --- |
+| P1-C numerical and acceptance fixtures | 41 passed in 2.20 seconds on the final implementation. The seeded parity run uses 21, 326 and 20261221. A separate order test uses distinct interpreter hash seeds. |
+| Standard suite | 967 passed and 24 PostgreSQL-only opt-in skips in 54.03 seconds on `3107631`. |
+| Disposable PostgreSQL suite | 991 passed with zero skips in 72.40 seconds on `3107631` using PostgreSQL 18.6 at Alembic head `d7e2b4f9a601`. |
+| Dedicated P1-B projections | 4 passed in 6.01 seconds on `3107631`. Trade and mark each matched their frozen financial projection with diagnostics enabled and disabled. |
+| Synthetic base report comparison | Four audited-main and `3107631` cases matched each base artifact and any requested diagnostic sidecar hashes, normalized inputs, config and scope digests, and schema version. The comparison uses `write_fixture_report` from the existing compatibility tests and excludes manifest run identity and code provenance from the equality check. [Matched hashes](evidence/p1c_replay_compatibility.json) · [Fixture source](../../tests/test_p1a_manifest_compatibility.py) |
+| Static and whitespace | Ruff passed. MyPy passed across 156 source files on `d444fa4`. Git whitespace checks passed. |
+| Documentation and evidence | 249 relative and 42 pinned Git links resolved. The traceability check resolved all 21 referenced test symbols and all 16 scenario rows. Both retained comparison and final resource JSON files were checked against their raw outputs. |
+
+Standard and database-enabled checks used `python -B -m pytest -p no:cacheprovider -q -rs --tb=short`.
+The database-enabled run set `DAEVAI_RUN_DB_TESTS=1` in a fresh migrated loopback cluster. The frozen
+projections used `python -B -m pytest -p no:cacheprovider -v tests/test_p1b_differential.py`.
+The harness-only revision leaves the feature code and checked test files byte-identical.
+Ruff used `python -B -m ruff check --no-cache .` and MyPy used
+`python -B -m mypy --explicit-package-bases --cache-dir <scratch-cache> .`. Both earlier implementation
+revisions, `d9447eb` and `2fbd7ea`, passed 959 tests with 24 opt-in skips, 983 tests with PostgreSQL
+enabled and all four frozen projections.
+All verification used synthetic fixtures or a fresh local database.
+
+## Performance methodology
+
+Run the matrix from the tested implementation checkout.
+
+```powershell
+python -B -m tools.benchmark_p1c --out <fresh-directory> --shapes cap scale_1x scale_2x small representative stress long
+```
+
+The fixture seed is 20261221. Each case uses a warm-up followed by five fresh worker processes per path.
+Comparable paths consume the same generated trade candles, regular settlement evidence and issue notices.
+The streaming driver measures input enumeration without feature state. The compute path emits snapshots,
+the encoded path also serializes and hashes them, and the incremental path records per-key latency.
+The incremental harness records time spent in input delivery and sealing in bounded per-key and
+timestamp-batch histograms. The cap control measures the largest active key at 2,000 keys with 256-bar
+parameters, two buffered candle slots and a retained snapshot per key. The long-history control processes
+100,000 decisions per key and samples retained state without keeping past snapshots. The scaling control
+subtracts the matched driver's retained bytes.
+
+No external data source, schema migration or background production workload is part of this benchmark.
+The approved limits are unchanged. [Approved thresholds](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#9-proposed-performance-limits) · [Benchmark source](../../tools/benchmark_p1c.py)
+
+The initial revision passed the small workload. Its first three scored representative compute samples
+processed 10,812, 11,756 and 10,420 decisions per second. This made the 12,000 decisions-per-second median
+gate unattainable for that revision, so the initial matrix was stopped before the remaining workloads.
+The optimized path reuses normalized single-version candle payloads, skips exhausted or already-watermarked
+cursors, and reduces per-indicator allocation. It retains the same feature, authorization and timing contracts.
+[Initial partial matrix](evidence/p1c_resource_matrix_initial_partial.json)
+
+The first optimized matrix was stopped after its small workload when review found that the object-size
+walker did not traverse the instrumented engine subclass. The corrected matrix traverses its retained
+feature state and records timestamp-batch wall time separately.
+
+## Measured resource results
+
+All seven workload controls passed at `d444fa4` on Windows build 26300, AMD64 with 16 logical CPUs
+and Python 3.11.9. The run finished on 2026-12-22 local time. The retained JSON contains all 126 workers,
+including warm-ups, input record and decision counts, rotated execution order, fixture setup, latency,
+RSS and ordered output digests for every encoded worker. [Full resource matrix](evidence/p1c_resource_matrix.json)
+
+| Workload | Scored result |
+| --- | --- |
+| Small, 15 × 720 hourly | 0.618 s median compute against a 0.90 s limit. All five encoded output digests matched. |
+| Representative, 519 × 2,190 4h | Median 14,051 decisions/s compute and 7,993/s encoded. Incremental p95/p99 115/190 μs. Peak RSS uplift 7.90 MiB. Timestamp-batch wall time median 83.12 s total with median worker p95/p99 56/73 ms per batch. |
+| Stress, 817 × 2,190 4h | Median 16,204 decisions/s compute and 9,336/s encoded. Incremental p95/p99 101/154 μs. Peak RSS uplift 12.12 MiB. Timestamp-batch wall time median 121.52 s total with median worker p95/p99 77/105 ms per batch. |
+| Scaling, 400 to 800 keys × 320 4h | Compute time 2.01× (limit 2.5×) and driver-adjusted retained heap 1.98× (limit 2.25×). |
+| Key and parameter cap | Largest active key used 25,902 bytes (limit 65,536), with 2,000 active keys, 256-bar parameters, two buffered candle slots and a retained snapshot per key. |
+| Long history, 15 × 100,000 4h | Maximum retained heap growth from 10,000 to 100,000 decisions/key was 4,396 bytes (limit 1 MiB). Peak RSS uplift was 0.20 MiB (limit 16 MiB). Median incremental worker time was 86.63 s. |
+
+All compared paths read the same number of observations for their workload. Each encoded workload produced
+the same ordered digest across all five scored workers. A02 separately compares batch and incremental
+snapshot values and canonical bytes across seeded multi-timeframe input.
+These resource measurements cover the registered synthetic desktop workloads. ARM performance, live
+decision timing and qualification of historical venue inputs remain open.
+
+## Requirement-to-test traceability
+
+| Scenario | Executable evidence | Assertion |
+| --- | --- | --- |
+| A01 | `test_a01_all_candle_indicators_against_independent_exact_oracle`, `test_p1c_oracles.py`, A10 funding fixtures | Compare all candle indicators against a non-streaming rational calculation with hand seeds and updates, default and reduced windows. Verify exact-rate funding separately at its decision cutoff. |
+| A02 | `test_a02_a03_a04_seeded_incremental_parity_and_future_poisoning`, `test_a02_a09_funding_schedule_tie_matches_with_ahead_of_seal_delivery` | Same snapshots, provenance, status and ordering from the common update path and the historical adapter for three retained seeds. Ahead-of-seal funding schedule ties match the replay that delivers only through the cutoff. |
+| A03 | Same seeded parity fixture | Extending a fixed authorization within the same dataset preserves earlier bytes and fingerprints. Different bound scopes have distinct identities in A11. |
+| A04 | Same seeded parity fixture, `test_a05_watermark_after_cutoff_and_behind_watermark_are_different` | Future repair with a huge price, funding issue and lifetime update cannot affect earlier values or eligibility. Awaiting a later watermark cannot promote market evidence across a cutoff. |
+| A05 | Funding cutoff and watermark fixtures, `test_a05_ongoing_candle_and_contradictory_clocks_are_isolated`, `test_a05_registered_decision_lag_admits_equality_and_keeps_close_separate` | Funding timestamps at D−1, D and D+1. Reject a claimed already-delivered observation behind a watermark. Isolate an ongoing bar and contradictory clocks. Require registered development timing, admit exact equality and preserve the close timestamp. |
+| A06 | `test_a06_a07_gaps_rewarm_and_only_timely_repairs_are_admitted`, `test_a06_a13_invalid_ohlc_volume_and_funding_serialize_without_nonfinite_values` | Warm-up, UNKNOWN quality, unusable price, grid mismatch and bounded recovery. |
+| A07 | Timely/late repair and watermark tests | A timely linked repair is chosen. A late repair leaves the gap and subsequent rewarm intact. A candle stream failure leaves eligible funding usable. |
+| A08 | `test_a08_real_zeros_missing_taker_and_unsupported_denominators`, `test_a12_masks_and_identity_versioning` | Actual zero remains valid where supported. Zero denominator, missing/aggressor volumes and unavailable rate are explicit. |
+| A09 | `test_a09_conflict_duplicate_and_fatal_ordering_isolate_healthy_keys`, A05/A14/A16 | A duplicate is stable, a conflicting key is unavailable, and a stream-fatal ordering violation leaves another key usable. Provider-wide protection and buffer denial have separate assertions. |
+| A10 | `test_a10_ineligible_funding_sources_and_conflicts`, `test_a10_funding_expires_when_as_of_schedule_coverage_ends`, `test_a10_requires_schedule_and_regular_rate_without_settlement_price`, funding-cutoff parameterizations | Preserve signed or zero regular rates with no required settlement price, prohibit indicative and assumed fallback, require schedule evidence, invalidate approved due keys with issues, and stop carry at schedule coverage expiry. |
+| A11 | `test_a11_lifetime_and_network_isolation`, seeded multi-timeframe fixtures | Enforce listing and delivery boundaries. Scope and identity separate networks. Same-symbol timeframes and neighboring keys remain isolated. |
+| A12 | `test_a12_masks_and_identity_versioning`, `test_a12_equal_cutoffs_have_canonical_order_under_distinct_hash_seeds` | Registry order, masks, strict digest and version checks, metadata provenance, key tie ordering, and byte stability across process hash seeds. |
+| A13 | `test_a13_large_atr_normalizes_and_genuine_overflow_is_local`, outlier expiry, damaged state and invalid-input serialization fixtures | Avoid intermediate arithmetic failure and retain finite independent values. Restore recoverable volume state, rewarm damaged state, and emit finite JSON. |
+| A14 | `test_a14_candle_funding_revision_and_buffer_bounds`, `test_a14_provider_key_cap_precedes_setting_up_iterators`, approved performance matrix | Bounded candle/funding slots and revisions, early key-cap denial, progress for a healthy control, steady retained state and resource measurements. |
+| A15 | Full standard and database-enabled suites, frozen P1-B projections and audited-main report comparison | Strategy and replay interfaces, accounting, trade/mark admissions, manifests and diagnostic sidecars preserve existing behavior. |
+| A16 | `test_a16_scope_rejection_precedes_source_open`, `test_a16_latest_rows_remain_unavailable_in_both_evidence_classes`, A11 source substitution | Check authorization before opening a source, reject identity drift after opening, and preserve absent historical visibility in both development evidence classes. |
+
+The amended C01–C05 requirements map to A03, A05, A09–A14 and A16 in the approved
+[clarification traceability plan](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#8-acceptance-and-traceability-plan).
+The source and roadmap reconciliation retains conditional reference-distance, OI and cross-sectional work
+outside the 11-feature v1 registry. [Research catalogue](02_QUANTITATIVE_RESEARCH_ENGINE.md#3-feature-engine-specification) · [Availability handoff](11_RECONCILED_IMPLEMENTATION_PLAN.md#p1-c-follow-up-evidence)

@@ -133,7 +133,10 @@ ASTSUSDT venue coverage, F06 full funding and venue qualification, F07 historica
 **P1-B repository milestone, 2026-12-20.** PR #24 merged at `d076cceb6ab38268f739bb61ca225272976d398e`.
 The acceptance record preserves the local verification results on their tested revisions and the deployment distinction. [Merge and evidence](P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md#repository-merge)
 
-**P1-C  Feature module (W09; L).** Propose one shared point-in-time computation path for returns, ATR and ATR%, EMA slope, ADX, relative volume, taker-buy imbalance, prior Donchian and settled funding. Use versioned feature definitions, measured availability and explicit nulls. The specification covers the source audit, acceptance and resource limits. Application work requires independent review and owner approval. [P1-C specification](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md)
+**P1-C  Feature module (W09; L).** The owner-approved implementation uses one point-in-time computation
+path for returns, ATR and ATR%, EMA slope, ADX, relative volume, taker-buy imbalance, prior Donchian
+and settled funding. It uses versioned definitions, measured availability and explicit nulls. P1-C
+remains open pending independent review of the implementation and evidence. [P1-C specification](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md) · [Implementation evidence](P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md)
 
 **P1-D  Walk-forward runner and robustness (W10, 07; L).** `research/{manifest,folds,runner,robustness}.py` reusing `Backtester`. Chronological folds (≥3), purge/embargo on holding intervals, untouched final window. **The Nov 2025–Nov 2026 year is already inspected and cannot be the holdout**; reserve Dec 2026 onward for prospective evidence, but only uninspected data after candidate/protocol freeze qualifies. Apply the trial budget, multiplicity and access rules in 12, including its power, placebo and loader-enforced holdout requirements (§5A). Prospective data qualifies only for intervals with verified candle quality (P0-A) and settled funding history (P0-C); otherwise delay the freeze or report INSUFFICIENT. Moving-block bootstrap on aligned portfolio returns, 1.5× cost stress, register every trial including failures. Tests: leakage, fold overlap, seed determinism, constant returns (Sharpe undefined, not 0).
 

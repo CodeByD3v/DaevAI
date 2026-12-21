@@ -13,7 +13,11 @@ and dated evidence before treating a historical statement as current.
 **2026-12-20 P1-B merge.** PR #24 merged at `d076cceb6ab38268f739bb61ca225272976d398e` at 13:45:36 UTC.
 Opt-in diagnostics use version 1 sidecars with the existing manifest v3. The test evidence, including 950
 PostgreSQL-enabled passes and all four frozen differential projections at `6fbd5d6`, remains on its original
-revision. P1-C is at the specification review gate. [P1-B acceptance](engineering/P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md#repository-merge) · [P1-C specification](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md)
+revision. [P1-B acceptance](engineering/P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md#repository-merge)
+
+**P1-C / W09 implementation review.** The owner approved D1–D6 and C01–C05 at `b978c17e`. The bounded
+11-feature provider and historical adapter are on the implementation branch. P1-C remains open pending
+independent review of implementation and evidence. [P1-C specification](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md) · [Implementation evidence](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md)
 
 **2026-12-18 P1-A closeout.** PR #22 merged on 2026-12-17 at 13:17 UTC as `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. P1-A and the tested F04 remediation are merged and locally verified. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files on the merge revision. The mark replay workflow uses independently reviewed dataset and scope pins on an authorized research database. [P1-A acceptance](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md) · [Runbook](RUNBOOK.md#p1-a-historical-replay-on-a-research-database)
 
