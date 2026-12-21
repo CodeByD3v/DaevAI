@@ -23,7 +23,7 @@ def _smooth(values: list[Fraction], period: int, alpha: Fraction) -> Fraction | 
         return None
     return sum((alpha * value * (1 - alpha) ** (len(values) - index - 1)
                 for index, value in enumerate(values[period:], period)),
-               sum(values[:period]) / period * (1 - alpha) ** (len(values) - period))
+               sum(values[:period], Fraction(0)) / period * (1 - alpha) ** (len(values) - period))
 
 
 def reference(
