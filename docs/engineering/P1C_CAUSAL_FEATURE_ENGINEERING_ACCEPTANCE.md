@@ -1,6 +1,6 @@
 # P1-C / W09 implementation evidence
 
-**Status** Implementation evidence for independent review. P1-C remains open pending that review.
+**Status** Draft PR #25 contains the implementation and R01–R05 follow-up. P1-C remains open pending final independent review.
 
 ## Scope and revisions
 
@@ -10,7 +10,7 @@ The independent rational oracle and hand fixtures were committed first at
 `390cf865a59d0d5597ebc93af6d836259a176900`. The initial implementation is
 `d9447eba517b66fc41271c62555174381d6d22fd`. The optimized feature and benchmark source is
 `2fbd7ea8c28cbdfa2f5cbcfd8c061a4fef3e55f2`. Revision
-`9e355511116b967de3ae2c6401d2b9aabc4bea7a` corrects the benchmark instrumentation. The final feature
+`9e355511116b967de3ae2c6401d2b9aabc4bea7a` corrects the benchmark instrumentation. The original feature
 source, `3107631fdb7dd9afd817e2b6e03a542a6c8831ce`, applies the effective funding state's schedule
 tie-break to pending evidence. Benchmark revision `d444fa41b15b1a1826e549e91cfbeeeede69ba50` adds an
 occupied-slot control in the benchmark harness. [Approved specification](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md)
@@ -27,11 +27,11 @@ for those rows. Exploratory snapshots carry a non-confirmatory evidence class. P
 holdout-loader enforcement and immutable retention. F06, F07, F12, F10, F01–F03 and other P2-A findings, F05,
 M01, ASTSUSDT, economic and prospective qualification remain open. [Availability and follow-up owners](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification)
 
-## Verification on the implementation revision
+## Verification before the independent-review follow-up
 
 | Check | Actual result |
 | --- | --- |
-| P1-C numerical and acceptance fixtures | 41 passed in 2.20 seconds on the final implementation. The seeded parity run uses 21, 326 and 20261221. A separate order test uses distinct interpreter hash seeds. |
+| P1-C numerical and acceptance fixtures | 41 passed in 2.20 seconds on the original implementation. The seeded parity run uses 21, 326 and 20261221. A separate order test uses distinct interpreter hash seeds. |
 | Standard suite | 967 passed and 24 PostgreSQL-only opt-in skips in 54.03 seconds on `3107631`. |
 | Disposable PostgreSQL suite | 991 passed with zero skips in 72.40 seconds on `3107631` using PostgreSQL 18.6 at Alembic head `d7e2b4f9a601`. |
 | Dedicated P1-B projections | 4 passed in 6.01 seconds on `3107631`. Trade and mark each matched their frozen financial projection with diagnostics enabled and disabled. |
@@ -81,7 +81,7 @@ The first optimized matrix was stopped after its small workload when review foun
 walker did not traverse the instrumented engine subclass. The corrected matrix traverses its retained
 feature state and records timestamp-batch wall time separately.
 
-## Measured resource results
+## Resource results before the independent-review follow-up
 
 All seven workload controls passed at `d444fa4` on Windows build 26300, AMD64 with 16 logical CPUs
 and Python 3.11.9. The run finished on 2026-12-22 local time. The retained JSON contains all 126 workers,
@@ -128,3 +128,58 @@ The amended C01–C05 requirements map to A03, A05, A09–A14 and A16 in the app
 [clarification traceability plan](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#8-acceptance-and-traceability-plan).
 The source and roadmap reconciliation retains conditional reference-distance, OI and cross-sectional work
 outside the 11-feature v1 registry. [Research catalogue](02_QUANTITATIVE_RESEARCH_ENGINE.md#3-feature-engine-specification) · [Availability handoff](11_RECONCILED_IMPLEMENTATION_PLAN.md#p1-c-follow-up-evidence)
+
+## Independent-review follow-up
+
+The review targeted the original draft head `681da558f6b96c26fae24516770aee666f9eea52`. The first
+regression commit, `0e53351da2b1c13b06b67f12507a59afa283a0fb`, precedes the fixes. Its test file
+reproduced 26 failures and one passing generation control against that implementation. The review
+fixes and expanded cases are pinned at `9ddaf86b9626b818bcc6b19ec25760fdb4996585`.
+[Review regression source](../../tests/test_p1c_review_findings.py)
+
+| Finding | Requirement trace | Regression and effect |
+| --- | --- | --- |
+| R01 | A05, A11, A14, A16 · C02, C03 | `test_r01_partial_candle_never_reaches_source_iteration`, `test_r01_incremental_rejects_candle_overlapping_protection` and `test_r01_empty_read_window_is_skipped_and_inconsistent_lookahead_is_rejected`. Bound complete candle intervals at the last authorized close with a decision inside the request. The callback spy covers 01:30, non-grid ends, 15m/1h/4h, positive lag and a mixed timeframe with an empty window. The provider also rejects an out-of-window envelope supplied by an inconsistent adapter. |
+| R02 | A03, A07, A10, A11, A12 · C02, C03 | `test_r02_empty_lifetime_leaves_required_profile_unverified`, `test_r02_discovered_or_corrected_listing_discards_incompatible_state` and `test_r02_generation_change_and_terminal_correction_preserve_sealed_history`. An empty attestation leaves membership unverified. Newly admitted bounds exclude incompatible retained funding and reset contaminated candle state at the eligible cutoff. An attested generation transition rewarms the new generation. Earlier sealed bytes stay fixed. |
+| R03 | A02, A09, A10, A14 · C03 | `test_r03_same_identity_candle_contradiction_is_order_independent`, `test_r03_version_identity_budget_is_bounded_while_exact_copies_collapse`, `test_r03_same_identity_funding_schedule_cannot_choose_its_coverage`, `test_r03_same_identity_lifetime_cannot_pick_between_distinct_boundaries`, `test_r03_funding_rate_and_issue_identity_conflicts_stay_local` and `test_r03_later_contradiction_of_effective_schedule_matches_batch`. Opposite arrival orders, earlier sealed cutoffs and ahead-of-seal delivery retain deterministic behavior. Distinct identities retain their existing selection order. Exact copies collapse. Distinct identities and contradictory payloads consume the existing four-candidate evidence budget. |
+| R04 | A03, A10, A12 · C03 | `test_r04_funding_commitment_includes_predecessor_and_schedule` changes an accepted predecessor while selecting the same final rate. The dependency includes the schedule and both rate versions, records count three and the actual maximum availability, and changes the commitment and snapshot fingerprint. |
+| R05 | A12, A13 · C02, C03, C04 | `test_r05_malformed_snapshots_fail_with_typed_rejection` covers malformed tuple sizes, value/reason inconsistencies, nonfinite values, invalid required-missing data, incompatible bound profiles and actual dependency availability. `test_r05_valid_candle_snapshot_keeps_frozen_serialized_digest` checks a valid snapshot digest against the original draft revision. |
+
+R01 verifies pre-read bounds for registered normalized adapters. Arbitrary adapters that disregard those
+bounds can only be rejected once an inconsistent envelope reaches this provider. P1-D retains responsibility
+for enforcing the bounds at the protected database, snapshot and export loaders.
+
+### Verification on the review revision
+
+| Check | Actual result at `9ddaf86` |
+| --- | --- |
+| A01–A16, C01–C05 and review fixtures | 76 passed in 2.30 seconds, including 35 review cases. |
+| Standard suite | 1,002 passed and 24 PostgreSQL-only skips in 63.89 seconds. |
+| Disposable PostgreSQL suite | 1,026 passed with zero skips in 83.55 seconds on PostgreSQL 18.6 at Alembic head `d7e2b4f9a601`. |
+| P1-B frozen projections | 4 passed in 7.03 seconds. Trade and mark each matched with diagnostics on and off. |
+| Audited-main report comparison | All four trade/mark and diagnostics on/off cases matched 20 artifact files byte for byte, as well as report schema, inputs, configuration and scope digests. [Review comparison evidence](evidence/p1c_review_replay_compatibility.json) |
+| Static checks | Ruff passed. MyPy passed across 157 source files. |
+| Documentation and evidence | Local Markdown links, traceability references, retained JSON integrity and Git whitespace checks passed. |
+
+The standard, disposable PostgreSQL and P1-B commands are the same as in the original evidence above.
+The disposable database used only loopback and was stopped after the run. The approved specification,
+registry, formulas, existing replay and trading paths, database schema and dependencies remain unchanged.
+
+### Resource rerun on the review revision
+
+The review reran the same seven workload controls with the same fixture seed, worker counts and thresholds.
+All seven passed on `9ddaf86b9626b818bcc6b19ec25760fdb4996585` on 2026-12-22 local time.
+The retained evidence includes all 126 workers, including warm-ups. [Review resource matrix](evidence/p1c_review_resource_matrix.json)
+
+| Workload | Scored result |
+| --- | --- |
+| Small | Median compute 0.612 s. All five encoded output digests matched. |
+| Representative | Median compute 12,772 decisions/s and encoded 6,924/s. Incremental p95/p99 137/233 μs. Peak RSS uplift 7.81 MiB. Timestamp-batch wall time median 96.67 s total with median worker p95/p99 66/90 ms per batch. |
+| Stress | Median compute 12,006 decisions/s and encoded 6,310/s. Incremental p95/p99 150/242 μs. Peak RSS uplift 12.45 MiB. Timestamp-batch wall time median 168.47 s total with median worker p95/p99 111/150 ms per batch. |
+| Scaling | Compute time 2.07× and driver-adjusted heap 1.98× from 400 to 800 keys. |
+| Key and parameter cap | Largest active key used 26,687 bytes with 2,000 active keys, 256-bar parameters, two buffered candle slots and a retained snapshot per key. |
+| Long history | Maximum retained heap grew by 3,676 bytes over 10,000 to 100,000 decisions per key. Peak RSS uplift was 0.18 MiB. Median incremental worker time was 124.69 s. |
+
+The stress compute median cleared the 12,000 decisions/s gate by approximately 6 decisions/s.
+Two of five measured compute workers were below the threshold on each of the representative and stress
+workloads. The approved gate uses the median. All samples remain in the evidence.
