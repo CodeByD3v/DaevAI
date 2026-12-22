@@ -241,6 +241,69 @@ def test_r03_later_contradiction_of_effective_schedule_matches_batch():
     assert batch[1].max_available_ms == HOUR + 1
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_r03a_pending_regular_funding_uses_the_effective_revision_cap(reverse):
+    scope, request = authorized(bars=3)
+    due = 2 * HOUR - 100
+    available = 2 * HOUR - 30
+    schedule = _funding(request, due, "schedule")
+    pairs = [("a", .01), ("b", .01), ("c", .01), ("a", .02), ("b", .02)]
+    if reverse:
+        pairs.reverse()
+    records = [schedule, *[_funding(request, due, rate=rate, record_id=identity, available=available)
+                           for identity, rate in pairs]]
+    batch = list(replay(scope, request, feed(request, {FUNDING: records})))
+    engine = FeatureEngine(scope, request)
+    for record in records:
+        engine.ingest(FUNDING, record)
+    incremental = []
+    for decision, _ in engine.decisions():
+        _watermark(engine, max(decision, 2 * HOUR))
+        incremental.extend(engine.seal(decision))
+    assert batch[0].reasons[-1] == "funding_schedule_unknown"
+    assert batch[1].reasons[-1] == incremental[1].reasons[-1] == "conflicting_observation"
+    assert batch[1].input_provenance[-1] == incremental[1].input_provenance[-1]
+    assert batch[1].input_provenance[-1].max_available_ms == available
+    assert [snapshot_bytes(row) for row in batch] == [snapshot_bytes(row) for row in incremental]
+
+
+@pytest.mark.parametrize("kind", ["candle", "funding"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_r03b_equivalent_alias_preserves_the_named_revision_predecessor(kind, reverse):
+    scope, request = authorized(bars=3)
+    if kind == "candle":
+        stream, index = CANDLES, 7
+        original = candle(request, 1, record_id="real")
+        replacement = candle(request, 1, record_id="tip", supersedes="real", buy=60)
+        lead = []
+        expected = .2
+    else:
+        stream, index = FUNDING, 10
+        due = 2 * HOUR - 100
+        original = _funding(request, due, rate=.01, record_id="real")
+        replacement = _funding(request, due, rate=.02, record_id="tip", supersedes="real")
+        lead = [_funding(request, due, "schedule")]
+        expected = .02
+    alias = replace(original, evidence=replace(original.evidence, record_id="alias"))
+    alternatives = [original, alias, replacement]
+    if reverse:
+        alternatives.reverse()
+    records = [*lead, *alternatives]
+    control = list(replay(scope, request, feed(request, {stream: [*lead, original, replacement]})))
+    batch = list(replay(scope, request, feed(request, {stream: records})))
+    engine = FeatureEngine(scope, request)
+    for record in records:
+        engine.ingest(stream, record)
+    incremental = []
+    for decision, _ in engine.decisions():
+        _watermark(engine, max(decision, 2 * HOUR))
+        incremental.extend(engine.seal(decision))
+    assert control[1].values[index] == pytest.approx(expected)
+    assert batch[1].values[index] == pytest.approx(expected)
+    assert batch[1].input_provenance[index] == control[1].input_provenance[index]
+    assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
+
+
 def test_r04_funding_commitment_includes_predecessor_and_schedule():
     scope, request = authorized(bars=3)
     due = HOUR - 300
