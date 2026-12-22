@@ -372,6 +372,32 @@ def test_r03_pending_revisions_cannot_restore_an_invalidated_funding_base():
     assert batch[2].reasons[-1] == "conflicting_observation"
 
 
+@pytest.mark.parametrize(
+    ("available_v2", "expected"),
+    [(2 * HOUR + 20, (.01, .02, .03)), (HOUR + 30, (.01, .03, .03))],
+    ids=["r03c-future", "r03d-eligible"],
+)
+def test_r03_funding_revisions_follow_each_seal_cutoff(available_v2, expected):
+    scope, request = authorized(bars=3)
+    due = HOUR - 100
+    schedule = _funding(request, due, "schedule")
+    v0 = _funding(request, due, rate=.01, record_id="v0")
+    v1 = _funding(request, due, rate=.02, record_id="v1", supersedes="v0", available=HOUR + 20)
+    v2 = _funding(request, due, rate=.03, record_id="v2", supersedes="v1", available=available_v2)
+    records = [schedule, v0, v1, v2]
+    batch = list(replay(scope, request, feed(request, {FUNDING: records})))
+    engine = FeatureEngine(scope, request)
+    incremental = []
+    for decision, chunk in zip((HOUR, 2 * HOUR, 3 * HOUR), (records[:3], [v2], []), strict=True):
+        for record in chunk:
+            engine.ingest(FUNDING, record)
+        _watermark(engine, decision)
+        incremental.extend(engine.seal(decision))
+    assert tuple(row.values[-1] for row in batch) == expected
+    assert tuple(row.values[-1] for row in incremental) == expected
+    assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
+
+
 def test_r04_funding_commitment_includes_predecessor_and_schedule():
     scope, request = authorized(bars=3)
     due = HOUR - 300
