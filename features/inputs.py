@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Generic, TypeVar
 
 from features.contracts import (
@@ -10,6 +10,7 @@ from features.contracts import (
     CandleObservation,
     DatasetScope,
     Dependency,
+    Evidence,
     Family,
     FeatureSnapshotRejected,
     FundingObservation,
@@ -31,6 +32,7 @@ from features.registry import KEY_CAP, REVISION_CAP, TIMEFRAMES, FeatureProfile
 FAMILIES: tuple[Family, ...] = ("candle", "funding", "lifetime")
 EVIDENCE_CLASSES = ("synthetic", "qualified_development", "exploratory_development")
 Revision = TypeVar("Revision", CandleObservation, FundingObservation)
+Payload = tuple[object, ...]
 
 
 def market_order(key: MarketKey) -> tuple[bytes, int, bytes]:
@@ -95,13 +97,13 @@ def authorize_source(inputs: ApprovedInputs, request: ResearchRequest) -> None:
 class Versions(Generic[Revision]):
     """Resolve bounded distinct version identities and collapse equivalent payloads."""
 
-    candidates: dict[tuple[object, ...], Revision] = field(default_factory=dict)
-    identities: dict[str, tuple[object, ...]] = field(default_factory=dict)
+    candidates: dict[Payload, Revision] = field(default_factory=dict)
+    identities: dict[str, tuple[Payload, Evidence]] = field(default_factory=dict)
     overflow: bool = False
     conflict: bool = False
     failure_available_ms: int | None = None
 
-    def add(self, record: Revision, payload: tuple[object, ...]) -> None:
+    def add(self, record: Revision, payload: Payload) -> None:
         if self.overflow:
             return
         record_id = record.evidence.record_id
@@ -110,10 +112,14 @@ class Versions(Generic[Revision]):
                 or (payload not in self.candidates and len(self.candidates) == REVISION_CAP)):
             self.mark_overflow(record.evidence.available_ms)
             return
-        self.identities[record_id] = payload if known is None else known
-        if not self.conflict and known is not None and known != payload:
-            self.conflict = True
-            self.failure_available_ms = record.evidence.available_ms
+        if known is None:
+            self.identities[record_id] = payload, record.evidence
+        elif known[0] != payload:
+            if not self.conflict:
+                self.conflict = True
+                self.failure_available_ms = record.evidence.available_ms
+        elif evidence_order(record.evidence) < evidence_order(known[1]):
+            self.identities[record_id] = payload, record.evidence
         existing = self.candidates.get(payload)
         if existing is None or proof_order(record) < proof_order(existing):
             self.candidates[payload] = record
@@ -123,6 +129,9 @@ class Versions(Generic[Revision]):
         self.candidates.clear()
         self.identities.clear()
         self.overflow = True
+
+    def copy(self) -> Versions[Revision]:
+        return replace(self, candidates=self.candidates.copy(), identities=self.identities.copy())
 
     def select(self) -> tuple[Revision | None, str | None]:
         if self.overflow:
@@ -134,20 +143,19 @@ class Versions(Generic[Revision]):
         if len(self.candidates) == 1:
             item = next(iter(self.candidates.values()))
             return (item, None) if item.supersedes is None else (None, "conflicting_observation")
-        by_id = {item.evidence.record_id: item for item in self.candidates.values()}
-        previous = {}
-        for key, item in by_id.items():
+        previous: dict[Payload, Payload] = {}
+        for key, item in self.candidates.items():
             if item.supersedes is None:
                 continue
-            parent = item.supersedes
-            if parent == key or parent not in by_id:
+            parent = self.identities.get(item.supersedes)
+            if parent is None or parent[0] == key:
                 return None, "conflicting_observation"
-            old = by_id[parent]
-            assert item.evidence.available_ms is not None and old.evidence.available_ms is not None
-            if old.evidence.available_ms > item.evidence.available_ms:
+            parent_payload, proof = parent
+            assert item.evidence.available_ms is not None and proof.available_ms is not None
+            if proof.available_ms > item.evidence.available_ms:
                 return None, "conflicting_observation"
-            previous[key] = parent
-        heads = by_id.keys() - previous.values()
+            previous[key] = parent_payload
+        heads = self.candidates.keys() - previous.values()
         if len(heads) != 1:
             return None, "conflicting_observation"
         head = next(iter(heads))
@@ -158,7 +166,16 @@ class Versions(Generic[Revision]):
             count += 1
         if count != len(self.candidates):
             return None, "conflicting_observation"
-        return by_id[head], None
+        return self.candidates[head], None
+
+    def selected_evidence(self) -> list[Revision]:
+        """For a valid chain, commit to each explicitly named predecessor's proof."""
+        if len(self.candidates) <= 1:
+            return list(self.candidates.values())
+        predecessors = dict(self.identities[item.supersedes] for item in self.candidates.values()
+                            if item.supersedes is not None)
+        return [replace(item, evidence=predecessors[key]) if key in predecessors else item
+                for key, item in self.candidates.items()]
 
 
 def record_order(record: Observation) -> tuple[int, str]:
@@ -167,10 +184,14 @@ def record_order(record: Observation) -> tuple[int, str]:
 
 
 def proof_order(record: Observation) -> tuple[int, str, int, int, str]:
-    available, name = record_order(record)
-    e = record.evidence
-    assert e.observed_ms is not None and e.availability_ref is not None
-    return available, name, e.event_ms, e.observed_ms, e.availability_ref
+    return evidence_order(record.evidence)
+
+
+def evidence_order(evidence: Evidence) -> tuple[int, str, int, int, str]:
+    assert evidence.available_ms is not None and evidence.observed_ms is not None
+    assert evidence.availability_ref is not None
+    return (evidence.available_ms, evidence.record_id, evidence.event_ms, evidence.observed_ms,
+            evidence.availability_ref)
 
 
 def funding_payload(record: FundingObservation) -> tuple[object, ...]:
@@ -208,6 +229,27 @@ class _Due:
     special: tuple[FundingObservation, ...] = ()
 
 
+class PendingFundingVersions:
+    """Stage one due key without mutating the state visible to the current seal."""
+
+    __slots__ = ("base", "combined", "updates")
+
+    def __init__(self, base: Versions[FundingObservation] | None) -> None:
+        self.base = base
+        self.updates: Versions[FundingObservation] = Versions()
+        self.combined = base.copy() if base is not None else self.updates
+
+    def add(self, record: FundingObservation) -> None:
+        payload = funding_payload(record)
+        self.updates.add(record, payload)
+        if self.combined is not self.updates:
+            self.combined.add(record, payload)
+
+    def as_of(self, current: Versions[FundingObservation]) -> Versions[FundingObservation]:
+        # A seal can invalidate the previously effective generation or due key.
+        return self.combined if self.base is current else self.updates
+
+
 class FundingState:
     """As-of schedule and rate evidence for the current and next due key."""
 
@@ -234,23 +276,29 @@ class FundingState:
             self.dirty |= expired != self.expired
             self.expired = expired
 
-    def add(self, record: FundingObservation, decision: int) -> bool:
-        if record.source_kind != "regular_settlement":
-            return True
+    def _prepare_due(self, due: int, decision: int) -> bool:
         self.advance(decision)
-        if self.latest_due is not None and record.due_ms < self.latest_due:
+        if self.latest_due is not None and due < self.latest_due:
             return True
-        if record.due_ms not in self.due:
+        if due not in self.due:
             if len(self.due) >= 2:
                 return False
-            self.due[record.due_ms] = _Due()
-        state = self.due[record.due_ms]
+            self.due[due] = _Due()
+        return True
+
+    def add(self, record: FundingObservation, decision: int) -> bool:
+        if not self._prepare_due(record.due_ms, decision):
+            return False
+        state = self.due.get(record.due_ms)
+        if state is None:
+            return True
         if record.kind == "regular":
             state.versions.add(record, funding_payload(record))
         else:
             setattr(state, record.kind, funding_attestation(getattr(state, record.kind), record))
+            if record.kind == "schedule":
+                self.advance(decision)
         self.dirty = True
-        self.advance(decision)
         return True
 
     def selected_attestation_id(self, record: FundingObservation) -> str | None:
@@ -267,17 +315,17 @@ class FundingState:
                 self.latest_due = None
             self.dirty = True
 
-    def overflow(self, due: int, available: int) -> bool:
-        self.advance(available)
-        if self.latest_due is not None and due < self.latest_due:
-            return True
-        if due not in self.due:
-            if len(self.due) >= 2:
-                return False
-            self.due[due] = _Due()
-        versions = self.due[due].versions
-        versions.mark_overflow(available)
-        self.dirty = True
+    def stage_versions(self, due: int) -> PendingFundingVersions:
+        state = self.due.get(due)
+        return PendingFundingVersions(state.versions if state is not None else None)
+
+    def apply_versions(self, due: int, available: int, versions: PendingFundingVersions) -> bool:
+        if not self._prepare_due(due, available):
+            return False
+        state = self.due.get(due)
+        if state is not None:
+            state.versions = versions.as_of(state.versions)
+            self.dirty = True
         return True
 
     def metric(self, decision: int) -> tuple[Metric, Dependency | None]:
@@ -320,7 +368,7 @@ class FundingState:
         elif rate is None:
             metric = Metric(None, "missing_funding_settlement")
         else:
-            evidence.extend(state.versions.candidates.values())
+            evidence.extend(state.versions.selected_evidence())
             value = finite_field(rate.rate)
             metric = Metric(value, None if value is not None else "invalid_funding_rate")
         chain = ""

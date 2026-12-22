@@ -304,6 +304,74 @@ def test_r03b_equivalent_alias_preserves_the_named_revision_predecessor(kind, re
     assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
 
 
+@pytest.mark.parametrize("overflows", [False, True])
+def test_r03_funding_lookahead_shares_identity_budget_with_active_versions(overflows):
+    scope, request = authorized(bars=3)
+    due = HOUR - 100
+    available = HOUR + 20
+    original = _funding(request, due, rate=.01, record_id="real")
+    aliases = [replace(original, evidence=replace(original.evidence, record_id=name))
+               for name in ("alias-a", "alias-b", "alias-c")]
+    replacement = _funding(request, due, rate=.02, record_id="tip", supersedes="real", available=available)
+    records = [_funding(request, due, "schedule"), original, *aliases[:3 if overflows else 2], replacement]
+    batch = list(replay(scope, request, feed(request, {FUNDING: records})))
+    engine = FeatureEngine(scope, request)
+    for record in records:
+        engine.ingest(FUNDING, record)
+    incremental = []
+    for decision, _ in engine.decisions():
+        _watermark(engine, max(decision, available))
+        incremental.extend(engine.seal(decision))
+    assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
+    assert batch[0].values[-1] == .01
+    assert batch[1].max_available_ms == available
+    if overflows:
+        assert batch[1].reasons[-1] == "revision_limit_exceeded"
+    else:
+        assert batch[1].values[-1] == .02 and batch[1].input_provenance[-1].sample_count == 3
+
+
+def test_r03_alias_cannot_backdate_the_named_funding_predecessor():
+    scope, request = authorized(bars=3)
+    due = 2 * HOUR - 100
+    alias = _funding(request, due, rate=.01, record_id="alias")
+    tip = _funding(request, due, rate=.02, record_id="tip", supersedes="real", available=due + 20)
+    late_parent = _funding(request, due, rate=.01, record_id="real", available=due + 40)
+    records = [_funding(request, due, "schedule"), alias, tip, late_parent]
+    rows = list(replay(scope, request, feed(request, {FUNDING: records})))
+    assert rows[1].reasons[-1] == "conflicting_observation"
+
+
+def test_r03_pending_revisions_cannot_restore_an_invalidated_funding_base():
+    scope, request = authorized(bars=3)
+    due = HOUR - 100
+    known = LifetimeObservation(evidence(request, 1, "identity"), "g1", 0)
+    conflict = replace(known, evidence=evidence(request, 1, "identity", available=2 * HOUR), generation="g2")
+    first_schedule = _funding(request, due, "schedule")
+    new_schedule = replace(first_schedule, evidence=replace(first_schedule.evidence,
+                                                            observed_ms=2 * HOUR + 1, available_ms=2 * HOUR + 1))
+    original = _funding(request, due, rate=.01, record_id="real")
+    tip = _funding(request, due, rate=.02, record_id="tip", supersedes="real", available=2 * HOUR + 20)
+    funding = [first_schedule, original, new_schedule, tip]
+    lifetimes = [known, conflict]
+    batch = list(replay(scope, request, feed(request, {FUNDING: funding, LIFETIME: lifetimes})))
+    engine = FeatureEngine(scope, request)
+    for record in funding[:2]:
+        engine.ingest(FUNDING, record)
+    engine.ingest(LIFETIME, known)
+    _watermark(engine, HOUR)
+    incremental = list(engine.seal(HOUR))
+    for record in funding[2:]:
+        engine.ingest(FUNDING, record)
+    engine.ingest(LIFETIME, conflict)
+    for decision, _ in engine.decisions():
+        _watermark(engine, max(decision, 2 * HOUR + 20))
+        incremental.extend(engine.seal(decision))
+    assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
+    assert batch[0].values[-1] == .01 and batch[1].values[-1] is None
+    assert batch[2].reasons[-1] == "conflicting_observation"
+
+
 def test_r04_funding_commitment_includes_predecessor_and_schedule():
     scope, request = authorized(bars=3)
     due = HOUR - 300

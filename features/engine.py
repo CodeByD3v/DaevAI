@@ -26,12 +26,12 @@ from features.indicators import CandleIndicators, Metric
 from features.inputs import (
     FAMILIES,
     FundingState,
+    PendingFundingVersions,
     Versions,
     admit,
     authorize_source,
     first_decision,
     funding_attestation,
-    funding_payload,
     market_order,
     proof_order,
 )
@@ -46,7 +46,6 @@ from features.registry import (
     CANDLE_ONLY,
     DEFAULT_PARAMETERS,
     FEATURE_SET_VERSION,
-    REVISION_CAP,
     TIMEFRAMES,
     FeatureProfile,
     Parameters,
@@ -164,7 +163,7 @@ class _Market:
         self.streams = (candle_stream, funding_stream, lifetime_stream)
         self.slots: dict[int, _CandleSlot] = {}
         self.funding_updates: list[FundingObservation] = []
-        self.funding_overflows: dict[int, int] = {}
+        self.funding_versions: dict[int, tuple[int, str, PendingFundingVersions]] = {}
         self.generation_floor = 0
         self.lifetime_updates: list[LifetimeObservation] = []
         self.funding = FundingState()
@@ -244,7 +243,7 @@ class _Market:
             assert evidence.available_ms is not None
             maximum = evidence.available_ms
             if slot.revisions is not None and len(slot.revisions.candidates) > 1:
-                for item in sorted(slot.revisions.candidates.values(), key=lambda row: row.evidence.record_id):
+                for item in sorted(slot.revisions.selected_evidence(), key=lambda row: row.evidence.record_id):
                     assert item.evidence.available_ms is not None
                     maximum = max(maximum, item.evidence.available_ms)
                     self.chain = evidence_commitment(self.chain, item, _payload(item, _candle_values(item)))
@@ -342,7 +341,7 @@ class FeatureEngine:
                 market.slots.clear()
             elif key.family == "funding":
                 market.funding_updates.clear()
-                market.funding_overflows.clear()
+                market.funding_versions.clear()
                 market.funding = FundingState()
             else:
                 market.lifetime_updates.clear()
@@ -448,31 +447,27 @@ class FeatureEngine:
             return
         due = record.due_ms
         pending = market.funding_updates
-        pending_keys = {item.due_ms for item in pending} | market.funding_overflows.keys()
+        staged = market.funding_versions
+        pending_keys = {item.due_ms for item in pending} | staged.keys()
         if available > market.next_decision + market.width or (due not in pending_keys and len(pending_keys) == 2):
             self._fail_stream(key, "input_buffer_limit")
             return
-        same = [item for item in pending if item.due_ms == due and item.kind == record.kind]
         if record.kind != "regular":
             winner = market.funding.selected_attestation_id(record)
             if winner is None or winner == record.evidence.record_id:
+                same = [item for item in pending if item.due_ms == due and item.kind == record.kind]
                 if same:
                     pending[:] = [item for item in pending if item not in same]
                 pending.extend(funding_attestation(tuple(same), record))
             return
-        payload = funding_payload(record)
-        for item in same:
-            if item.evidence.record_id == record.evidence.record_id and funding_payload(item) == payload:
-                if proof_order(record) < proof_order(item):
-                    pending[pending.index(item)] = record
-                return
-        if due in market.funding_overflows:
-            return
-        if len(same) == REVISION_CAP:
-            market.funding_overflows[due] = available
-            pending[:] = [item for item in pending if item not in same]
-            return
-        pending.append(record)
+        if due not in staged:
+            # All buffered rates for this market become eligible at its next seal.
+            # Start from the effective state and apply the same bounded resolver.
+            staged[due] = available, record.evidence.record_id, market.funding.stage_versions(due)
+        first, identity, versions = staged[due]
+        if (available, record.evidence.record_id) < (first, identity):
+            staged[due] = available, record.evidence.record_id, versions
+        versions.add(record)
 
     @property
     def next_decision_ms(self) -> int | None:
@@ -535,8 +530,8 @@ class FeatureEngine:
 
     def _apply_optional_inputs(self, market: _Market, decision: int) -> None:
         self._apply_lifetime(market, decision)
-        if market.funding_updates or market.funding_overflows:
-            ready: list[tuple[int, str, int, FundingObservation | None]] = []
+        if market.funding_updates or market.funding_versions:
+            ready: list[tuple[int, str, int, FundingObservation | PendingFundingVersions]] = []
             retained = []
             for funding in market.funding_updates:
                 assert funding.evidence.available_ms is not None
@@ -545,13 +540,13 @@ class FeatureEngine:
                 elif market.accepts_funding_due(funding.due_ms):
                     ready.append((funding.evidence.available_ms, funding.evidence.record_id, funding.due_ms, funding))
             market.funding_updates[:] = retained
-            for due, available in tuple(market.funding_overflows.items()):
+            for due, (available, identity, versions) in tuple(market.funding_versions.items()):
                 if available <= decision:
-                    del market.funding_overflows[due]
+                    del market.funding_versions[due]
                     if market.accepts_funding_due(due):
-                        ready.append((available, "", due, None))
+                        ready.append((available, identity, due, versions))
             for available, _, due, update in sorted(ready, key=lambda item: item[:3]):
-                success = (market.funding.overflow(due, available) if update is None
+                success = (market.funding.apply_versions(due, available, update) if isinstance(update, PendingFundingVersions)
                            else market.funding.add(update, available))
                 if not success:
                     self._fail_stream(StreamKey(market.key, "funding"), "input_buffer_limit")
