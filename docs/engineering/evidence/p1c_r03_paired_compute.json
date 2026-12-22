@@ -1,0 +1,65 @@
+{
+  "revisions": {
+    "reviewed": "07ec440531b846ca3b7e268705646ab356db9d53",
+    "candidate": "380223fc47451b8b3cb8a91fbc88cac6582ca86f"
+  },
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+  "worker": [
+    "-B",
+    "-m",
+    "tools.benchmark_p1c",
+    "--worker",
+    "stress",
+    "compute"
+  ],
+  "seed": 20261221,
+  "order": [
+    "reviewed",
+    "candidate",
+    "candidate",
+    "reviewed"
+  ],
+  "rows": [
+    {
+      "label": "reviewed",
+      "started_utc": "2026-12-22T09:38:55.855341+00:00",
+      "decisions": 1789230,
+      "seconds": 149.7713682000176,
+      "setup_seconds": 0.005178999999770895,
+      "decisions_per_second": 11946.408859739518,
+      "records_read": 1920767,
+      "peak_rss_mib": 47.91015625
+    },
+    {
+      "label": "candidate",
+      "started_utc": "2026-12-22T09:41:26.140868+00:00",
+      "decisions": 1789230,
+      "seconds": 145.95311400000355,
+      "setup_seconds": 0.004468099999940023,
+      "decisions_per_second": 12258.936798018276,
+      "records_read": 1920767,
+      "peak_rss_mib": 47.40234375
+    },
+    {
+      "label": "candidate",
+      "started_utc": "2026-12-22T09:43:52.689565+00:00",
+      "decisions": 1789230,
+      "seconds": 148.258156099997,
+      "setup_seconds": 0.0050937999913003296,
+      "decisions_per_second": 12068.341108958633,
+      "records_read": 1920767,
+      "peak_rss_mib": 47.7109375
+    },
+    {
+      "label": "reviewed",
+      "started_utc": "2026-12-22T09:46:21.545503+00:00",
+      "decisions": 1789230,
+      "seconds": 146.47802539999248,
+      "setup_seconds": 0.005994800012558699,
+      "decisions_per_second": 12215.006279024376,
+      "records_read": 1920767,
+      "peak_rss_mib": 47.671875
+    }
+  ]
+}

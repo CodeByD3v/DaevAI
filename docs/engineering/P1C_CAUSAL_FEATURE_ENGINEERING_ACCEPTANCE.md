@@ -183,3 +183,66 @@ The retained evidence includes all 126 workers, including warm-ups. [Review reso
 The stress compute median cleared the 12,000 decisions/s gate by approximately 6 decisions/s.
 Two of five measured compute workers were below the threshold on each of the representative and stress
 workloads. The approved gate uses the median. All samples remain in the evidence.
+
+## R03 consistency follow-up
+
+Independent review of `07ec440531b846ca3b7e268705646ab356db9d53` confirmed R01, R02, R04 and R05.
+The six new cases at `db9cbbc75344561e4debcbb0921616121950dc4b` reproduced the two remaining R03
+issues before application changes. The scoped fix revision is `380223fc47451b8b3cb8a91fbc88cac6582ca86f`.
+
+| Finding | Requirement trace | Regression and effect |
+| --- | --- | --- |
+| R03-A | A02, A09, A10, A14 · C03 | `test_r03a_pending_regular_funding_uses_the_effective_revision_cap` delivers five observations with three identities and two payloads in both orders. Batch and ahead-of-seal delivery both report `conflicting_observation` with identical dependency provenance and snapshot bytes. `test_r03_funding_lookahead_shares_identity_budget_with_active_versions` exercises a valid fourth identity and a true fifth-identity overflow after an earlier seal. Both use the effective resolver and preserve the four-candidate bound. |
+| R03-B | A02, A07, A09, A10, A12 · C03 | `test_r03b_equivalent_alias_preserves_the_named_revision_predecessor` verifies both candle and funding chains in both arrival orders. Equivalent payloads collapse while the explicit predecessor's identity and proof remain available to the bounded resolver. Candle and funding provenance match the controls without aliases. `test_r03_alias_cannot_backdate_the_named_funding_predecessor` rejects a genuinely late predecessor. `test_r03_pending_revisions_cannot_restore_an_invalidated_funding_base` checks parity across a seal that invalidates the previously effective state. |
+
+The staged funding state uses the same identity and payload accounting as the active state. Advance
+delivery remains invisible to the current seal. At the eligible seal, the staged result uses the
+still-valid base or the new evidence alone if that base was invalidated. Conflicting payloads for one
+identity continue to block the affected observation.
+
+### Verification at the R03 fix revision
+
+| Check | Actual result at `380223f` |
+| --- | --- |
+| P1-C focused suite | 86 passed in 3.19 seconds, including all 35 previously retained review cases and 10 R03 follow-up cases. |
+| Standard suite | 1,012 passed and 24 PostgreSQL-only skips in 62.61 seconds. |
+| Disposable PostgreSQL suite | 1,036 passed with zero skips in 81.87 seconds on PostgreSQL 18.6 at Alembic head `d7e2b4f9a601`. |
+| P1-B frozen projections | 4 passed in 7.44 seconds. |
+| Audited-main report comparison | Four cases matched all 20 report artifacts byte for byte, plus manifest schema, input, configuration and scope digests. [R03 artifact comparison](evidence/p1c_r03_replay_compatibility.json) |
+| Static checks | Ruff and MyPy across 157 source files passed. |
+| Documentation and evidence | Local and pinned Git links, traceability references, retained JSON integrity and Git whitespace checks passed. |
+
+The prior verification commands and synthetic fixture scope apply. The disposable cluster was stopped
+after verification. The approved specification, feature registry, formulas and other package behavior
+are unchanged.
+
+### Resource rerun at the R03 fix revision
+
+The serial run used the original seed, limits and one warm-up plus five scored workers per workload path.
+It ran representative and stress first, followed by small, cap, scaling and long-history controls.
+The first matrix retained all 126 workers and completed with one failed gate.
+[First R03 resource matrix](evidence/p1c_r03_resource_matrix.json)
+
+| Workload | Scored result |
+| --- | --- |
+| Representative | Median compute 16,883 decisions/s and encoded 8,655/s. Incremental p95/p99 100/154 μs. Peak RSS uplift 7.97 MiB. Timestamp-batch wall time median 71.62 s total, with median worker p95/p99 46/66 ms per batch. |
+| Stress, first run | Median compute 11,376 decisions/s, below the 12,000 gate. Encoding passed at 6,297 decisions/s. Incremental p95/p99 110/180 μs and peak RSS uplift 12.23 MiB passed. All five encoded digests matched. |
+| Stress-only repeat | Median compute 11,726 decisions/s, below the 12,000 gate. Encoding passed at 6,040 decisions/s. Incremental p95/p99 145/231 μs and peak RSS uplift 12.37 MiB passed. All five encoded digests matched the first run. |
+| Small | Median compute 0.563 s. All five scored encoded digests matched. |
+| Scaling | Compute time 2.15× and driver-adjusted heap 1.98× from 400 to 800 keys. |
+| Key and parameter cap | Largest active key used 26,742 bytes with 2,000 active keys, 256-bar parameters, two buffered candle slots and a retained snapshot per key. |
+| Long history | Maximum retained heap grew by 3,676 bytes over 10,000 to 100,000 decisions per key. Peak RSS uplift was 0.19 MiB. Median incremental worker time was 78.33 s. |
+
+The unscored stress compute warm-up spanned a host interruption and recorded 1,216.055 s wall time.
+That sample is retained under warm-ups and is excluded from the scored median by the original protocol.
+The repeat kept a temporary Windows system wake request active for the process and used the unchanged
+harness, inputs, worker order and thresholds. It retained all 24 workers, including four warm-ups.
+Stress compute remains open. [R03 stress-only repeat](evidence/p1c_r03_stress_repeat.json)
+
+A supplemental stress compute comparison used fresh workers on the reviewed revision and the fix in
+reviewed, fix, fix, reviewed order. Each invoked `python -B -m tools.benchmark_p1c --worker stress compute`
+with the same seed and input counts. The two reviewed workers measured 11,946 and 12,215 decisions/s.
+The two fix workers measured 12,259 and 12,068 decisions/s. These samples did not reproduce a slowdown
+specific to the fix. The diagnostic has two workers per revision. The five-worker acceptance runs
+both missed the compute gate, so final resource acceptance remains open.
+[Supplemental paired compute evidence](evidence/p1c_r03_paired_compute.json)
