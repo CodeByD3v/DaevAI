@@ -18,6 +18,7 @@ from features.contracts import (
     LifetimeObservation,
     MarketKey,
     Observation,
+    ReadWindow,
     ResearchRequest,
     StreamKey,
 )
@@ -29,20 +30,21 @@ from features.inputs import (
     admit,
     authorize_source,
     first_decision,
+    funding_attestation,
     funding_payload,
     market_order,
-    record_order,
+    proof_order,
 )
 from features.manifest import (
+    BoundManifest,
+    canonical_bytes,
     evidence_commitment,
-    feature_manifest,
     fingerprint,
     finite_field,
 )
 from features.registry import (
     CANDLE_ONLY,
     DEFAULT_PARAMETERS,
-    FEATURE_NAMES,
     FEATURE_SET_VERSION,
     REVISION_CAP,
     TIMEFRAMES,
@@ -102,6 +104,14 @@ def _candle_values(record: CandleObservation) -> _CandleValues:
 
 def _payload(record: CandleObservation, values: _CandleValues) -> tuple[object, ...]:
     return (values, record.quality, record.provenance, record.recovered, record.supersedes)
+
+
+def _candle_proof_order(record: CandleObservation) -> tuple[tuple[int, str, int, int, str], bytes]:
+    return proof_order(record), canonical_bytes(_payload(record, _candle_values(record)))
+
+
+def _lifetime_payload(record: LifetimeObservation) -> tuple[str, int | None, int | None]:
+    return record.generation, record.listed_from_ms, record.tradable_until_ms
 
 
 @dataclass(slots=True)
@@ -176,6 +186,33 @@ class _Market:
             self.segment = None
         self.chain = ""
 
+    def accepts_funding_due(self, due: int) -> bool:
+        end = self.lifetime.tradable_until_ms if self.lifetime else None
+        return self.generation_floor <= due and (end is None or due < end)
+
+    def apply_lifetime(self, record: LifetimeObservation) -> None:
+        listed, end = record.listed_from_ms, record.tradable_until_ms
+        if listed is None and end is None:
+            return
+        changes_generation = self.lifetime is not None and self.lifetime.generation != record.generation
+        floor = self.generation_floor
+        if listed is not None:
+            floor = listed
+        elif changes_generation:
+            floor = record.evidence.event_ms
+        segment = self.segment
+        if changes_generation or (segment is not None and (
+            segment.first_event_ms - self.width < floor or (end is not None and segment.last_event_ms > end)
+        )):
+            self.reset_candles()
+        self.generation_floor = floor
+        self.funding.restrict_lifetime(floor, end)
+        self.lifetime = record
+        e = record.evidence
+        assert e.available_ms is not None
+        self.lifetime_dep = Dependency("lifetime", e.source, e.event_ms, e.event_ms, 1, e.available_ms,
+                                       evidence_commitment("", record, _lifetime_payload(record)))
+
     def _append_price(self, stamp: _Stamp) -> Dependency:
         prev = self.segment
         self.segment = Dependency(
@@ -245,13 +282,13 @@ class _Market:
             failure_time = slot.revisions.failure_available_ms if slot.revisions is not None else None
             maximum = failure_time or 0
             commitment = fingerprint(reason.encode())
-            for item in sorted(sources, key=lambda row: row.evidence.record_id):
+            for item in sorted(sources, key=_candle_proof_order):
                 e = item.evidence
                 assert e.available_ms is not None
                 maximum = max(maximum, e.available_ms)
                 commitment = evidence_commitment(commitment, item, _payload(item, _candle_values(item)))
             if sources or failure_time is not None:
-                event = self.next_decision if not sources else sources[0].bar.open_time_ms + self.width
+                event = min((source.evidence.event_ms for source in sources), default=maximum)
                 local = Dependency("candle", self.source, event, event, len(sources), maximum, commitment)
         self.reset_candles()
         reason = reason or "missing_candle"
@@ -265,10 +302,10 @@ class FeatureEngine:
                  parameters: Parameters = DEFAULT_PARAMETERS, *, expected_manifest: str | None = None) -> None:
         self.windows = admit(scope, request, profile)
         self.scope, self.request, self.profile = scope, request, profile
-        self.manifest_sha256 = fingerprint(feature_manifest(profile, parameters))
+        self._manifest = BoundManifest(profile, parameters)
+        self.manifest_sha256 = self._manifest.sha256
         if expected_manifest is not None and expected_manifest != self.manifest_sha256:
             raise FeatureSnapshotRejected("feature_manifest_mismatch")
-        self._required = tuple(FEATURE_NAMES.index(name) for name in profile.required)
         self._markets = {}
         self._streams = {stream: _Stream() for stream in self.windows}
         self._calendar: dict[int, int] = {}
@@ -341,6 +378,10 @@ class FeatureEngine:
         stream.last_arrival = e.available_ms
         return e.available_ms
 
+    def _check_candle_interval(self, window: ReadWindow, opened: int, close: int) -> None:
+        if opened < window.start_ms or close > window.end_ms:
+            self._abort("source_outside_read_window")
+
     def ingest(self, key: StreamKey, record: Observation) -> None:
         available = self._verified(key, record)
         if available is None or key.market not in self._markets:
@@ -352,9 +393,9 @@ class FeatureEngine:
             if type(opened) is not int or opened % market.width:
                 self.notices["invalid_candle_key"] += 1
                 return
-            if not window.start_ms <= opened < window.end_ms:
-                self._abort("source_outside_read_window")
-            cutoff = opened + market.width + self.profile.decision_lag_ms
+            close = opened + market.width
+            self._check_candle_interval(window, opened, close)
+            cutoff = close + self.profile.decision_lag_ms
             if available > cutoff or cutoff < market.next_decision:
                 self.notices["late_candle_observation"] += 1
                 return
@@ -364,11 +405,9 @@ class FeatureEngine:
             slot = market.slots.get(cutoff)
             if slot is None:
                 slot = market.slots[cutoff] = _CandleSlot()
-            if record.evidence.event_ms != opened + market.width:
+            if record.evidence.event_ms != close:
                 existing = slot.invalid_clock
-                if existing is None or (
-                    available, record.evidence.record_id
-                ) < (existing.evidence.available_ms or 0, existing.evidence.record_id):
+                if existing is None or _candle_proof_order(record) < _candle_proof_order(existing):
                     slot.invalid_clock = record
             else:
                 slot.offer(record, _candle_values(record))
@@ -386,7 +425,7 @@ class FeatureEngine:
                     ))):
                 self.notices["invalid_funding_observation"] += 1
                 return
-            if record.source_kind != "regular_settlement" or record.due_ms < market.generation_floor:
+            if record.source_kind != "regular_settlement":
                 return
             self._ingest_funding(key, market, record, available)
         elif isinstance(record, LifetimeObservation) and key.family == "lifetime":
@@ -414,25 +453,25 @@ class FeatureEngine:
             self._fail_stream(key, "input_buffer_limit")
             return
         same = [item for item in pending if item.due_ms == due and item.kind == record.kind]
-        if record.kind != "regular" and same:
-            prior = same[0]
-            if record_order(record) < record_order(prior):
-                pending[pending.index(prior)] = record
+        if record.kind != "regular":
+            winner = market.funding.selected_attestation_id(record)
+            if winner is None or winner == record.evidence.record_id:
+                if same:
+                    pending[:] = [item for item in pending if item not in same]
+                pending.extend(funding_attestation(tuple(same), record))
             return
         payload = funding_payload(record)
         for item in same:
-            if funding_payload(item) == payload:
-                if (item.evidence.available_ms == available and record.evidence.record_id < item.evidence.record_id):
+            if item.evidence.record_id == record.evidence.record_id and funding_payload(item) == payload:
+                if proof_order(record) < proof_order(item):
                     pending[pending.index(item)] = record
                 return
-        if record.kind == "regular":
-            effective = market.funding.due.get(due)
-            if due in market.funding_overflows or (effective is not None and effective.versions.overflow):
-                return
-            existing = len(effective.versions.candidates) if effective is not None else 0
-            if len(same) + existing >= REVISION_CAP:
-                market.funding_overflows[due] = available
-                return
+        if due in market.funding_overflows:
+            return
+        if len(same) == REVISION_CAP:
+            market.funding_overflows[due] = available
+            pending[:] = [item for item in pending if item not in same]
+            return
         pending.append(record)
 
     @property
@@ -476,22 +515,26 @@ class FeatureEngine:
                     del self._calendar[width]
         return tuple(result)
 
-    def _apply_optional_inputs(self, market: _Market, decision: int) -> None:
+    def _apply_lifetime(self, market: _Market, decision: int) -> None:
         if market.lifetime_updates:
             eligible = [item for item in market.lifetime_updates if (item.evidence.available_ms or 0) <= decision]
             market.lifetime_updates[:] = [item for item in market.lifetime_updates if item not in eligible]
-            for record in sorted(eligible, key=lambda item: (item.evidence.available_ms or 0, item.evidence.record_id)):
-                if market.lifetime is not None and record.generation != market.lifetime.generation:
-                    market.reset_candles()
-                    market.generation_floor = record.listed_from_ms or record.evidence.event_ms
-                    market.funding.expire_generation(market.generation_floor)
-                market.lifetime = record
-                e = record.evidence
-                assert e.available_ms is not None
-                proof = evidence_commitment("", record, (
-                    record.generation, record.listed_from_ms, record.tradable_until_ms,
-                ))
-                market.lifetime_dep = Dependency("lifetime", e.source, e.event_ms, e.event_ms, 1, e.available_ms, proof)
+            identities = {} if market.lifetime is None else {market.lifetime.evidence.record_id: market.lifetime}
+            for record in eligible:
+                prior = identities.setdefault(record.evidence.record_id, record)
+                if _lifetime_payload(prior) != _lifetime_payload(record):
+                    self._fail_stream(StreamKey(market.key, "lifetime"), "conflicting_observation")
+                    if market.lifetime is not None:
+                        market.reset_candles()
+                        market.funding = FundingState()
+                        market.lifetime = market.lifetime_dep = None
+                        market.generation_floor = 0
+                    return
+            for record in sorted(eligible, key=proof_order):
+                market.apply_lifetime(record)
+
+    def _apply_optional_inputs(self, market: _Market, decision: int) -> None:
+        self._apply_lifetime(market, decision)
         if market.funding_updates or market.funding_overflows:
             ready: list[tuple[int, str, int, FundingObservation | None]] = []
             retained = []
@@ -499,13 +542,13 @@ class FeatureEngine:
                 assert funding.evidence.available_ms is not None
                 if funding.evidence.available_ms > decision:
                     retained.append(funding)
-                elif funding.due_ms >= market.generation_floor:
+                elif market.accepts_funding_due(funding.due_ms):
                     ready.append((funding.evidence.available_ms, funding.evidence.record_id, funding.due_ms, funding))
             market.funding_updates[:] = retained
             for due, available in tuple(market.funding_overflows.items()):
                 if available <= decision:
                     del market.funding_overflows[due]
-                    if due >= market.generation_floor:
+                    if market.accepts_funding_due(due):
                         ready.append((available, "", due, None))
             for available, _, due, update in sorted(ready, key=lambda item: item[:3]):
                 success = (market.funding.overflow(due, available) if update is None
@@ -524,7 +567,7 @@ class FeatureEngine:
         lifetime = market.lifetime
         lifetime_failed = market.lifetime_stream.failed is not None
         if lifetime is not None and not lifetime_failed and (
-            (lifetime.listed_from_ms is not None and opens < lifetime.listed_from_ms)
+            opens < market.generation_floor
             or (lifetime.tradable_until_ms is not None and decision >= lifetime.tradable_until_ms)
         ):
             market.reset_candles()
@@ -544,6 +587,8 @@ class FeatureEngine:
         if market.funding_stream.failed is not None:
             funding, funding_dep = Metric(None, "input_stream_failed"), None
         else:
+            if lifetime is not None and not lifetime_failed:
+                market.funding.restrict_lifetime(market.generation_floor, lifetime.tradable_until_ms)
             funding, funding_dep = market.funding.metric(decision)
         lifetime_dep = None if lifetime_failed else market.lifetime_dep
         if lifetime_dep is None:
@@ -556,13 +601,11 @@ class FeatureEngine:
         candle_dep = dependencies[7]
         maximum = max((dep.max_available_ms for dep in (candle_dep, funding_dep, lifetime_dep) if dep is not None),
                       default=None)
-        missing = tuple(FEATURE_NAMES[index] for index in self._required if reasons[index] is not None)
-        if self.profile.require_lifetime and lifetime_dep is None:
-            missing = (*missing, "lifetime_unverified")
+        missing = self._manifest.missing(reasons, lifetime_dep)
         market.current = FeatureSnapshot(
             key.symbol, key.timeframe, self.request.network, decision, FEATURE_SET_VERSION, self.manifest_sha256,
             self.request.scope_sha256, self.scope.evidence_class, values, reasons,
-            dependencies, lifetime_dep, maximum, tuple(sorted(flags)), missing,
+            dependencies, lifetime_dep, maximum, tuple(sorted(flags)), missing, self._manifest,
         )
         return market.current
 
@@ -578,8 +621,10 @@ class FeatureEngine:
 
 
 class _Cursor:
-    def __init__(self, key: StreamKey, state: _Stream, records: Iterator[Observation]) -> None:
-        self.key = key
+    def __init__(self, window: ReadWindow, state: _Stream, records: Iterator[Observation]) -> None:
+        self.window = window
+        self.key = window.stream
+        self.candle_width = TIMEFRAMES[self.key.market.timeframe] if self.key.family == "candle" else None
         self.state = state
         self.records = records
         self.head = next(records, None)
@@ -590,6 +635,10 @@ class _Cursor:
         while self.head is not None:
             available = self.head.evidence.available_ms
             if type(available) is int and available > decision:
+                if self.candle_width is not None and isinstance(self.head, CandleObservation):
+                    opened = self.head.bar.open_time_ms
+                    if type(opened) is int and opened % self.candle_width == 0:
+                        engine._check_candle_interval(self.window, opened, opened + self.candle_width)
                 self.state.watermark = available - 1
                 return
             engine.ingest(self.key, self.head)
@@ -609,7 +658,8 @@ def replay(scope: DatasetScope, request: ResearchRequest, inputs: ApprovedInputs
     cursors: dict[StreamKey, _Cursor] = {}
     try:
         for key, window in engine.windows.items():
-            cursors[key] = _Cursor(key, engine._streams[key], inputs.open(window))
+            records = inputs.open(window) if window.start_ms < window.end_ms else iter(())
+            cursors[key] = _Cursor(window, engine._streams[key], records)
         per_market = {
             market: tuple(cursors[StreamKey(market, family)] for family in FAMILIES)
             for market in request.markets

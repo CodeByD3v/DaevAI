@@ -14,12 +14,18 @@ from features.contracts import (
     FeatureSnapshotRejected,
     FundingObservation,
     MarketKey,
+    Observation,
     ReadWindow,
     ResearchRequest,
     StreamKey,
 )
 from features.indicators import Metric
-from features.manifest import evidence_commitment, finite_field, scope_sha256
+from features.manifest import (
+    canonical_bytes,
+    evidence_commitment,
+    finite_field,
+    scope_sha256,
+)
 from features.registry import KEY_CAP, REVISION_CAP, TIMEFRAMES, FeatureProfile
 
 FAMILIES: tuple[Family, ...] = ("candle", "funding", "lifetime")
@@ -62,6 +68,7 @@ def admit(scope: DatasetScope, request: ResearchRequest, profile: FeatureProfile
         if lag >= width:
             raise FeatureSnapshotRejected("invalid_decision_lag")
         first = first_decision(request.warmup_start_ms, width, lag)
+        last_close = first_decision(request.end_ms, width, lag) - lag - width
         for family in FAMILIES:
             stream = StreamKey(key, family)
             start = (
@@ -72,7 +79,8 @@ def admit(scope: DatasetScope, request: ResearchRequest, profile: FeatureProfile
                 start < right and left < request.end_ms for left, right in scope.protected_intervals
             ):
                 raise FeatureSnapshotRejected("unauthorized_read_window")
-            windows[stream] = ReadWindow(stream, start, request.end_ms)
+            end = max(start, last_close) if family == "candle" else request.end_ms
+            windows[stream] = ReadWindow(stream, start, end)
     return windows
 
 
@@ -85,9 +93,10 @@ def authorize_source(inputs: ApprovedInputs, request: ResearchRequest) -> None:
 
 @dataclass(slots=True)
 class Versions(Generic[Revision]):
-    """Resolve at most four distinct versions of a routed identity."""
+    """Resolve bounded distinct version identities and collapse equivalent payloads."""
 
     candidates: dict[tuple[object, ...], Revision] = field(default_factory=dict)
+    identities: dict[str, tuple[object, ...]] = field(default_factory=dict)
     overflow: bool = False
     conflict: bool = False
     failure_available_ms: int | None = None
@@ -96,22 +105,24 @@ class Versions(Generic[Revision]):
         if self.overflow:
             return
         record_id = record.evidence.record_id
-        if any(old.evidence.record_id == record_id and key != payload for key, old in self.candidates.items()):
+        known = self.identities.get(record_id)
+        if ((known is None and len(self.identities) == REVISION_CAP)
+                or (payload not in self.candidates and len(self.candidates) == REVISION_CAP)):
+            self.mark_overflow(record.evidence.available_ms)
+            return
+        self.identities[record_id] = payload if known is None else known
+        if not self.conflict and known is not None and known != payload:
             self.conflict = True
             self.failure_available_ms = record.evidence.available_ms
-            return
         existing = self.candidates.get(payload)
-        if existing is not None:
-            assert record.evidence.available_ms is not None and existing.evidence.available_ms is not None
-            if (record.evidence.available_ms, record_id) < (existing.evidence.available_ms, existing.evidence.record_id):
-                self.candidates[payload] = record
-            return
-        if len(self.candidates) == REVISION_CAP:
-            self.failure_available_ms = record.evidence.available_ms
-            self.candidates.clear()
-            self.overflow = True
-            return
-        self.candidates[payload] = record
+        if existing is None or proof_order(record) < proof_order(existing):
+            self.candidates[payload] = record
+
+    def mark_overflow(self, available: int | None) -> None:
+        self.failure_available_ms = available
+        self.candidates.clear()
+        self.identities.clear()
+        self.overflow = True
 
     def select(self) -> tuple[Revision | None, str | None]:
         if self.overflow:
@@ -150,9 +161,16 @@ class Versions(Generic[Revision]):
         return by_id[head], None
 
 
-def record_order(record: FundingObservation) -> tuple[int, str]:
+def record_order(record: Observation) -> tuple[int, str]:
     assert record.evidence.available_ms is not None
     return record.evidence.available_ms, record.evidence.record_id
+
+
+def proof_order(record: Observation) -> tuple[int, str, int, int, str]:
+    available, name = record_order(record)
+    e = record.evidence
+    assert e.observed_ms is not None and e.availability_ref is not None
+    return available, name, e.event_ms, e.observed_ms, e.availability_ref
 
 
 def funding_payload(record: FundingObservation) -> tuple[object, ...]:
@@ -160,12 +178,34 @@ def funding_payload(record: FundingObservation) -> tuple[object, ...]:
             record.covered_until_ms)
 
 
+def funding_proof_order(record: FundingObservation) -> tuple[tuple[int, str, int, int, str], bytes]:
+    return proof_order(record), canonical_bytes(funding_payload(record))
+
+
+def funding_attestation(
+    previous: tuple[FundingObservation, ...], record: FundingObservation,
+) -> tuple[FundingObservation, ...]:
+    """Retain the selected schedule or issue and a bounded contradiction witness."""
+    if not previous:
+        return (record,)
+    selected = previous[0]
+    if selected.evidence.record_id != record.evidence.record_id:
+        return (record,) if record_order(record) < record_order(selected) else previous
+    if len(previous) == 1 and funding_payload(selected) == funding_payload(record):
+        return (min(selected, record, key=proof_order),)
+    candidates = (*previous, record)
+    chosen = min(candidates, key=funding_proof_order)
+    payload = funding_payload(chosen)
+    witness = max((item for item in candidates if funding_payload(item) != payload), key=funding_proof_order)
+    return chosen, witness
+
+
 @dataclass(slots=True)
 class _Due:
-    schedule: FundingObservation | None = None
+    schedule: tuple[FundingObservation, ...] = ()
     versions: Versions[FundingObservation] = field(default_factory=Versions)
-    conflict: FundingObservation | None = None
-    special: FundingObservation | None = None
+    conflict: tuple[FundingObservation, ...] = ()
+    special: tuple[FundingObservation, ...] = ()
 
 
 class FundingState:
@@ -188,8 +228,8 @@ class FundingState:
             self.dirty = True
             self.due = {key: state for key, state in self.due.items() if key >= due}
         if self.latest_due is not None:
-            schedule = self.due[self.latest_due].schedule
-            assert schedule is not None and schedule.covered_until_ms is not None
+            schedule = self.due[self.latest_due].schedule[0]
+            assert schedule.covered_until_ms is not None
             expired = decision >= schedule.covered_until_ms
             self.dirty |= expired != self.expired
             self.expired = expired
@@ -208,18 +248,24 @@ class FundingState:
         if record.kind == "regular":
             state.versions.add(record, funding_payload(record))
         else:
-            prior = getattr(state, record.kind)
-            if prior is None or record_order(record) < record_order(prior):
-                setattr(state, record.kind, record)
+            setattr(state, record.kind, funding_attestation(getattr(state, record.kind), record))
         self.dirty = True
         self.advance(decision)
         return True
 
-    def expire_generation(self, first_due_ms: int) -> None:
-        self.due = {due: item for due, item in self.due.items() if due >= first_due_ms}
-        if self.latest_due is not None and self.latest_due < first_due_ms:
-            self.latest_due = None
-        self.dirty = True
+    def selected_attestation_id(self, record: FundingObservation) -> str | None:
+        state = self.due.get(record.due_ms)
+        selected = getattr(state, record.kind, ()) if state is not None else ()
+        return selected[0].evidence.record_id if selected else None
+
+    def restrict_lifetime(self, first_due_ms: int, end_ms: int | None) -> None:
+        expired = tuple(due for due in self.due if due < first_due_ms or (end_ms is not None and due >= end_ms))
+        if expired:
+            for due in expired:
+                del self.due[due]
+            if self.latest_due not in self.due:
+                self.latest_due = None
+            self.dirty = True
 
     def overflow(self, due: int, available: int) -> bool:
         self.advance(available)
@@ -230,9 +276,7 @@ class FundingState:
                 return False
             self.due[due] = _Due()
         versions = self.due[due].versions
-        versions.candidates.clear()
-        versions.overflow = True
-        versions.failure_available_ms = available
+        versions.mark_overflow(available)
         self.dirty = True
         return True
 
@@ -245,8 +289,8 @@ class FundingState:
             self.dirty = False
         boundaries = [due for due, state in self.due.items() if state.schedule is not None and due > decision]
         if self.latest_due is not None:
-            schedule = self.due[self.latest_due].schedule
-            assert schedule is not None and schedule.covered_until_ms is not None
+            schedule = self.due[self.latest_due].schedule[0]
+            assert schedule.covered_until_ms is not None
             if schedule.covered_until_ms > decision:
                 boundaries.append(schedule.covered_until_ms)
         self.next_cutoff = min(boundaries, default=None)
@@ -256,33 +300,38 @@ class FundingState:
         if self.latest_due is None:
             return Metric(None, "funding_schedule_unknown"), None
         state = self.due[self.latest_due]
-        assert state.schedule is not None
+        schedule = state.schedule[0]
         rate, reason = state.versions.select()
-        evidence = [state.schedule]
+        evidence = list(state.schedule)
         issue = state.conflict or state.special
-        if self.expired:
+        selected_versions = False
+        if len(state.schedule) > 1:
+            metric = Metric(None, "conflicting_observation")
+        elif self.expired:
             metric = Metric(None, "funding_schedule_unknown")
-        elif issue is not None:
-            evidence.append(issue)
-            metric = Metric(None, "funding_conflict" if state.conflict is not None else "funding_special")
+        elif issue:
+            evidence.extend(issue)
+            metric = Metric(None, "conflicting_observation" if len(issue) > 1 else
+                            "funding_conflict" if state.conflict else "funding_special")
         elif reason is not None:
+            selected_versions = True
             evidence.extend(state.versions.candidates.values())
             metric = Metric(None, reason)
         elif rate is None:
             metric = Metric(None, "missing_funding_settlement")
         else:
-            evidence.append(rate)
+            evidence.extend(state.versions.candidates.values())
             value = finite_field(rate.rate)
             metric = Metric(value, None if value is not None else "invalid_funding_rate")
         chain = ""
-        first = last = state.schedule.evidence.event_ms
+        first = last = schedule.evidence.event_ms
         maximum = 0
-        for record in sorted(evidence, key=record_order):
+        for record in sorted(evidence, key=funding_proof_order):
             chain = evidence_commitment(chain, record, funding_payload(record))
             first = min(first, record.evidence.event_ms)
             last = max(last, record.evidence.event_ms)
             assert record.evidence.available_ms is not None
             maximum = max(maximum, record.evidence.available_ms)
-        if reason is not None and state.versions.failure_available_ms is not None:
+        if selected_versions and state.versions.failure_available_ms is not None:
             maximum = max(maximum, state.versions.failure_available_ms)
-        return metric, Dependency("funding", state.schedule.evidence.source, first, last, len(evidence), maximum, chain)
+        return metric, Dependency("funding", schedule.evidence.source, first, last, len(evidence), maximum, chain)

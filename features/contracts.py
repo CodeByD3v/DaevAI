@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Literal, NamedTuple, Protocol, TypeAlias
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol, TypeAlias
 
 from strategy.base import Bar
+
+if TYPE_CHECKING:
+    from features.manifest import BoundManifest
 
 EvidenceClass: TypeAlias = Literal["synthetic", "qualified_development", "exploratory_development"]
 Family: TypeAlias = Literal["candle", "funding", "lifetime"]
@@ -60,6 +63,8 @@ class ResearchRequest:
 
 @dataclass(frozen=True, slots=True)
 class ReadWindow:
+    """Half-open event range. A candle reader may only query fully contained intervals."""
+
     stream: StreamKey
     start_ms: int
     end_ms: int
@@ -67,7 +72,7 @@ class ReadWindow:
 
 @dataclass(frozen=True, slots=True)
 class ApprovedInputs:
-    """Registered binding and independent approval passed to the source boundary."""
+    """A bound reader that applies the authorized window before querying rows."""
 
     scope_sha256: str
     network: str
@@ -148,6 +153,7 @@ class FeatureSnapshot:
     max_available_ms: int | None
     quality_flags: tuple[str, ...]
     required_missing: tuple[str, ...]
+    bound_manifest: BoundManifest
 
     @property
     def status(self) -> tuple[str, ...]:

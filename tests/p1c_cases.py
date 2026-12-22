@@ -45,5 +45,12 @@ def candle(request, index, *, key=A, values=None, buy=70, available=None, record
 
 
 def feed(request, records):
+    def read(window):
+        rows = records.get(window.stream, ())
+        if window.stream.family == "candle":
+            return (row for row in rows if not isinstance(row, CandleObservation)
+                    or window.start_ms <= row.bar.open_time_ms < window.end_ms)
+        return iter(rows)
+
     return ApprovedInputs(request.scope_sha256, request.network, request.source, request.purpose,
-                          lambda window: iter(records.get(window.stream, ())))
+                          read)
