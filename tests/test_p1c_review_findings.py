@@ -1,0 +1,209 @@
+"""Independent-review regressions for the P1-C feature boundary."""
+
+from dataclasses import replace
+
+import pytest
+
+from features.contracts import FeatureSnapshotRejected, LifetimeObservation, MarketKey
+from features.engine import FeatureEngine, replay
+from features.manifest import snapshot_bytes
+from features.registry import CANDLE_ONLY, TIMEFRAMES
+from tests.p1c_cases import HOUR, A, authorized, candle, evidence, feed
+from tests.test_p1c_acceptance import (
+    CANDLES,
+    FUNDING,
+    LIFETIME,
+    SMALL,
+    _funding,
+    _input_rows,
+    _watermark,
+)
+
+
+@pytest.mark.parametrize(("key", "start", "end", "lag"), [
+    (A, HOUR, HOUR + HOUR // 2, 0),
+    (A, HOUR, 2 * HOUR + 500, 1000),
+    (MarketKey("A", "4h"), 4 * HOUR, 7 * HOUR + 31, 33),
+    (MarketKey("A", "15m"), HOUR, HOUR + 23 * 60_000, 1000),
+])
+def test_r01_partial_candle_never_reaches_source_iteration(key, start, end, lag):
+    width = TIMEFRAMES[key.timeframe]
+    scope, request = authorized(key, protected_intervals=((end, end + width),))
+    request = replace(request, start_ms=start + lag, warmup_start_ms=start + lag, end_ms=end)
+    profile = replace(CANDLE_ONLY, decision_lag_ms=lag)
+    rows = [candle(request, i, key=key) for i in range(1 + end // width)]
+    pulled = []
+
+    def read(window):
+        if window.stream.family == "candle":
+            for row in rows:
+                opened = row.bar.open_time_ms
+                if window.start_ms <= opened < window.end_ms:
+                    pulled.append(opened)
+                    assert opened + width <= end, "iterator read a candle overlapping protection"
+                    yield row
+
+    actual = list(replay(scope, request, replace(feed(request, {}), open=read), profile))
+    expected = [row.bar.open_time_ms for row in rows if start - width <= row.bar.open_time_ms
+                and row.bar.open_time_ms + width + lag < end]
+    assert pulled == expected and len(actual) == len(expected)
+
+
+def test_r01_incremental_rejects_candle_overlapping_protection():
+    end = HOUR + HOUR // 2
+    scope, request = authorized(protected_intervals=((end, 3 * HOUR),))
+    engine = FeatureEngine(scope, replace(request, end_ms=end))
+    with pytest.raises(FeatureSnapshotRejected, match="source_outside_read_window"):
+        engine.ingest(CANDLES, candle(request, 1))
+
+
+def test_r02_empty_lifetime_leaves_required_profile_unverified():
+    scope, request = authorized(bars=6)
+    empty = LifetimeObservation(evidence(request, 1, "empty"), "g1")
+    rows = list(replay(scope, request, feed(request, {CANDLES: _input_rows(request, A, 6), LIFETIME: [empty]}),
+                       replace(CANDLE_ONLY, require_lifetime=True), SMALL))
+    assert rows[-1].abstain
+    assert rows[-1].required_missing == ("lifetime_unverified",)
+    assert rows[-1].eligibility_provenance is None
+
+
+@pytest.mark.parametrize("initial", [None, 0])
+def test_r02_discovered_or_corrected_listing_discards_incompatible_state(initial):
+    scope, request = authorized(bars=11)
+    before = [] if initial is None else [LifetimeObservation(evidence(request, 1, "initial"), "g1", initial)]
+    updated = LifetimeObservation(evidence(request, 2 * HOUR, "effective", available=5 * HOUR), "g1", 3 * HOUR)
+    candles = _input_rows(request, A, 11)
+    due = HOUR - 100
+    next_due = 6 * HOUR - 50
+    old_rates = [_funding(request, due, "schedule"), _funding(request, due)]
+    rates = [*old_rates, _funding(request, next_due, "schedule"), _funding(request, next_due, rate=-.001)]
+    common = {CANDLES: candles, FUNDING: rates}
+    baseline = list(replay(scope, request, feed(request, {**common, LIFETIME: before}), parameters=SMALL))
+    rows = list(replay(scope, request, feed(request, {**common, LIFETIME: [*before, updated]}), parameters=SMALL))
+    assert [snapshot_bytes(s) for s in rows[:4]] == [snapshot_bytes(s) for s in baseline[:4]]
+    assert rows[3].values[-1] == .0001
+    assert rows[4].reasons[0] == "warmup" and rows[4].reasons[-1] == "funding_schedule_unknown"
+    assert rows[4].input_provenance[7].first_event_ms == 5 * HOUR
+    assert rows[5].values[0] == 0 and rows[5].values[-1] == -.001
+    assert rows[6].reasons[2] == "warmup" and rows[7].values[2] is not None
+
+
+def test_r02_generation_change_and_terminal_correction_preserve_sealed_history():
+    scope, request = authorized(bars=10)
+    first = LifetimeObservation(evidence(request, 1, "initial"), "g1", 0)
+    new = LifetimeObservation(evidence(request, 4 * HOUR, "new"), "g2", 4 * HOUR)
+    end = LifetimeObservation(evidence(request, 6 * HOUR, "deliver", available=8 * HOUR), "g2", 4 * HOUR, 7 * HOUR)
+    candles = _input_rows(request, A, 10)
+    data = {CANDLES: candles, LIFETIME: [first, new, end]}
+    rows = list(replay(scope, request, feed(request, data), parameters=SMALL))
+    control = list(replay(scope, request, feed(request, {**data, LIFETIME: [first, new]}), parameters=SMALL))
+    assert rows == [row for row in control if row.decision_ms < 8 * HOUR]
+    at = {row.decision_ms: row for row in rows}
+    assert 4 * HOUR not in at
+    assert at[5 * HOUR].reasons[0] == "warmup" and at[6 * HOUR].values[0] == 0
+
+
+def test_r03_same_identity_candle_contradiction_is_order_independent():
+    scope, request = authorized(bars=2)
+    original = candle(request, 0)
+    contradictory = replace(original, bar=replace(original.bar, high=1010))
+    results = [next(replay(scope, request, feed(request, {CANDLES: rows})))
+               for rows in ([original, contradictory], [contradictory, original])]
+    assert all(row.reasons[0] == "conflicting_observation" for row in results)
+    assert snapshot_bytes(results[0]) == snapshot_bytes(results[1])
+    assert results[0].snapshot_sha256 == results[1].snapshot_sha256
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+def test_r03_same_identity_funding_schedule_cannot_choose_its_coverage(ahead):
+    scope, request = authorized(bars=5)
+    due = 2 * HOUR - 40
+    original = _funding(request, due, "schedule", covered_until_ms=3 * HOUR)
+    conflicting = replace(original, covered_until_ms=4 * HOUR)
+    rate = _funding(request, due)
+    comparisons = []
+    for records in ([original, conflicting, rate], [conflicting, original, rate]):
+        if ahead:
+            engine = FeatureEngine(scope, request)
+            for record in records:
+                engine.ingest(FUNDING, record)
+            initial = []
+            for decision, _ in engine.decisions():
+                _watermark(engine, max(decision, 2 * HOUR))
+                initial.extend(engine.seal(decision))
+            comparisons.append(initial)
+        else:
+            comparisons.append(list(replay(scope, request, feed(request, {FUNDING: records}))))
+    assert [snapshot_bytes(row) for row in comparisons[0]] == [snapshot_bytes(row) for row in comparisons[1]]
+    assert comparisons[0][0].reasons[-1] == "funding_schedule_unknown"
+    assert all(row.values[-1] is None and row.reasons[-1] for row in comparisons[0][1:4])
+
+
+def test_r03_same_identity_lifetime_cannot_pick_between_distinct_boundaries():
+    scope, request = authorized(bars=5)
+    first = LifetimeObservation(evidence(request, 1, "same"), "g1", 0)
+    other = replace(first, listed_from_ms=HOUR)
+    data = {CANDLES: _input_rows(request, A, 5)}
+    results = [list(replay(scope, request, feed(request, {**data, LIFETIME: records}),
+                           replace(CANDLE_ONLY, require_lifetime=True), SMALL))
+               for records in ([first, other], [other, first])]
+    assert [snapshot_bytes(row) for row in results[0]] == [snapshot_bytes(row) for row in results[1]]
+    assert all(row.abstain and "lifetime_unverified" in row.required_missing for row in results[0])
+
+
+def test_r04_funding_commitment_includes_predecessor_and_schedule():
+    scope, request = authorized(bars=3)
+    due = HOUR - 300
+    schedule = _funding(request, due, "schedule")
+    old = _funding(request, due, record_id="old", rate=.001, available=due + 20)
+    selected = _funding(request, due, record_id="tip", rate=.002, available=due + 70, supersedes="old")
+    altered = replace(old, rate=-.003)
+    first, second = (next(replay(scope, request, feed(request, {FUNDING: [schedule, revision, selected]})))
+                     for revision in (old, altered))
+    assert first.values[-1] == second.values[-1] == .002
+    assert first.snapshot_sha256 != second.snapshot_sha256
+    one, two = first.input_provenance[-1], second.input_provenance[-1]
+    assert one.commitment != two.commitment
+    assert one[:-1] == two[:-1] == ("funding", request.source, due - 1, due, 3, due + 70)
+    assert first.max_available_ms == second.max_available_ms == due + 70
+
+
+@pytest.mark.parametrize("damage", [
+    "short_values", "long_reasons", "short_dependencies", "null_without_reason", "finite_with_reason",
+    "nonfinite", "unknown_feature", "duplicate_required", "omit_required", "valid_required",
+    "future_dependency", "understated_maximum", "future_eligibility",
+])
+def test_r05_malformed_snapshots_fail_with_typed_rejection(damage):
+    scope, request = authorized(bars=5)
+    known = LifetimeObservation(evidence(request, 1, "lifetime"), "g1", 0)
+    first, *_ = replay(scope, request, feed(request, {CANDLES: _input_rows(request, A, 5), LIFETIME: [known]}))
+    expected = snapshot_bytes(first)
+    if damage == "short_values":
+        changed = replace(first, values=first.values[:-1])
+    elif damage == "long_reasons":
+        changed = replace(first, reasons=(*first.reasons, None))
+    elif damage == "short_dependencies":
+        changed = replace(first, input_provenance=first.input_provenance[:-1])
+    elif damage == "null_without_reason":
+        changed = replace(first, reasons=(None, *first.reasons[1:]))
+    elif damage in ("finite_with_reason", "nonfinite"):
+        changed = replace(first, values=(0. if damage == "finite_with_reason" else float("inf"), *first.values[1:]))
+    elif damage in ("unknown_feature", "duplicate_required", "omit_required", "valid_required"):
+        illegal = {
+            "unknown_feature": (*first.required_missing, "invented.v1"),
+            "duplicate_required": (*first.required_missing, first.required_missing[0]),
+            "omit_required": first.required_missing[1:],
+            "valid_required": (*first.required_missing, "taker_buy_imbalance.v1"),
+        }
+        changed = replace(first, required_missing=illegal[damage])
+    elif damage == "future_dependency":
+        future = first.input_provenance[0]._replace(max_available_ms=first.decision_ms + 1)
+        changed = replace(first, input_provenance=(future, *first.input_provenance[1:]))
+    elif damage == "future_eligibility":
+        future = first.eligibility_provenance._replace(max_available_ms=first.decision_ms + 1)
+        changed = replace(first, eligibility_provenance=future)
+    else:
+        changed = replace(first, max_available_ms=1)
+    with pytest.raises(FeatureSnapshotRejected):
+        snapshot_bytes(changed)
+    assert snapshot_bytes(first) == expected
