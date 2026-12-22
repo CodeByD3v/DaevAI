@@ -103,35 +103,54 @@ class Versions(Generic[Revision]):
     conflict: bool = False
     failure_available_ms: int | None = None
 
-    def add(self, record: Revision, payload: Payload) -> None:
+    def add(self, record: Revision, payload: Payload, *, keep_prefix: bool = False) -> None:
         if self.overflow:
             return
         record_id = record.evidence.record_id
         known = self.identities.get(record_id)
         if ((known is None and len(self.identities) == REVISION_CAP)
                 or (payload not in self.candidates and len(self.candidates) == REVISION_CAP)):
-            self.mark_overflow(record.evidence.available_ms)
+            self.mark_overflow(record.evidence.available_ms, keep_prefix=keep_prefix)
             return
         if known is None:
             self.identities[record_id] = payload, record.evidence
         elif known[0] != payload:
-            if not self.conflict:
-                self.conflict = True
-                self.failure_available_ms = record.evidence.available_ms
+            self._mark_conflict(record.evidence.available_ms)
         elif evidence_order(record.evidence) < evidence_order(known[1]):
             self.identities[record_id] = payload, record.evidence
         existing = self.candidates.get(payload)
         if existing is None or proof_order(record) < proof_order(existing):
             self.candidates[payload] = record
 
-    def mark_overflow(self, available: int | None) -> None:
+    def _mark_conflict(self, available: int | None) -> None:
+        assert available is not None
+        if self.failure_available_ms is None or available < self.failure_available_ms:
+            self.failure_available_ms = available
+        self.conflict = True
+
+    def mark_overflow(self, available: int | None, *, keep_prefix: bool = False) -> None:
         self.failure_available_ms = available
-        self.candidates.clear()
-        self.identities.clear()
+        if not keep_prefix:
+            self.candidates.clear()
+            self.identities.clear()
         self.overflow = True
 
-    def copy(self) -> Versions[Revision]:
-        return replace(self, candidates=self.candidates.copy(), identities=self.identities.copy())
+    def apply_pending(self, pending: Versions[Revision]) -> None:
+        """Fold the compact chronological proofs into the state effective at this seal."""
+        if self.overflow:
+            return
+        proofs = [(payload, item) for payload, item in pending.candidates.items()]
+        for payload, evidence in pending.identities.values():
+            item = pending.candidates[payload]
+            if item.evidence != evidence:
+                proofs.append((payload, replace(item, evidence=evidence)))
+        for payload, item in sorted(proofs, key=lambda pair: proof_order(pair[1])):
+            self.add(item, payload)
+        if not self.overflow:
+            if pending.overflow:
+                self.mark_overflow(pending.failure_available_ms)
+            elif pending.conflict:
+                self._mark_conflict(pending.failure_available_ms)
 
     def select(self) -> tuple[Revision | None, str | None]:
         if self.overflow:
@@ -229,27 +248,6 @@ class _Due:
     special: tuple[FundingObservation, ...] = ()
 
 
-class PendingFundingVersions:
-    """Stage one due key without mutating the state visible to the current seal."""
-
-    __slots__ = ("base", "combined", "updates")
-
-    def __init__(self, base: Versions[FundingObservation] | None) -> None:
-        self.base = base
-        self.updates: Versions[FundingObservation] = Versions()
-        self.combined = base.copy() if base is not None else self.updates
-
-    def add(self, record: FundingObservation) -> None:
-        payload = funding_payload(record)
-        self.updates.add(record, payload)
-        if self.combined is not self.updates:
-            self.combined.add(record, payload)
-
-    def as_of(self, current: Versions[FundingObservation]) -> Versions[FundingObservation]:
-        # A seal can invalidate the previously effective generation or due key.
-        return self.combined if self.base is current else self.updates
-
-
 class FundingState:
     """As-of schedule and rate evidence for the current and next due key."""
 
@@ -315,16 +313,12 @@ class FundingState:
                 self.latest_due = None
             self.dirty = True
 
-    def stage_versions(self, due: int) -> PendingFundingVersions:
-        state = self.due.get(due)
-        return PendingFundingVersions(state.versions if state is not None else None)
-
-    def apply_versions(self, due: int, available: int, versions: PendingFundingVersions) -> bool:
+    def apply_versions(self, due: int, available: int, versions: Versions[FundingObservation]) -> bool:
         if not self._prepare_due(due, available):
             return False
         state = self.due.get(due)
         if state is not None:
-            state.versions = versions.as_of(state.versions)
+            state.versions.apply_pending(versions)
             self.dirty = True
         return True
 

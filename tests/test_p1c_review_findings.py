@@ -398,6 +398,77 @@ def test_r03_funding_revisions_follow_each_seal_cutoff(available_v2, expected):
     assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
 
 
+@pytest.mark.parametrize("failure", ["conflict", "overflow"])
+def test_r03_revision_lineage_across_seals_is_independent_of_delivery(failure):
+    scope, request = authorized(bars=5)
+    due = HOUR - 100
+    schedule = _funding(request, due, "schedule")
+    v0 = _funding(request, due, rate=.01, record_id="v0")
+    v1 = _funding(request, due, rate=.02, record_id="v1", supersedes="v0", available=HOUR + 20)
+    alias = replace(v1, evidence=replace(v1.evidence, record_id="alias"))
+    v2 = _funding(request, due, rate=.03, record_id="v2", supersedes="v1", available=2 * HOUR + 20)
+    v3 = _funding(request, due, rate=.04, record_id="v3", supersedes="v2", available=3 * HOUR + 20)
+    reason = "conflicting_observation" if failure == "conflict" else "revision_limit_exceeded"
+    last_group = [replace(v2, rate=.05), v2] if failure == "conflict" else [v2, v3]
+    records = [schedule, v0, v1, alias, *last_group]
+
+    def secured(rows):
+        for row in rows:
+            dep = row.input_provenance[-1]
+            if dep is not None:
+                assert row.max_available_ms == dep.max_available_ms <= row.decision_ms
+        return [snapshot_bytes(row) for row in rows]
+
+    batch = list(replay(scope, request, feed(request, {FUNDING: records})))
+    expected = secured(batch)
+    assert [row.values[-1] for row in batch] == ([.01, .02, None, None, None] if failure == "conflict"
+                                                   else [.01, .02, .03, None, None])
+    failed_at = 2 if failure == "conflict" else 3
+    assert all(row.reasons[-1] == reason for row in batch[failed_at:])
+    assert batch[failed_at].max_available_ms == (failed_at * HOUR + 20)
+    assert batch[1].input_provenance[-1].sample_count == 3
+    if failure == "overflow":
+        assert batch[2].input_provenance[-1].sample_count == 4
+        assert batch[3].input_provenance[-1].sample_count == 1
+    for reverse in (False, True):
+        tail = last_group[::-1] if reverse and failure == "conflict" else last_group
+        available = [schedule, v0, *([alias, v1] if reverse else [v1, alias]), *tail]
+        assert secured(list(replay(scope, request, feed(request, {FUNDING: available})))) == expected
+        for lookahead_by in ((0, 0, 0, 0, 0), (HOUR,) * 5, (HOUR, 0, HOUR, 0, 0)):
+            engine = FeatureEngine(scope, request)
+            incremental = []
+            cursor = 0
+            for (decision, _), ahead in zip(engine.decisions(), lookahead_by, strict=True):
+                while cursor < len(available) and available[cursor].evidence.available_ms <= decision + ahead:
+                    engine.ingest(FUNDING, available[cursor])
+                    cursor += 1
+                _watermark(engine, decision)
+                incremental.extend(engine.seal(decision))
+            assert secured(incremental) == expected
+
+
+def test_r03_overflow_provenance_uses_first_combined_cap_crossing():
+    scope, request = authorized(bars=3)
+    due = HOUR - 100
+    schedule = _funding(request, due, "schedule")
+    effective = [_funding(request, due, record_id=f"base-{i}", rate=.01) for i in range(3)]
+    future = [_funding(request, due, record_id=f"next-{i}", rate=.01, available=HOUR + 20 + i)
+              for i in range(5)]
+    records = [schedule, *effective, *future]
+    batch = list(replay(scope, request, feed(request, {FUNDING: records})))
+    engine = FeatureEngine(scope, request)
+    for item in records:
+        engine.ingest(FUNDING, item)
+    incremental = []
+    for decision, _ in engine.decisions():
+        _watermark(engine, decision)
+        incremental.extend(engine.seal(decision))
+    assert batch[0].values[-1] == .01
+    assert batch[1].reasons[-1] == "revision_limit_exceeded"
+    assert batch[1].max_available_ms == HOUR + 21
+    assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
+
+
 def test_r04_funding_commitment_includes_predecessor_and_schedule():
     scope, request = authorized(bars=3)
     due = HOUR - 300

@@ -169,18 +169,20 @@ class CandleIndicators:
         return Metric(value, self.adx.reason)
 
     def _channel(self, high: float, low: float) -> tuple[Metric, Metric]:
-        first = self.count - self.donchian
-        if self.high and self.high[0][0] < first:
-            self.high.popleft()
-        if self.low and self.low[0][0] < first:
-            self.low.popleft()
-        bounds = (Metric(self.high[0][1]), Metric(self.low[0][1])) if first >= 0 else (_WARM, _WARM)
-        while self.high and self.high[-1][1] <= high:
-            self.high.pop()
-        while self.low and self.low[-1][1] >= low:
-            self.low.pop()
-        self.high.append((self.count, high))
-        self.low.append((self.count, low))
+        highs, lows = self.high, self.low
+        index = self.count
+        first = index - self.donchian
+        if highs and highs[0][0] < first:
+            highs.popleft()
+        if lows and lows[0][0] < first:
+            lows.popleft()
+        bounds = (Metric(highs[0][1]), Metric(lows[0][1])) if first >= 0 else (_WARM, _WARM)
+        while highs and highs[-1][1] <= high:
+            highs.pop()
+        while lows and lows[-1][1] >= low:
+            lows.pop()
+        highs.append((index, high))
+        lows.append((index, low))
         return bounds
 
     def update(self, high: float, low: float, close: float, volume: float | None, buy: float | None,
