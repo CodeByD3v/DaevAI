@@ -469,6 +469,28 @@ def test_r03_overflow_provenance_uses_first_combined_cap_crossing():
     assert [snapshot_bytes(row) for row in incremental] == [snapshot_bytes(row) for row in batch]
 
 
+def test_r03e_lifetime_conflict_invalidates_same_cutoff_funding():
+    scope, request = authorized(bars=3)
+    known = LifetimeObservation(evidence(request, 1, "life"), "g1", 0)
+    conflict = replace(known, evidence=evidence(request, 1, "life", available=2 * HOUR), generation="g2")
+    due = 2 * HOUR - 100
+    funding = [_funding(request, due, "schedule"), _funding(request, due, rate=.01)]
+    batch = list(replay(scope, request, feed(request, {FUNDING: funding, LIFETIME: [known, conflict]})))
+    engine = FeatureEngine(scope, request)
+    engine.ingest(LIFETIME, known)
+    engine.ingest(LIFETIME, conflict)
+    for record in funding:
+        engine.ingest(FUNDING, record)
+    ahead = []
+    for decision, _ in engine.decisions():
+        _watermark(engine, decision)
+        ahead.extend(engine.seal(decision))
+    for label, rows in (("historical", batch), ("one decision ahead", ahead)):
+        print(label, [(row.decision_ms, row.values[-1], row.reasons[-1], row.input_provenance[-1],
+                       row.max_available_ms, row.snapshot_sha256) for row in rows])
+    assert [snapshot_bytes(row) for row in ahead] == [snapshot_bytes(row) for row in batch]
+
+
 def test_r04_funding_commitment_includes_predecessor_and_schedule():
     scope, request = authorized(bars=3)
     due = HOUR - 300
