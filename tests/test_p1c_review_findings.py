@@ -1,6 +1,7 @@
 """Independent-review regressions for the P1-C feature boundary."""
 
 from dataclasses import replace
+from random import Random
 
 import pytest
 
@@ -13,7 +14,7 @@ from features.contracts import (
 from features.engine import FeatureEngine, replay
 from features.manifest import snapshot_bytes
 from features.registry import CANDLE_ONLY, FUNDING_DEPENDENT, TIMEFRAMES
-from tests.p1c_cases import HOUR, A, authorized, candle, evidence, feed
+from tests.p1c_cases import HOUR, A, B, authorized, candle, evidence, feed
 from tests.test_p1c_acceptance import (
     CANDLES,
     FUNDING,
@@ -489,6 +490,121 @@ def test_r03e_lifetime_conflict_invalidates_same_cutoff_funding():
         print(label, [(row.decision_ms, row.values[-1], row.reasons[-1], row.input_provenance[-1],
                        row.max_available_ms, row.snapshot_sha256) for row in rows])
     assert [snapshot_bytes(row) for row in ahead] == [snapshot_bytes(row) for row in batch]
+    assert [row.reasons[-1] for row in batch] == ["funding_schedule_unknown"] * 3
+    assert all(row.input_provenance[-1] is None for row in batch)
+
+
+def _r03e_incremental(scope, request, rows, lookahead, families, keys):
+    engine = FeatureEngine(scope, request)
+    indexes = dict.fromkeys(rows, 0)
+    snapshots = []
+    for index, (decision, _) in enumerate(engine.decisions()):
+        for family in families:
+            for key in keys:
+                stream = StreamKey(key, family)
+                records = rows.get(stream, [])
+                while indexes.get(stream, 0) < len(records):
+                    cursor = indexes[stream]
+                    item = records[cursor]
+                    if item.evidence.available_ms > decision + lookahead[index]:
+                        break
+                    engine.ingest(stream, item)
+                    indexes[stream] += 1
+        _watermark(engine, decision, keys)
+        snapshots.extend(engine.seal(decision))
+    return snapshots
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_r03e_cutoff_boundary_clears_effective_and_staged_funding(offset, reverse):
+    scope, request = authorized(A, B, bars=4)
+    at = 2 * HOUR
+    due = HOUR - 100
+    known = LifetimeObservation(evidence(request, 1, "life"), "g1", 0)
+    conflict = replace(known, evidence=evidence(request, 1, "life", available=at), generation="g2")
+    oldest = _funding(request, due, rate=.01, record_id="old")
+    old_schedule = _funding(request, due, "schedule", record_id="initial")
+    replacement = _funding(request, due, rate=.02, record_id="tip", supersedes="new", available=at + 2)
+    fresh = _funding(request, due, rate=.015, record_id="new", available=at + offset)
+    alias = replace(fresh, evidence=replace(fresh.evidence, record_id="alias"))
+    schedule = _funding(request, due, "schedule", record_id="fresh", available=at + 1)
+    peer = StreamKey(B, "funding")
+    records = [old_schedule, oldest, fresh, alias, schedule, replacement]
+    if reverse:
+        records.reverse()
+    records.sort(key=lambda item: item.evidence.available_ms)
+    rows = {FUNDING: records, LIFETIME: [known, conflict],
+            peer: [_funding(request, due, "schedule", key=B), _funding(request, due, key=B, rate=.03)]}
+    batch = list(replay(scope, request, feed(request, rows)))
+    expected = [snapshot_bytes(row) for row in batch]
+    for lookahead in ((0, 0, 0, 0), (HOUR,) * 4, (0, HOUR, 0, 0)):
+        assert [snapshot_bytes(row) for row in _r03e_incremental(
+            scope, request, rows, lookahead, ("funding", "lifetime"), (A, B),
+        )] == expected
+    a = batch[::2]
+    assert a[0].values[-1] == .01
+    assert a[1].values[-1] is None and a[1].max_available_ms is None
+    assert a[1].reasons[-1] == "funding_schedule_unknown"
+    assert a[2].max_available_ms == at + 2
+    assert a[2].input_provenance[-1].sample_count == (3 if offset > 0 else 2)
+    assert a[2].values[-1] == (.02 if offset > 0 else None)
+    assert a[2].reasons[-1] == (None if offset > 0 else "conflicting_observation")
+    assert all(row.values[-1] == .03 for row in batch[1::2])
+
+
+@pytest.mark.parametrize("seed", [81, 20261224])
+def test_r03e_seeded_lifetime_and_funding_differential(seed):
+    rng = Random(seed)
+    for _ in range(48):
+        scope, request = authorized(bars=5)
+        at = 2 * HOUR
+        due = HOUR - 100
+        first = LifetimeObservation(evidence(request, 1, "life"), "g1", 0)
+        change = rng.choice(("conflict", "generation", "correction", "delivery"))
+        identity = "life" if change == "conflict" else "update"
+        lifetime = LifetimeObservation(evidence(request, 1, identity, available=at),
+                                       "g2" if change in ("conflict", "generation") else "g1",
+                                       HOUR if change in ("generation", "correction") else 0,
+                                       4 * HOUR if change == "delivery" else None)
+        near = at + rng.choice((-1, 0, 1))
+        settle = 3 * HOUR - 100
+        prior = _funding(request, due, rate=.01, record_id="old")
+        tip = _funding(request, due, rate=.02, record_id="tip", supersedes="old", available=near)
+        funding = [_funding(request, due, "schedule"), prior, tip,
+                   replace(tip, evidence=replace(tip.evidence, record_id="alias")),
+                   _funding(request, settle, "schedule"), _funding(request, settle, rate=.03)]
+        rng.shuffle(funding)
+        funding.sort(key=lambda item: item.evidence.available_ms)
+        rows = {FUNDING: funding, LIFETIME: [first, lifetime]}
+        batch = [snapshot_bytes(row) for row in replay(scope, request, feed(request, rows))]
+        for lookahead in ((0,) * 5, (HOUR,) * 5, tuple(rng.choice((0, HOUR)) for _ in range(5))):
+            order = rng.choice((("funding", "lifetime"), ("lifetime", "funding")))
+            assert [snapshot_bytes(row) for row in _r03e_incremental(
+                scope, request, rows, lookahead, order, (A,),
+            )] == batch
+
+
+def test_r03e_third_simultaneously_pending_settlement_fails_only_its_stream():
+    scope, request = authorized(A, B, bars=3)
+    keys = (A, B)
+    control = StreamKey(B, "funding")
+    due = HOUR - 100
+    funded = [_funding(request, due, "schedule", key=B), _funding(request, due, key=B, rate=.04)]
+    pending = [_funding(request, HOUR + offset, "schedule") for offset in (10, 20, 30)]
+    for num in (2, 3):
+        engine = FeatureEngine(scope, request)
+        for item in funded:
+            engine.ingest(control, item)
+        for item in pending[:num]:
+            engine.ingest(FUNDING, item)
+        _watermark(engine, HOUR, keys)
+        first, peer = engine.seal(HOUR)
+        assert peer.values[-1] == .04
+        assert first.reasons[-1] == ("input_stream_failed" if num == 3 else "funding_schedule_unknown")
+        assert engine.notices["input_buffer_limit"] == (num == 3)
+    chronological = list(replay(scope, request, feed(request, {FUNDING: pending, control: funded})))
+    assert all(row.reasons[-1] != "input_stream_failed" for row in chronological)
 
 
 def test_r04_funding_commitment_includes_predecessor_and_schedule():

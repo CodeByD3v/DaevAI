@@ -34,6 +34,7 @@ from features.inputs import (
     funding_payload,
     market_order,
     proof_order,
+    record_order,
 )
 from features.manifest import (
     BoundManifest,
@@ -442,11 +443,14 @@ class FeatureEngine:
         decision = market.next_decision
         staged = market.funding_versions
         stage_key = (decision, due)
-        if available <= decision and (record.kind != "regular" or stage_key not in staged):
+        pending = market.funding_updates
+        staged_attestations = [
+            item for item in pending if item.due_ms == due and item.kind == record.kind
+        ] if pending and record.kind != "regular" else []
+        if available <= decision and stage_key not in staged and not staged_attestations:
             if not market.funding.add(record, available):
                 self._fail_stream(key, "input_buffer_limit")
             return
-        pending = market.funding_updates
         if available > decision:
             stage_key = (decision + market.width, due)
         pending_keys = {item.due_ms for item in pending} | {key_due for _, key_due in staged}
@@ -454,12 +458,7 @@ class FeatureEngine:
             self._fail_stream(key, "input_buffer_limit")
             return
         if record.kind != "regular":
-            winner = market.funding.selected_attestation_id(record)
-            if winner is None or winner == record.evidence.record_id:
-                same = [item for item in pending if item.due_ms == due and item.kind == record.kind]
-                if same:
-                    pending[:] = [item for item in pending if item not in same]
-                pending.extend(funding_attestation(tuple(same), record))
+            self._stage_funding_attestation(market, record, available, staged_attestations)
             return
         if stage_key not in staged:
             staged[stage_key] = available, record.evidence.record_id, Versions()
@@ -469,6 +468,27 @@ class FeatureEngine:
         # An overflowing bucket keeps its bounded prefix so the effective resolver
         # can identify an earlier cap crossing when it combines both histories.
         versions.add(record, funding_payload(record), keep_prefix=True)
+
+    def _stage_funding_attestation(
+        self, market: _Market, record: FundingObservation, available: int,
+        staged: list[FundingObservation],
+    ) -> None:
+        # Keep the best fresh proof for a reset and witnesses for IDs that can
+        # still win after the earlier cutoff. Never compact across seal cutoffs.
+        decision = market.next_decision
+        same = [item for item in staged if (record_order(item)[0] <= decision) == (available <= decision)]
+        identities = {min((*same, record), key=record_order).evidence.record_id,
+                      market.funding.selected_attestation_id(record)}
+        if available > decision:
+            earlier = [item for item in staged if record_order(item)[0] <= decision]
+            if earlier:
+                identities.add(min(earlier, key=record_order).evidence.record_id)
+        market.funding_updates[:] = [item for item in market.funding_updates if item not in same]
+        for identity in sorted(item for item in identities if item is not None):
+            witnesses = tuple(item for item in same if item.evidence.record_id == identity)
+            if record.evidence.record_id == identity:
+                witnesses = funding_attestation(witnesses, record)
+            market.funding_updates.extend(witnesses)
 
     @property
     def next_decision_ms(self) -> int | None:
@@ -511,7 +531,7 @@ class FeatureEngine:
                     del self._calendar[width]
         return tuple(result)
 
-    def _apply_lifetime(self, market: _Market, decision: int) -> None:
+    def _apply_lifetime(self, market: _Market, decision: int) -> bool:
         if market.lifetime_updates:
             eligible = [item for item in market.lifetime_updates if (item.evidence.available_ms or 0) <= decision]
             market.lifetime_updates[:] = [item for item in market.lifetime_updates if item not in eligible]
@@ -525,12 +545,14 @@ class FeatureEngine:
                         market.funding = FundingState()
                         market.lifetime = market.lifetime_dep = None
                         market.generation_floor = 0
-                    return
+                        return True
+                    return False
             for record in sorted(eligible, key=proof_order):
                 market.apply_lifetime(record)
+        return False
 
     def _apply_optional_inputs(self, market: _Market, decision: int) -> None:
-        self._apply_lifetime(market, decision)
+        funding_invalidated = self._apply_lifetime(market, decision)
         if market.funding_updates or market.funding_versions:
             ready: list[tuple[int, str, int, FundingObservation | Versions[FundingObservation]]] = []
             retained = []
@@ -538,13 +560,13 @@ class FeatureEngine:
                 assert funding.evidence.available_ms is not None
                 if funding.evidence.available_ms > decision:
                     retained.append(funding)
-                elif market.accepts_funding_due(funding.due_ms):
+                elif not funding_invalidated and market.accepts_funding_due(funding.due_ms):
                     ready.append((funding.evidence.available_ms, funding.evidence.record_id, funding.due_ms, funding))
             market.funding_updates[:] = retained
             for (cutoff, due), (available, identity, versions) in tuple(market.funding_versions.items()):
                 if cutoff <= decision:
                     del market.funding_versions[cutoff, due]
-                    if market.accepts_funding_due(due):
+                    if not funding_invalidated and market.accepts_funding_due(due):
                         ready.append((available, identity, due, versions))
             for available, _, due, update in sorted(ready, key=lambda item: item[:3]):
                 success = (market.funding.apply_versions(due, available, update) if isinstance(update, Versions)
