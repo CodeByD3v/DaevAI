@@ -1,0 +1,24 @@
+Reviewed source 615bb5de36c947aa19bc5433c9fd8c67ef3c8efc
+Fixture commit b7a1b3effb049c9cf4c092b7cadac2756f34f590
+python -B -m pytest -p no:cacheprovider -q --tb=short tests/test_p1c_review_findings.py -k revisions_follow_each_seal_cutoff
+
+FF                                                                       [100%]
+================================== FAILURES ===================================
+_______ test_r03_funding_revisions_follow_each_seal_cutoff[r03c-future] _______
+tests\test_p1c_review_findings.py:397: in test_r03_funding_revisions_follow_each_seal_cutoff
+    assert tuple(row.values[-1] for row in incremental) == expected
+E   assert (0.01, 0.03, 0.03) == (0.01, 0.02, 0.03)
+E
+E     At index 1 diff: 0.03 != 0.02
+E     Use -v to get more diff
+______ test_r03_funding_revisions_follow_each_seal_cutoff[r03d-eligible] ______
+tests\test_p1c_review_findings.py:397: in test_r03_funding_revisions_follow_each_seal_cutoff
+    assert tuple(row.values[-1] for row in incremental) == expected
+E   assert (0.01, 0.02, 0.02) == (0.01, 0.03, 0.03)
+E
+E     At index 1 diff: 0.02 != 0.03
+E     Use -v to get more diff
+=========================== short test summary info ===========================
+FAILED tests/test_p1c_review_findings.py::test_r03_funding_revisions_follow_each_seal_cutoff[r03c-future]
+FAILED tests/test_p1c_review_findings.py::test_r03_funding_revisions_follow_each_seal_cutoff[r03d-eligible]
+2 failed, 45 deselected in 1.06s

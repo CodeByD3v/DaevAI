@@ -246,3 +246,62 @@ The two fix workers measured 12,259 and 12,068 decisions/s. These samples did no
 specific to the fix. The diagnostic has two workers per revision. The five-worker acceptance runs
 both missed the compute gate, so final resource acceptance remains open.
 [Supplemental paired compute evidence](evidence/p1c_r03_paired_compute.json)
+
+## R03-C and R03-D cutoff follow-up
+
+The owner confirmed R03-A and R03-B at `615bb5de36c947aa19bc5433c9fd8c67ef3c8efc` and reported
+two failures across consecutive seals. Both were reproduced before application changes at
+`b7a1b3effb049c9cf4c092b7cadac2756f34f590`. Both fixtures also passed in a separate checkout of
+`07ec440531b846ca3b7e268705646ab356db9d53`. The fix and verification source is
+`1e4aede2c12d0bd1a1e3fd04d157b07788b1ea6e`.
+
+| Finding | Requirement trace | Executable evidence |
+| --- | --- | --- |
+| R03-C | A02, A03, A05, A10, A12, A14 · C02, C03 | `test_r03_funding_revisions_follow_each_seal_cutoff` yields .01, .02, .03 when V2 first qualifies at the third cutoff. The second snapshot retains its own dependency availability and canonical bytes. |
+| R03-D | A02, A05, A09, A10, A12 · C02, C03 | The same fixture yields .01, .03, .03 when V2 qualifies at the second cutoff. The pending V1 and eligible V2 both contribute to the effective lineage. |
+| Shared bounds and failure behavior | A02, A05, A09, A10, A11, A12, A14 · C02, C03 | `test_r03_revision_lineage_across_seals_is_independent_of_delivery` checks five seals, three delivery patterns, reversed equal-time arrivals, alias provenance, contradictions and overflow. `test_r03_overflow_provenance_uses_first_combined_cap_crossing` checks that the failure time is the first combined cap crossing even when the pending bucket later overflows on its own. The earlier lifetime invalidation and R03-A/B fixtures still run. |
+
+Regular funding keeps a bounded proof summary by due key and seal cutoff. Applying it uses the
+effective state at that seal after lifetime handling. The summary retains up to four payload
+candidates and four identity proofs per bucket and preserves the timestamp of an earlier combined
+cap crossing. Future buckets remain invisible until their own cutoff.
+
+The resource follow-up reuses candle dependency descriptors, avoids redundant empty cursor and
+optional-input work, and reduces allocations on the normal seal path. The formulas, parameter
+limits, availability validation, canonical serialization and benchmark harness stay fixed.
+
+### Correctness verification at the cutoff fix
+
+| Check | Actual result at `1e4aede` |
+| --- | --- |
+| R03-C/D before the fix | Both cases failed at `615bb5d` with the stale and premature sequences reported by review. [Failure transcript](evidence/p1c_r03cd_regression_before.txt) |
+| P1-C focused suite | 91 passed in 2.74 seconds, including the existing acceptance, oracle and review cases and five new cutoff cases. |
+| Standard suite | 1,017 passed and 24 PostgreSQL-only skips in 67.37 seconds. |
+| Disposable PostgreSQL suite | 1,041 passed with zero skips in 89.11 seconds at Alembic head `d7e2b4f9a601`. |
+| P1-B frozen projections | All four passed in 9.70 seconds. |
+| Audited-main artifact comparison | All 20 files matched byte for byte across trade and mark with diagnostics on and off. Report schema, inputs, configuration and scope digests also matched. [Artifact comparison](evidence/p1c_r03cd_replay_compatibility.json) |
+| Static checks | Ruff and MyPy across 157 source files passed. |
+
+The disposable PostgreSQL cluster used loopback and was stopped after verification. These checks used
+the commands in the original evidence and the same audited-main artifact baseline.
+[Verification transcript](evidence/p1c_r03cd_verification.txt)
+
+### Resource verification at the cutoff fix
+
+The serial rerun used the unchanged seven workloads, seed, thresholds and scoring. The order was
+stress, representative, small, key cap, both scaling controls and long history. A process-local
+Windows wake request was active for the run. All seven workloads passed on `1e4aede`, with all
+126 workers retained. [Raw cutoff-fix matrix](evidence/p1c_r03cd_resource_matrix.json)
+
+| Workload | Scored result |
+| --- | --- |
+| Stress | Median compute 13,386 decisions/s against the 12,000 gate. All five scored compute workers cleared the floor. Median encoding 7,668 decisions/s. Incremental p95/p99 119/189 μs and peak RSS uplift 12.20 MiB. Timestamp-batch wall time median 136.60 s total, with median worker p95/p99 95/130 ms per batch. |
+| Representative | Median compute 19,865 decisions/s and encoding 9,797 decisions/s. Incremental p95/p99 84/125 μs and peak RSS uplift 7.74 MiB. Timestamp-batch wall time median 60.13 s total, with median worker p95/p99 41/57 ms per batch. |
+| Small | Median compute 0.601 s against the 0.90 s limit. |
+| Key and parameter cap | Max 26,678 bytes for one active key against the 64 KiB limit, with 2,000 keys, 256-bar parameters, both candle input slots occupied and a retained snapshot per key. |
+| Scaling | From 400 to 800 keys, median compute grew 2.08× and driver-adjusted retained heap grew 1.98×. |
+| Long history | Max retained heap growth of 3,676 bytes from 10,000 to 100,000 decisions per key. Peak RSS uplift was 0.17 MiB and median incremental worker time was 77.81 s. |
+
+The small, representative and stress runs preserved the input counts, decision counts and canonical
+output digests from the prior R03 matrix. The two prior stress compute misses remain in the R03
+consistency follow-up and its raw evidence.
