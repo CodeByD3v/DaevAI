@@ -130,7 +130,13 @@ ASTSUSDT venue coverage, F06 full funding and venue qualification, F07 historica
 
 **P1-B  Per-trade diagnostics (W06; M).** The approved design retains the existing `TradeRecord` and manifest version 3. Opt-in version 1 sidecars report fixed initial risk, trade-price MFE/MAE with timing bounds, separate holding and allocation clocks, and booked performance attribution. Existing modeled slippage is included in executed prices. The completed ledger reconciles against equity change. The work covers synthetic engineering verification. The historical EMA observations remain comparison evidence, and the funding-qualified EMA control and economic qualification remain open. [Approved specification](P1B_PER_TRADE_DIAGNOSTICS_SPECIFICATION.md) · [Implementation acceptance](P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md)
 
-**P1-C  Feature module (W09; L).** `features/` (currently empty): pure functions on closed bars; returns, ATR %, EMA slope, ADX, relative volume, taker-buy imbalance, Donchian (excluding the current bar), funding level from `funding_settlements`. Versioned names, explicit `None` for unknown. Tests: hand-calculated fixtures, **prefix invariance** (appending future bars cannot change history), batch = incremental, nulls. Reject any snapshot whose max input time > decision time.
+**P1-B repository milestone, 2026-12-20.** PR #24 merged at `d076cceb6ab38268f739bb61ca225272976d398e`.
+The acceptance record preserves the local verification results on their tested revisions and the deployment distinction. [Merge and evidence](P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md#repository-merge)
+
+**P1-C  Feature module (W09; L).** The owner-approved implementation uses one point-in-time computation
+path for returns, ATR and ATR%, EMA slope, ADX, relative volume, taker-buy imbalance, prior Donchian
+and settled funding. It uses versioned definitions, measured availability and explicit nulls. P1-C
+remains open pending independent review of the implementation and evidence. [P1-C specification](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md) · [Implementation evidence](P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md)
 
 **P1-D  Walk-forward runner and robustness (W10, 07; L).** `research/{manifest,folds,runner,robustness}.py` reusing `Backtester`. Chronological folds (≥3), purge/embargo on holding intervals, untouched final window. **The Nov 2025–Nov 2026 year is already inspected and cannot be the holdout**; reserve Dec 2026 onward for prospective evidence, but only uninspected data after candidate/protocol freeze qualifies. Apply the trial budget, multiplicity and access rules in 12, including its power, placebo and loader-enforced holdout requirements (§5A). Prospective data qualifies only for intervals with verified candle quality (P0-A) and settled funding history (P0-C); otherwise delay the freeze or report INSUFFICIENT. Moving-block bootstrap on aligned portfolio returns, 1.5× cost stress, register every trial including failures. Tests: leakage, fold overlap, seed determinism, constant returns (Sharpe undefined, not 0).
 
@@ -165,7 +171,9 @@ Docs 07–10 apply under [12](12_RESEARCH_PREREGISTRATION_PROTOCOL.md): mandator
 
 **Capital-turnover research extension (2026-11-27; no new work-package IDs).** The user-supplied X desk descriptions are hypotheses, not demonstrated profitability or proof of Claude authorship. Canonical contract: doc 08 §6; modeling policy: MODELING.md §7.1; experiments: doc 10. No paid inference, news or market-data dependency. Reuse existing work:
 - P1-B/W06: holding/reservation time, actual net PnL per margin-hour, exposure and decision attribution.
-- P1-C/W09: causal reference-distance, volatility, OI change/reset and signed-volume features; quality, availability and coverage; order-book/whale feeds conditional only.
+- P1-C/W09: the 11-feature v1 core includes volatility, signed volume, prior price references and as-of settled
+  funding. Reference-distance, OI change/reset and cross-sectional relative strength remain conditional on data
+  evidence and separate feature approval. Order-book and whale-related feeds remain separately gated. [Feature disposition](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#3-proposed-versioned-feature-inventory)
 - P1-D/E/W10: matched factor, calibrated probability, return, net R, notional and capital-time ranking ablations; causal Kalman versus EMA/EWMA; no-trade/EMA/take-all; 4h research, 1h paper unchanged.
 - P2-C/W12: independent portfolio hard constraints, atomic reservations, candidate allocation and release; P2-A financial correctness required for integrated paper, regardless of account count.
 - P3-A/W07: consistent cohort ordering, cost/fill/duration and capital-release semantics in replay and paper; no retroactive intents.
@@ -208,6 +216,18 @@ The F labels are audit references in [13 §3](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDI
 | Concurrent funding ingestion | P0-C qualification (targeted fix only if reproduced) | Isolated PG concurrent conflict test; issue evidence preserved |
 | Persistence/event-bus telemetry | P2-B / DAI-07,13 | Accepted/persisted/dropped/failed counts reconcile; bounded diagnostics |
 | Release authenticity | P0-D operational qualification | Trusted expected checksum and source; distinguish integrity from signing/attestation |
+
+### P1-C follow-up evidence
+
+- **F06 and F07:** qualify an authorized prospective source for observation, receipt, revision and consumer-visible
+  timestamps, with retries, repairs, clock uncertainty and venue/network binding. Register unavailable history explicitly.
+- **F12 / P1-D:** preserve the exact availability and revision evidence in bounded immutable research inputs.
+  Enforce protected-data authorization through actual loader and export entry points under protocol 12.
+- **F10 / P3-A and later paper integration:** measure timing at the consumer boundary and register justified
+  lag and late-data policies. Require recorded-stream parity and separate operational approval.
+
+The follow-up plan retains each existing package owner and approval gate. P1-C's scope is the versioned
+feature provider and its engineering evidence. [Availability evidence plan](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification)
 
 ### Entry and exit gates by package
 

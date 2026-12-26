@@ -1,7 +1,18 @@
 # P1-B / W06 per-trade diagnostics implementation acceptance
 
-**Status** The local engineering verification and resource gates passed on the pinned implementation.
-The branch is for independent review. The funding, venue, economic and deployment gates remain open.
+**Status** P1-B / W06 is merged. Local engineering verification passed on the pinned implementation.
+Funding, venue, economic and deployment qualification remain open.
+
+## Repository merge
+
+PR #24 merged on 2026-12-20 at 13:45:36 UTC as `d076cceb6ab38268f739bb61ca225272976d398e`. The merge
+tree matches the final PR head `7770be050853fdb46974728c12c04485390c2652`. The test and benchmark results
+below retain their original revision labels. The 950-test disposable PostgreSQL suite and all four frozen
+projections apply to the tested fix revision `6fbd5d6e6ddffc95fd037ee2fedd3381a681673e`. The review
+matrix retains the initial disabled stress-trade overage and the passing isolated repeat. [Merged PR](https://github.com/CodeByD3v/DaevAI/pull/24) · [Review verification](#independent-review-follow-up)
+
+The last documented deployed revision is owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`.
+[Server evidence](evidence/2026-12-14_f05_server_operational_evidence.md)
 
 ## Pinned scope
 

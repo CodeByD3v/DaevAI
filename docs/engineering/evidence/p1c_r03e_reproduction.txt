@@ -1,0 +1,24 @@
+python -B -m pytest -p no:cacheprovider -q -s --tb=short tests/test_p1c_review_findings.py -k lifetime_conflict_invalidates_same_cutoff_funding
+
+Before revision 4d1535ed1d66d7b97ddd79432ef0b9ac8678b0fd
+historical [(3600000, None, 'funding_schedule_unknown', None, 1, 'c1b336bb893692890ab3348f79519eed4af0ac6bcbc099bbd97a62fabedbdcd0'), (7200000, None, 'funding_schedule_unknown', None, None, '5c639db77f20ba984f782db400839eb913d7beed7d6433b6f69028b3cde56ead'), (10800000, None, 'funding_schedule_unknown', None, None, '1a5ec27d4f7ee2bc305856eb8ed277843ce83a1b6fd48910bf69d9e37e1d8412')]
+one decision ahead [(3600000, None, 'funding_schedule_unknown', None, 1, 'c1b336bb893692890ab3348f79519eed4af0ac6bcbc099bbd97a62fabedbdcd0'), (7200000, 0.01, None, Dependency(family='funding', source='fixture.v1', first_event_ms=7199899, last_event_ms=7199900, sample_count=2, max_available_ms=7199900, commitment='a6cff453d510aa20747c7a2f18628e9c76cbfe6013b984cd60d5680f4b91ca2c'), 7199900, 'd1876bf5e0f1b3e75bd44f23648986d5a33f6b3eeb48a3e7107507f6a92feb03'), (10800000, 0.01, None, Dependency(family='funding', source='fixture.v1', first_event_ms=7199899, last_event_ms=7199900, sample_count=2, max_available_ms=7199900, commitment='a6cff453d510aa20747c7a2f18628e9c76cbfe6013b984cd60d5680f4b91ca2c'), 7199900, 'df62ec8162d345b01e9605a9a091316d04b0c1b8ea51caf8e5cfd942b9b26502')]
+F
+================================== FAILURES ===================================
+_________ test_r03e_lifetime_conflict_invalidates_same_cutoff_funding _________
+tests\test_p1c_review_findings.py:491: in test_r03e_lifetime_conflict_invalidates_same_cutoff_funding
+    assert [snapshot_bytes(row) for row in ahead] == [snapshot_bytes(row) for row in batch]
+E   assert [b'{"dataset_...,null,0.01]}'] == [b'{"dataset_...,null,null]}']
+E
+E     At index 1 diff: b'{"dataset_scope_sha256":"006c5aae3fa27c30d22fffd0869a41d067a618e61e74803b2d30caac4616a775","decision_ms":7200000,"eligibility_provenance":null,"evidence_class":"synthetic","feature_set_version":"p1c.closed_trade.v1","input_provenance":[null,null,null,null,null,null,null,null,null,null,["funding","fixture.v1",7199899,7199900,2,7199900,"a6cff453d510aa20747c7a2f18628e9c76cbfe6013b984cd60d5680f4b91ca2c"]],"manifest_sha256":"3d593eb530784827b18e4979bf7a0d276a0a53d1292fe3caced65dc672597bb7","max_available_ms":7199900,"network":"mainnet","quality_flags":["li...
+E
+E     ...Full output truncated (2 lines hidden), use '-vv' to show
+=========================== short test summary info ===========================
+FAILED tests/test_p1c_review_findings.py::test_r03e_lifetime_conflict_invalidates_same_cutoff_funding
+1 failed, 50 deselected in 0.78s
+
+After revision 867cf86954676dcb7966088c518312a0719f5f00
+historical [(3600000, None, 'funding_schedule_unknown', None, 1, 'c1b336bb893692890ab3348f79519eed4af0ac6bcbc099bbd97a62fabedbdcd0'), (7200000, None, 'funding_schedule_unknown', None, None, '5c639db77f20ba984f782db400839eb913d7beed7d6433b6f69028b3cde56ead'), (10800000, None, 'funding_schedule_unknown', None, None, '1a5ec27d4f7ee2bc305856eb8ed277843ce83a1b6fd48910bf69d9e37e1d8412')]
+one decision ahead [(3600000, None, 'funding_schedule_unknown', None, 1, 'c1b336bb893692890ab3348f79519eed4af0ac6bcbc099bbd97a62fabedbdcd0'), (7200000, None, 'funding_schedule_unknown', None, None, '5c639db77f20ba984f782db400839eb913d7beed7d6433b6f69028b3cde56ead'), (10800000, None, 'funding_schedule_unknown', None, None, '1a5ec27d4f7ee2bc305856eb8ed277843ce83a1b6fd48910bf69d9e37e1d8412')]
+.
+1 passed, 59 deselected in 0.49s
