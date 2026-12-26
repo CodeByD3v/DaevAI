@@ -225,7 +225,13 @@ def funding_proof_order(record: FundingObservation) -> tuple[tuple[int, str, int
 def funding_attestation(
     previous: tuple[FundingObservation, ...], record: FundingObservation,
 ) -> tuple[FundingObservation, ...]:
-    """Retain the selected schedule or issue and a bounded contradiction witness."""
+    """Retain the earliest proof and earliest distinct payload for the winning ID.
+
+    The first proof for each payload determines when it could affect a seal.
+    Later copies add no evidence. For one identity, the two lowest distinct
+    payload representatives suffice to reduce any union of eligible summaries.
+    A staged caller retains possible winning identities separately.
+    """
     if not previous:
         return (record,)
     selected = previous[0]
@@ -233,11 +239,13 @@ def funding_attestation(
         return (record,) if record_order(record) < record_order(selected) else previous
     if len(previous) == 1 and funding_payload(selected) == funding_payload(record):
         return (min(selected, record, key=proof_order),)
-    candidates = (*previous, record)
-    chosen = min(candidates, key=funding_proof_order)
+    ordered = sorted((*previous, record), key=funding_proof_order)
+    chosen = ordered[0]
     payload = funding_payload(chosen)
-    witness = max((item for item in candidates if funding_payload(item) != payload), key=funding_proof_order)
-    return chosen, witness
+    for candidate in ordered[1:]:
+        if funding_payload(candidate) != payload:
+            return chosen, candidate
+    return (chosen,)
 
 
 @dataclass(slots=True)

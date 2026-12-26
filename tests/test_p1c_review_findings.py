@@ -662,6 +662,106 @@ def test_r03f_same_identity_reduction_matches_partitioned_evidence(kind):
             assert reduce_records((*reduce_records(ordered[:cut]), *reduce_records(ordered[cut:]))) == (primary, witness)
 
 
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+@pytest.mark.parametrize("kind", ["schedule", "conflict", "special"])
+def test_r03f_provenance_changes_at_the_first_eligible_cutoff(offset, kind):
+    scope, request = authorized(A, B, bars=4)
+    due = HOUR - 100
+    at = 2 * HOUR
+    schedule = _funding(request, due, "schedule", covered_until_ms=5 * HOUR)
+    rate = _funding(request, due, rate=.01)
+    primary = schedule if kind == "schedule" else _funding(request, due, kind, available=HOUR + 1)
+    witness = replace(primary, supersedes="different",
+                      evidence=replace(primary.evidence, available_ms=at + offset, availability_ref="witness"))
+    duplicate = replace(witness, evidence=replace(witness.evidence, available_ms=3 * HOUR))
+    base = [schedule, rate] if kind == "schedule" else [schedule, rate, primary]
+    peer = StreamKey(B, "funding")
+    rows = {FUNDING: [*base, witness, duplicate],
+            peer: [_funding(request, due, "schedule", key=B), _funding(request, due, key=B, rate=.035)]}
+    batch = list(replay(scope, request, feed(request, rows)))
+    expected = [snapshot_bytes(row) for row in batch]
+    for lookahead in ((0,) * 4, (HOUR,) * 4, (HOUR, 0, HOUR, 0)):
+        actual = _r03e_incremental(scope, request, rows, lookahead, ("funding",), (A, B))
+        assert [snapshot_bytes(row) for row in actual] == expected
+    conflict = batch[2 if offset <= 0 else 4]
+    assert conflict.reasons[-1] == "conflicting_observation"
+    dep = conflict.input_provenance[-1]
+    assert dep.sample_count == (2 if kind == "schedule" else 3)
+    assert (dep.first_event_ms, dep.last_event_ms) == (due - 1, due - 1 if kind == "schedule" else due)
+    assert dep.max_available_ms == at + offset
+    assert batch[6].input_provenance[-1] == dep
+    assert all(row.values[-1] == .035 for row in batch[1::2])
+
+
+@pytest.mark.parametrize("seed", [321, 20261226])
+def test_r03f_seeded_attestation_revision_and_lifetime_delivery(seed):
+    rng = Random(seed)
+    for _ in range(72):
+        scope, request = authorized(bars=5)
+        due, cutoff = HOUR - 100, 2 * HOUR
+        known = LifetimeObservation(evidence(request, 1, "life"), "g1", 0)
+        lifetime = rng.choice(("stable", "conflict", "generation", "correction"))
+        lifetimes = [known]
+        if lifetime != "stable":
+            identity = "life" if lifetime == "conflict" else "update"
+            lifetimes.append(LifetimeObservation(
+                evidence(request, 1, identity, available=cutoff),
+                "g1" if lifetime == "correction" else "g2",
+                0 if lifetime == "conflict" else HOUR,
+            ))
+        schedule = _funding(request, due, "schedule", record_id="schedule", covered_until_ms=5 * HOUR)
+        primary_rate = _funding(request, due, rate=.01, record_id="old")
+        revision = _funding(request, due, rate=.02, record_id="tip", supersedes="old", available=HOUR + 5)
+        alias = replace(revision, evidence=replace(revision.evidence, record_id="alias"))
+        kind = rng.choice(("schedule", "conflict", "special"))
+        first = schedule if kind == "schedule" else _funding(request, due, kind, available=HOUR + 10)
+        when = cutoff + rng.choice((-1, 0, 1))
+        witness = replace(first, supersedes="witness", evidence=replace(first.evidence, available_ms=when))
+        copy = replace(witness, evidence=replace(witness.evidence, available_ms=when + rng.choice((0, 2, HOUR))))
+        another = replace(copy, supersedes="other",
+                          evidence=replace(copy.evidence, availability_ref="a-second-reference"))
+        fresh_due = 4 * HOUR - 100
+        funding = [schedule, primary_rate, revision, alias, first, witness, copy, another,
+                   _funding(request, fresh_due, "schedule"), _funding(request, fresh_due, rate=.03)]
+        rng.shuffle(funding)
+        funding.sort(key=lambda row: row.evidence.available_ms)
+        rows = {FUNDING: funding, LIFETIME: lifetimes}
+        outputs = list(replay(scope, request, feed(request, rows)))
+        expected = [snapshot_bytes(row) for row in outputs]
+        prefix = {stream: [row for row in items if row.evidence.available_ms <= cutoff]
+                  for stream, items in rows.items()}
+        sealed_prefix = [snapshot_bytes(row) for row in replay(scope, request, feed(request, prefix))
+                         if row.decision_ms <= cutoff]
+        assert sealed_prefix == [snapshot_bytes(row) for row in outputs if row.decision_ms <= cutoff]
+        for lookahead in ((0,) * 5, (HOUR,) * 5, tuple(rng.choice((0, HOUR)) for _ in range(5))):
+            order = rng.choice((("funding", "lifetime"), ("lifetime", "funding")))
+            output = _r03e_incremental(scope, request, rows, lookahead, order, (A,))
+            assert [snapshot_bytes(row) for row in output] == expected, (seed, kind, lifetime, when, lookahead)
+
+
+def test_r03f_repeated_contradictions_do_not_grow_pending_or_effective_state():
+    scope, request = authorized(bars=2)
+    engine = FeatureEngine(scope, request)
+    due = HOUR - 100
+    primary = _funding(request, due, "schedule", covered_until_ms=3 * HOUR)
+    engine.ingest(FUNDING, primary)
+    engine.ingest(FUNDING, _funding(request, due, rate=.01))
+    for index in range(256):
+        stamp = HOUR + 1 + index
+        item = replace(primary, covered_until_ms=2 * HOUR + index,
+                       evidence=replace(primary.evidence, available_ms=stamp))
+        engine.ingest(FUNDING, item)
+        assert len(engine._markets[A].funding_updates) <= 2
+    _watermark(engine, HOUR)
+    assert engine.seal(HOUR)[0].values[-1] == .01
+    _watermark(engine, HOUR * 2)
+    final, = engine.seal(HOUR * 2)
+    assert not engine._markets[A].funding_updates
+    assert len(engine._markets[A].funding.due[due].schedule) == 2
+    assert final.input_provenance[-1].sample_count == 2
+    assert final.max_available_ms == HOUR + 1
+
+
 def test_r04_funding_commitment_includes_predecessor_and_schedule():
     scope, request = authorized(bars=3)
     due = HOUR - 300
