@@ -1,6 +1,7 @@
 """Independent-review regressions for the P1-C feature boundary."""
 
 from dataclasses import replace
+from itertools import permutations
 from random import Random
 
 import pytest
@@ -12,6 +13,7 @@ from features.contracts import (
     StreamKey,
 )
 from features.engine import FeatureEngine, replay
+from features.inputs import funding_attestation
 from features.manifest import snapshot_bytes
 from features.registry import CANDLE_ONLY, FUNDING_DEPENDENT, TIMEFRAMES
 from tests.p1c_cases import HOUR, A, B, authorized, candle, evidence, feed
@@ -605,6 +607,59 @@ def test_r03e_third_simultaneously_pending_settlement_fails_only_its_stream():
         assert engine.notices["input_buffer_limit"] == (num == 3)
     chronological = list(replay(scope, request, feed(request, {FUNDING: pending, control: funded})))
     assert all(row.reasons[-1] != "input_stream_failed" for row in chronological)
+
+
+def test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness():
+    scope, request = authorized(bars=4)
+    due = HOUR - 100
+    base = _funding(request, due, "schedule", record_id="s", covered_until_ms=4 * HOUR)
+    rate = _funding(request, due, rate=.01, record_id="v")
+    contradiction = _funding(request, due, "schedule", record_id="s", covered_until_ms=3 * HOUR,
+                             available=HOUR + 1)
+    repeat = replace(contradiction, evidence=replace(contradiction.evidence, available_ms=2 * HOUR))
+    records = {FUNDING: [base, rate, contradiction, repeat]}
+    batch = list(replay(scope, request, feed(request, records)))
+    incremental = [
+        _r03e_incremental(scope, request, records, lookahead, ("funding",), (A,))
+        for lookahead in ((0,) * 4, (HOUR,) * 4, (HOUR, 0, HOUR, 0))
+    ]
+    for label, rows in zip(("historical", "zero", "full", "mixed"), [batch, *incremental], strict=True):
+        row = rows[1]
+        print(label, row.values[-1], row.reasons[-1], row.input_provenance[-1],
+              row.max_available_ms, row.snapshot_sha256)
+    expected = [snapshot_bytes(row) for row in batch]
+    assert all([snapshot_bytes(row) for row in rows] == expected for rows in incremental)
+    assert batch[0].values[-1] == .01
+    assert batch[1].reasons[-1] == "conflicting_observation"
+    assert batch[1].input_provenance[-1].sample_count == 2
+    assert batch[1].max_available_ms == HOUR + 1
+
+
+@pytest.mark.parametrize("kind", ["schedule", "conflict", "special"])
+def test_r03f_same_identity_reduction_matches_partitioned_evidence(kind):
+    _, request = authorized(bars=5)
+    due = HOUR - 100
+    schedule_fields = {"covered_until_ms": 5 * HOUR} if kind == "schedule" else {}
+    primary = _funding(request, due, kind, record_id="proof", **schedule_fields)
+    # Distinct normalized payloads for the same identity. References can differ
+    # without changing the payload.
+    distinct = _funding(request, due, kind, record_id="proof", supersedes="second",
+                        available=HOUR, **schedule_fields)
+    witness = replace(distinct, evidence=replace(distinct.evidence, availability_ref="a"))
+    equivalent = replace(distinct, evidence=replace(distinct.evidence, availability_ref="z"))
+    later = replace(witness, evidence=replace(witness.evidence, available_ms=HOUR + 1))
+    another = replace(later, supersedes="third")
+
+    def reduce_records(records):
+        summary = ()
+        for record in records:
+            summary = funding_attestation(summary, record)
+        return summary
+
+    for ordered in permutations((primary, witness, equivalent, later, another)):
+        assert reduce_records((*ordered, witness)) == (primary, witness)
+        for cut in range(len(ordered) + 1):
+            assert reduce_records((*reduce_records(ordered[:cut]), *reduce_records(ordered[cut:]))) == (primary, witness)
 
 
 def test_r04_funding_commitment_includes_predecessor_and_schedule():
