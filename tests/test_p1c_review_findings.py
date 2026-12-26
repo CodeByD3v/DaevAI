@@ -674,3 +674,25 @@ def test_r05_valid_candle_snapshot_keeps_frozen_serialized_digest():
     rows = list(replay(scope, request, feed(request, {CANDLES: [candle(request, i) for i in range(28)]})))
     # Captured from the exact prior PR revision 681da558f6b96c26fae24516770aee666f9eea52.
     assert rows[-1].snapshot_sha256 == "31acd48de602d1f44dc9386e15d9fc56a792b886c590871f0056b6a87ecdb99f"
+
+
+def test_r03f_repeated_contradictory_schedule_has_delivery_independent_provenance():
+    scope, request = authorized(bars=3)
+    due = 3_599_900
+    records = [
+        _funding(request, due, "schedule", available=3_599_899, covered_until_ms=4 * HOUR, record_id="s"),
+        _funding(request, due, "regular", available=3_599_900, rate=.01, record_id="v"),
+        _funding(request, due, "schedule", available=3_600_001, covered_until_ms=3 * HOUR, record_id="s"),
+        _funding(request, due, "schedule", available=7_200_000, covered_until_ms=3 * HOUR, record_id="s"),
+    ]
+    batch = list(replay(scope, request, feed(request, {FUNDING: records})))
+    engine = FeatureEngine(scope, request)
+    for record in records:
+        engine.ingest(FUNDING, record)
+    incremental = []
+    for decision, _ in engine.decisions():
+        _watermark(engine, max(decision, 2 * HOUR))
+        incremental.extend(engine.seal(decision))
+    assert batch[1].reasons[-1] == incremental[1].reasons[-1] == "conflicting_observation"
+    assert batch[1].input_provenance[-1].max_available_ms == incremental[1].input_provenance[-1].max_available_ms
+    assert [snapshot_bytes(row) for row in batch] == [snapshot_bytes(row) for row in incremental]

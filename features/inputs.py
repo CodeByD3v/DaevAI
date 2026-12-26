@@ -225,7 +225,12 @@ def funding_proof_order(record: FundingObservation) -> tuple[tuple[int, str, int
 def funding_attestation(
     previous: tuple[FundingObservation, ...], record: FundingObservation,
 ) -> tuple[FundingObservation, ...]:
-    """Retain the selected schedule or issue and a bounded contradiction witness."""
+    """Retain the selected schedule or issue and a bounded contradiction witness.
+
+    The witness is the earliest-ordered observation whose payload differs from the selected one. Duplicate
+    payloads compact to their earliest member in the staging buffer, so selecting the earliest witness here
+    makes the reduction independent of how deliveries are chunked (audit R03-F).
+    """
     if not previous:
         return (record,)
     selected = previous[0]
@@ -236,7 +241,7 @@ def funding_attestation(
     candidates = (*previous, record)
     chosen = min(candidates, key=funding_proof_order)
     payload = funding_payload(chosen)
-    witness = max((item for item in candidates if funding_payload(item) != payload), key=funding_proof_order)
+    witness = min((item for item in candidates if funding_payload(item) != payload), key=funding_proof_order)
     return chosen, witness
 
 
