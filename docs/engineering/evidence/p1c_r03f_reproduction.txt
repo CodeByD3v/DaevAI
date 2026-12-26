@@ -1,0 +1,69 @@
+python -B -m pytest -p no:cacheprovider -q -s --tb=short tests/test_p1c_review_findings.py -k r03f
+
+Before exact reproduction on f5df38935c71665f6a03c558c422270be5b94a9a
+historical None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=7200000, commitment='fda5d557c039db83e5e8290db431ba14b5a856e7c103f83c681b2bb8bc783f89') 7200000 d5b71c056a2eff0e24367bd1d9bdb4be6242eb6427f7ca7a77f6031eb47ac8ec
+zero None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=7200000, commitment='fda5d557c039db83e5e8290db431ba14b5a856e7c103f83c681b2bb8bc783f89') 7200000 d5b71c056a2eff0e24367bd1d9bdb4be6242eb6427f7ca7a77f6031eb47ac8ec
+full None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+mixed None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+F
+================================== FAILURES ===================================
+___ test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness ___
+tests\test_p1c_review_findings.py:629: in test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness
+    assert all([snapshot_bytes(row) for row in rows] == expected for rows in incremental)
+E   assert False
+E    +  where False = all(<generator object test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness.<locals>.<genexpr> at 0x000002371BDBAA40>)
+=========================== short test summary info ===========================
+FAILED tests/test_p1c_review_findings.py::test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness
+1 failed, 60 deselected in 0.90s
+
+Before all four fixtures at a62c2515fd514eba364431eea7964f1aa11be523
+FFFF                                                                     [100%]
+================================== FAILURES ===================================
+___ test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness ___
+tests\test_p1c_review_findings.py:631: in test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness
+    assert all([snapshot_bytes(row) for row in rows] == expected for rows in incremental)
+E   assert False
+E    +  where False = all(<generator object test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness.<locals>.<genexpr> at 0x000001C520FD0E40>)
+---------------------------- Captured stdout call -----------------------------
+historical None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=7200000, commitment='fda5d557c039db83e5e8290db431ba14b5a856e7c103f83c681b2bb8bc783f89') 7200000 d5b71c056a2eff0e24367bd1d9bdb4be6242eb6427f7ca7a77f6031eb47ac8ec
+zero None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=7200000, commitment='fda5d557c039db83e5e8290db431ba14b5a856e7c103f83c681b2bb8bc783f89') 7200000 d5b71c056a2eff0e24367bd1d9bdb4be6242eb6427f7ca7a77f6031eb47ac8ec
+full None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+mixed None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+__ test_r03f_same_identity_reduction_matches_partitioned_evidence[schedule] ___
+tests\test_p1c_review_findings.py:660: in test_r03f_same_identity_reduction_matches_partitioned_evidence
+    assert reduce_records((*ordered, witness)) == (primary, witness)
+E   AssertionError: assert (FundingObser..._ms=18000000)) == (FundingObser..._ms=18000000))
+E
+E     At index 1 diff: FundingObservation(evidence=Evidence(scope_sha256='006c5aae3fa27c30d22fffd0869a41d067a618e61e74803b2d30caac4616a775', network='mainnet', source='fixture.v1', market=MarketKey(symbol='A', timeframe='1h'), record_id='proof', event_ms=3599899, observed_ms=3599899, available_ms=3600001, availability_ref='a'), due_ms=3599900, kind='schedule', rate=None, source_kind='regular_settlement', supersedes='third', covered_until_ms=18000000) != FundingObservation(evidence=Evidence(scope_sha256='006c5aae3fa27c30d22fffd0869a41d067a618e61e74803b2d30caac4616a775', networ...
+E
+E     ...Full output truncated (2 lines hidden), use '-vv' to show
+__ test_r03f_same_identity_reduction_matches_partitioned_evidence[conflict] ___
+tests\test_p1c_review_findings.py:660: in test_r03f_same_identity_reduction_matches_partitioned_evidence
+    assert reduce_records((*ordered, witness)) == (primary, witness)
+E   AssertionError: assert (FundingObser...ntil_ms=None)) == (FundingObser...ntil_ms=None))
+E
+E     At index 1 diff: FundingObservation(evidence=Evidence(scope_sha256='006c5aae3fa27c30d22fffd0869a41d067a618e61e74803b2d30caac4616a775', network='mainnet', source='fixture.v1', market=MarketKey(symbol='A', timeframe='1h'), record_id='proof', event_ms=3599900, observed_ms=3599900, available_ms=3600001, availability_ref='a'), due_ms=3599900, kind='conflict', rate=None, source_kind='regular_settlement', supersedes='third', covered_until_ms=None) != FundingObservation(evidence=Evidence(scope_sha256='006c5aae3fa27c30d22fffd0869a41d067a618e61e74803b2d30caac4616a775', network='m...
+E
+E     ...Full output truncated (2 lines hidden), use '-vv' to show
+___ test_r03f_same_identity_reduction_matches_partitioned_evidence[special] ___
+tests\test_p1c_review_findings.py:660: in test_r03f_same_identity_reduction_matches_partitioned_evidence
+    assert reduce_records((*ordered, witness)) == (primary, witness)
+E   AssertionError: assert (FundingObser...ntil_ms=None)) == (FundingObser...ntil_ms=None))
+E
+E     At index 1 diff: FundingObservation(evidence=Evidence(scope_sha256='006c5aae3fa27c30d22fffd0869a41d067a618e61e74803b2d30caac4616a775', network='mainnet', source='fixture.v1', market=MarketKey(symbol='A', timeframe='1h'), record_id='proof', event_ms=3599900, observed_ms=3599900, available_ms=3600001, availability_ref='a'), due_ms=3599900, kind='special', rate=None, source_kind='regular_settlement', supersedes='third', covered_until_ms=None) != FundingObservation(evidence=Evidence(scope_sha256='006c5aae3fa27c30d22fffd0869a41d067a618e61e74803b2d30caac4616a775', network='ma...
+E
+E     ...Full output truncated (2 lines hidden), use '-vv' to show
+=========================== short test summary info ===========================
+FAILED tests/test_p1c_review_findings.py::test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness
+FAILED tests/test_p1c_review_findings.py::test_r03f_same_identity_reduction_matches_partitioned_evidence[schedule]
+FAILED tests/test_p1c_review_findings.py::test_r03f_same_identity_reduction_matches_partitioned_evidence[conflict]
+FAILED tests/test_p1c_review_findings.py::test_r03f_same_identity_reduction_matches_partitioned_evidence[special]
+4 failed, 60 deselected in 0.61s
+
+After at 6e8f01368b36d6ed8e32c66442d7807e8deb247b
+historical None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+zero None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+full None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+mixed None conflicting_observation Dependency(family='funding', source='fixture.v1', first_event_ms=3599899, last_event_ms=3599899, sample_count=2, max_available_ms=3600001, commitment='58b48833c079c82ae583f0ee0582f592785ee32cce91aa7269cab9231356efa5') 3600001 85093060c52a6903ae96a8de55d3796297d27d7089d67f84d8a445824070c640
+................
+16 passed, 60 deselected in 1.35s

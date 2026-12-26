@@ -387,3 +387,60 @@ The performance evidence covers the approved synthetic workloads on this host. A
 can leave a lifetime-required consumer abstaining even after independently evidenced funding recovers.
 The two-due-key buffer still limits permitted ahead-of-seal delivery. P1-C stays open pending
 independent final review and explicit owner merge approval.
+
+## R03-F canonical funding attestations
+
+Fetched main was `d076cceb6ab38268f739bb61ca225272976d398e` and fetched draft head was
+`f5df38935c71665f6a03c558c422270be5b94a9a`. The failing fixtures are at
+`a62c2515fd514eba364431eea7964f1aa11be523`. The tested reducer is at
+`6e8f01368b36d6ed8e32c66442d7807e8deb247b`.
+
+`FundingState.add()` and `_stage_funding_attestation()` both called `funding_attestation()`.
+An effective group already holding a conflict selected the latest competing proof, while a staged
+group of copies preserved the earliest proof of that payload. At 2h, historical and zero-lookahead
+execution recorded maximum availability 7,200,000 ms, commitment `fda5d557…` and digest `d5b71c05…`.
+Full and mixed lookahead recorded 3,600,001 ms, commitment `58b48833…` and digest `85093060…`.
+Both paths already returned null, `conflicting_observation` and a two-record dependency. The fix
+gives all paths the earlier proof, commitment and digest. [Before and after](evidence/p1c_r03f_reproduction.txt)
+
+The approved availability clock in §4 uses the earliest proven access to a version. C03 resolves
+duplicates deterministically, and §6 allows repeated issue notices to collapse to bounded evidence.
+A later copy of the same normalized payload adds no new evidence of when the conflict became
+eligible. Within the selected identity, the reducer keeps the lowest proof by proven availability,
+then stable identity, event, observation, reference and canonical payload order. It also keeps the
+lowest proof whose payload differs from the selected proof. This is sufficient to reduce a union of
+same-identity summaries. If a proof changes the selected payload, the former selected proof is
+available as a contradiction witness. Otherwise the earlier witness remains eligible.
+
+The effective identity still follows established earliest availability and stable identity ordering.
+Staging preserves the possible winning identities separately across cutoffs. It does not combine
+competing record IDs as if they shared a payload lineage. Lifetime invalidation still clears eligible
+evidence at the reset, and later evidence can qualify independently. This applies to schedule,
+conflict and special attestations. The active reducer holds at most two proofs, and the existing
+stage, lookahead, settlement and regular-revision limits remain in force.
+
+| Requirement | Executed evidence |
+| --- | --- |
+| Exact reproduction, A02/A05/A09/A10/A12 · C02/C03 | `test_r03f_repeated_schedule_contradiction_uses_the_first_proven_witness` checks all four delivery paths and captures exact before/after proof metadata. |
+| Associative bounded reduction, A02/A09/A14 · C03 | `test_r03f_same_identity_reduction_matches_partitioned_evidence` checks 120 permutations per attestation kind, all six split positions, exact copies, equivalent references and distinct contradictory payloads. `test_r03f_repeated_contradictions_do_not_grow_pending_or_effective_state` checks 256 staged contradictions and the bounded effective result. |
+| Cutoff and unaffected key, A02/A05/A09/A10/A11/A12 · C02/C03 | `test_r03f_provenance_changes_at_the_first_eligible_cutoff` checks all three attestation kinds at one millisecond before, on, and after the cutoff, on zero, full and mixed lookahead and against a healthy instrument. |
+| Prefix, revisions, aliases and lifetime differential, A02/A03/A05/A07/A09/A10/A11/A12 · C02/C03 | `test_r03f_seeded_attestation_revision_and_lifetime_delivery` checks 144 timelines with seeds 321 and 20261226, each against three incremental delivery patterns and an independently truncated prefix. Canonical bytes match, including values, reasons, provenance, availability, flags and consumer masks. Earlier R03-A through R03-E fixtures remain in the suite. |
+
+The supplied independent-review report counted 15 mismatches in 20,000 comparisons at the reviewed
+head. This follow-up retains its own minimized fixture and seeded comparisons.
+
+### R03-F verification
+
+| Check | Result at `6e8f013` |
+| --- | --- |
+| P1-C acceptance, oracles and review regressions | 117 passed in 2.99 s, including the prior 101 cases. |
+| Standard suite | 1,043 passed and 24 PostgreSQL-only skips in 65.20 s. |
+| Disposable PostgreSQL 18.6 on loopback | 1,067 passed with no skips in 84.01 s at Alembic head `d7e2b4f9a601`. |
+| P1-B frozen projections | All four passed in 6.20 s. |
+| Audited-main replay | All 20 artifacts matched byte for byte, with matching report schema, inputs, configuration and scope digests. [Replay comparison](evidence/p1c_r03f_replay_compatibility.json) |
+| Static checks | Ruff and MyPy passed. MyPy checked 157 source files. |
+
+The disposable cluster was stopped after verification. [Full verification transcript](evidence/p1c_r03f_verification.txt)
+
+The unchanged seven-workload resource verification is in progress at the pinned source. The PR
+remains open and draft pending the resource result, independent final review and owner approval.
