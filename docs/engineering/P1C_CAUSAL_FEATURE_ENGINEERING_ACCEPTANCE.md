@@ -362,3 +362,28 @@ PostgreSQL process was stopped after testing. [Verification transcript](evidence
 The first resource run was interrupted by the host during stress. The partial JSON retains all
 completed samples. The complete protocol was restarted with the same source, workloads, fixture
 seed, limits and scoring. [Interrupted matrix](evidence/p1c_r03e_interrupted_matrix.json)
+
+### R03-E resource verification
+
+The serial rerun used the existing harness with a process-local wake request. It ran on Windows
+build 26300 using CPython 3.11.9, AMD64 Family 25 Model 116 and 16 logical CPUs. All seven workloads
+passed on `867cf86`, with all 126 warm-up and scored workers retained. [Complete matrix](evidence/p1c_r03e_resource_matrix.json)
+
+| Workload | Measured result |
+| --- | --- |
+| Stress | Median compute 14,305 decisions/s against the 12,000 floor, with all five scored workers above it. Encoding 7,755 decisions/s. Incremental p95/p99 109/185 μs. Peak RSS uplift 12.26 MiB. Median timestamp-batch total 127.31 s and median worker p95/p99 88/119 ms. |
+| Representative | Median compute 12,418 decisions/s and encoding 7,721 decisions/s. Incremental p95/p99 107/156 μs. Peak RSS uplift 7.82 MiB. Median timestamp-batch total 75.93 s and median worker p95/p99 54/70 ms. |
+| Small | Median compute 0.683 s against the 0.90 s limit. |
+| Key and parameter cap | Max 26,678 bytes for one active key against the 64 KiB limit, with 2,000 keys and 256-bar parameters. |
+| Scaling | From 400 to 800 keys, median compute grew 2.06× and driver-adjusted retained heap grew 1.98×. |
+| Long history | Max retained heap growth of 3,676 bytes from 10,000 to 100,000 decisions per key. Peak RSS uplift was 0 MiB and median incremental worker time was 108.32 s. |
+
+All scored encoded runs matched the corresponding input counts, decision counts and canonical output
+digests from the R03-C/D matrix. Both the interrupted attempt and earlier failed stress results
+remain in the evidence. Markdown links, traceability references, JSON integrity and Git whitespace
+checks passed.
+
+The performance evidence covers the approved synthetic workloads on this host. A lifetime conflict
+can leave a lifetime-required consumer abstaining even after independently evidenced funding recovers.
+The two-due-key buffer still limits permitted ahead-of-seal delivery. P1-C stays open pending
+independent final review and explicit owner merge approval.
