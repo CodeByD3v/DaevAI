@@ -149,6 +149,19 @@ pending accepted evidence. Independent review and explicit owner approval are re
 
 **P1-E  Three candidates (W10; M each).** Donchian breakout, regime-filtered trend, cross-sectional momentum, each with a pre-registered hypothesis and parameter range; EMA control unchanged. A rejection is a valid result. Report on both the whole universe and liquid subset; include no-trade and take-every-trade baselines.
 
+#### Full-universe replay prerequisite for P1-E
+
+**Open W10 handoff.** P1-D can propose retaining/auditing 519 markets × 2,190 4h periods in
+two domains. A single year-long joint P1-E replay needs 2,273,220 candles before warmup,
+about 9.09× the proposed 250,000-candle per-arm cap. Keep the bounded P1-D scope. Before
+P1-E execution, qualify the full joint universe and frozen final interval with registered
+warmup/padding. The owner and independent reviewer must approve any new scalable replay
+path or resource contract using measured evidence. Until that dependency passes, P1-E's
+whole-universe and liquid-subset programme remains blocked. A shorter fold or liquid
+subset can provide scoped development evidence only under its own approval and cannot
+satisfy the full-universe requirement. Preserve joint capital, exposure, position limits,
+cross-market execution priority, funding, costs and aligned returns. [Benchmark and parity requirements](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md#r04-full-universe-replay-prerequisite-for-p1-e)
+
 Acceptance for P1 as a whole: a decision report per candidate with net expectancy, a confidence interval, cost-stress result, concentration (top-10 trades and best day share; the cap-leak episode showed one day producing a fifth of the year's profit) and the explicit statement "pass / fail / insufficient sample".
 
 **Deferred research refinements.** Evaluate these in the existing research packages with measured cost and validation evidence.

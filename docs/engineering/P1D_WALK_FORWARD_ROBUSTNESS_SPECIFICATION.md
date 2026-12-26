@@ -2,6 +2,12 @@
 
 **2026-12-26 · Proposed for independent review and explicit owner approval**
 
+Independent-review remediation R01–R05 is proposed against PR #26 head
+`6fd140b7c7874f7384360cffa114c2439b52cc9b` and base
+`803247334741b919ddedb011ec29e726bec4b1fa`. Review accepted the overall architecture in
+principle. The amendments below and D1–D7 await independent re-review and explicit
+owner approval. W10 implementation and acceptance tests remain unexecuted.
+
 ## 1. Checkpoint and scope
 
 GitHub PR #25 merged at `803247334741b919ddedb011ec29e726bec4b1fa` at 16:29:13 UTC.
@@ -33,7 +39,7 @@ qualification, and all other assigned audit findings remain open.
 
 | Governing requirement | Source finding and implementation consequence |
 | --- | --- |
-| Research engine 02 §§5–6, 9 and plan 11 W10 | `Backtester` owns the bar-clock portfolio, mark liquidation, strict funding and terminal closure. It receives materialized bars, invokes a stateful strategy on closes and performs next-open entries. `tools.run_backtest._replay` passes qualified marks to the same financial engine. There is no registered fold or frozen-candidate entry point. Build a bounded adapter around this engine, with independent strategy instances and pinned semantic parity. [Engine](../../backtest/engine.py) · [CLI adapter](../../tools/run_backtest.py) · [Research design](02_QUANTITATIVE_RESEARCH_ENGINE.md#6-experiment-runner-and-validation) · [Plan](11_RECONCILED_IMPLEMENTATION_PLAN.md) |
+| Research engine 02 §§5–6, 9 and plan 11 W10 | `Backtester` owns the bar-clock portfolio, mark liquidation, strict funding and terminal closure. Both its warmup and normal branches pass materialized trade bars to the strategy callback. Its normal branch validates against the callback bar's close before queuing, and `_open` validates the open and slipped entry. The EMA control computes recursive EMA/ATR directly from OHLC. An unwrapped strategy can see later repairs despite a causal feature adapter. Use the two projections in §7. [Engine](../../backtest/engine.py) · [EMA](../../strategy/ema_cross.py) · [Intent validation](../../strategy/validate.py) · [CLI adapter](../../tools/run_backtest.py) · [Plan](11_RECONCILED_IMPLEMENTATION_PLAN.md) |
 | Audit 13 F07 and 02 §9 | `market_service` documents a process-local historical recovery cursor and a 48h operational horizon. `tools.audit_gaps` is an operator audit, with diagnostic and repair suggestions. `backtest.data` checks candle grids and coverage, while `backtest.universe` uses stored metadata. Neither the live health flag nor current symbol metadata establishes scoped historical completeness or an as-of universe. Persist an independent audit tied to a snapshot and keep recovery policy intact. [Recovery](../../market/market_service.py) · [Gap audit](../../tools/audit_gaps.py) · [Coverage](../../backtest/data.py) · [Universe](../../backtest/universe.py) · [F07](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#f07--historical-gap-inventory-is-process-local-data-recovery) |
 | Audit 13 F12, protocol 12 §9 and P1-A | `tools.backtest_intake.BoundRead` verifies TCP database identity and uses repeatable-read/read-only for bound mark intake. `tools.backtest_report` hashes normalized inputs/configuration/scope and publishes manifest v3. The hash cannot recover rows after a repair. Reuse the admission semantics and reporting contracts while retaining all exact inputs in a separately versioned bundle. Apply one transaction to every database family in that bundle. [Intake](../../tools/backtest_intake.py) · [Reports](../../tools/backtest_report.py) · [F12](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#f12--fingerprints-are-not-immutable-input-snapshots-p1-d) |
 | P1-C C01–C05 and protocol 12 §5A | `features.inputs.admit` validates scope and complete candle windows; `features.engine.replay` consumes bounded observations and emits sealed snapshots. The evidence class, dependency and profile contracts support as-of computation once real availability is proved. The core receives a supplied callback and has no one-shot holdout gate, transaction or credential boundary. Storage upserts overwrite latest rows. A retained copy preserves that version without establishing earlier visibility. [Contracts](../../features/contracts.py) · [Admission](../../features/inputs.py) · [Provider](../../features/engine.py) · [Storage](../../storage/repository.py) · [P1-C C01](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification) |
@@ -49,9 +55,9 @@ No research database credentials reach a strategy, trial worker or report render
 | --- | --- |
 | `contracts.py`, `manifest.py` | Frozen `ScopeGrant`, `ReadPlan`, `SnapshotManifest`, `Registration`, `Freeze`, `TrialPlan`, `TrialResult` and `Reason`. Strict versioned validation and canonical bytes. Register typed, immutable records by digest; use separate human IDs for lookup. |
 | `access.py`, `registry.py` | `authorize(request, active_policy, operation) -> ReadLease`; derive immutable per-family windows before any dataset callback. Local transactional registry records registrations, budgets, attempt states, freeze/grant use, redacted access and contamination. Only trusted coordinator creates leases. |
-| `datasets.py`, `coverage.py` | `extract(lease, source, destination) -> SnapshotRef`, `open_snapshot(lease, pinned_ref) -> VerifiedSnapshot`, `audit(snapshot, policy) -> CoverageReport`. The approved source accepts bounded typed predicates. Retained loader validates only authorized shard envelopes. |
+| `datasets.py`, `coverage.py` | `extract(lease, source, destination) -> SnapshotRef`, `open_snapshot(lease, pinned_ref) -> VerifiedSnapshot`, `audit(snapshot, policy) -> CoverageReport`. `SnapshotRef` binds acquisition ID, content ID and complete manifest digest. The approved source accepts bounded typed predicates. Retained loader validates only authorized shard envelopes. |
 | `folds.py` | `plan_folds(registration, metadata) -> FoldPlan`, `admit_labels(plan, indexed_labels) -> SplitMembership`. Validate partitions and execution footprints before reads. Training/calibration see only admitted labels; record sample exclusions and their reasons. |
-| `runner.py`, `replay.py` | `run_development(registration_id, trial_id, snapshot_id, out)`, `evaluate_frozen(freeze_id, out)`; zip authorized slices, P1-C evidence, pinned strategy factory and existing financial engine. Use an audited common path with the P1-A verified mark admission. Any needed narrow internal extraction must preserve all current caller contracts and artifact projections. The worker accepts bounded verified input only. No `_run` bypass taking arbitrary unqualified marks. |
+| `runner.py`, `replay.py` | `run_development(registration_id, trial_id, acquisition_id, out)`, `evaluate_frozen(freeze_id, out)`. Build `SealedDecisionInput` records from authorized P1-C evidence, and hand independently qualified execution bars and a release-only strategy bridge to `Backtester`. Use the P1-A verified mark-admission path. Any needed narrow internal extraction must preserve current callers and artifact projections. No `_run` bypass taking arbitrary unqualified marks. |
 | `robustness.py`, `reports.py` | `plan_power(development_returns, spec)`, `infer(paired_returns, spec)`, `validate_controls(spec, synthetic_inputs)` and `publish(result, out)`. Consume aligned returns and retained replay artifacts. Publish experiment artifacts atomically with manifest last. |
 
 Proposed CLI surface uses registry IDs and a fresh output directory. Only the trusted coordinator
@@ -60,7 +66,7 @@ may offer these commands. This is syntax for review, with placeholders and pendi
 ```text
 python -m research.runner plan --registration <registration-id>
 python -m research.runner snapshot --grant <development-grant-id> --out <fresh-snapshot-directory>
-python -m research.runner run-development --registration <registration-id> --trial <trial-id> --snapshot <snapshot-id> --out <fresh-run-directory>
+python -m research.runner run-development --registration <registration-id> --trial <trial-id> --snapshot <acquisition-id> --out <fresh-run-directory>
 python -m research.runner evaluate-frozen --freeze <freeze-id> --out <fresh-run-directory>
 python -m research.runner verify --registration <registration-id> --run <run-id>
 ```
@@ -242,21 +248,54 @@ and verified before use. No second mutable source or mixed transactions in one s
 Synthetic sources implement the same bounded session contract. Extraction rollback or query
 failure discards staged output.
 
-`snapshot-manifest.json` contains format and family schema versions, snapshot ID/content digest,
-extraction UTC, source and source/schema revisions, authorization and scope pins, source
-evidence class, normalized window and watermark, family inventory, shard lengths, counts,
-min/max keys and SHA-256 digests, the coverage report digest, parent if any, and
-codec/runtime identity. Compute the content ID from canonical format/schema, source, scope,
-family order and shard descriptors/digests, excluding extraction UTC, paths and derived IDs.
-Bind the full manifest digest separately in the approved registry. Changing an input byte
-changes its bundle commitment. SHA-256 checks integrity against trusted pins. It does not
-prove who approved or sourced the evidence. No credentials, URLs with secrets or raw host
-configuration in artifacts. DB identity evidence uses the approved redacted source ID.
+### R05. Content, acquisition and manifest identities
 
-Stage in a fresh same-volume private directory, write and flush validated shards and coverage,
-validate caps and the entire inventory, then flush manifest last and atomically publish under a
-fresh ID with no overwrite. Ignore incomplete staging directories. On replay, resolve the
-owner-pinned manifest first, verify each selected shard's bounds and hash before dispatching
+| Identity | Exact commitment and role |
+| --- | --- |
+| `content_id` | SHA-256 of canonical `daevai.research.content.v1` descriptor. Include family schemas and codec version, source identity/network/schema and evidence class, normalized read footprint and watermark, market/kind dictionaries, ordered family/shard coordinates (segment, family, bucket, part), bounds, counts, byte lengths and raw shard digests. The normalized footprint includes the authorized effective data scope. Exclude grant instance ID, extraction time, runtime build, acquisition/parent ID, file path and audit ID/administrative time. An input revision, evidence-byte change, schema or scope change affects this commitment. Equal normalized bytes under the same descriptor give equal content IDs. |
+| `acquisition_id` | A unique registry-issued ID reserved before source opening for that extraction attempt. Associate requester, grant and access event, UTC start/finish, effective authorized footprint, redacted source/runtime metadata, result state and optional parent. A new source read always gets a new ID, including an identical rerun. |
+| `manifest_sha256` | SHA-256 of the exact canonical UTF-8 bytes of the complete `snapshot-manifest.json`, omitting any self-digest. It binds both identities, all content and operational fields above, artifact names/lengths/digests, embedded coverage report commitment, source and runtime revisions, authorization pin and optional exact parent reference. The trusted registry stores this digest separately. A different acquisition ID or time changes this digest even when content matches. |
+
+V1 stores independent immutable bundles under acquisition IDs. Content IDs can be indexed for
+integrity comparison and reporting. There is no byte deduplication, hard-link, content-address
+lookup or access reuse between acquisitions. Count both copies against quota. Resolve the
+exact `(acquisition_id, content_id, manifest_sha256)` and active lease before touching
+its manifest or shards. Equal content confers no grant or right to inspect the other
+acquisition's bytes, audit, lineage or access records. Integrity hashes verify against trusted
+pins. Authority comes from independently approved registry/grant records. Keep credentials,
+secret URLs and raw runtime configuration out of all artifacts.
+
+A repair creates a new acquisition and a new content commitment when normalized rows change.
+An approved child may name a parent's exact triple and a reason such as repair or re-acquisition;
+parent references never inherit access. Preserve both generations of evidence. The original
+coverage report is bound to the acquisition and content, and its artifact digest is inside the
+manifest. Subsequent coverage audits receive new registry audit IDs and cite the exact acquired
+manifest plus the audit policy. Compare coverage projections separately from discovery/check
+times. Repeated audits leave the embedded report, older audit records and snapshot intact.
+An independent registry binding attaches the initial audit to the final manifest digest,
+avoiding a circular manifest/report link.
+
+Stage in a fresh same-volume private directory. Write and flush validated shards and coverage,
+validate caps and inventory, then write and flush the manifest last. Persist the expected
+manifest digest in the publication journal before a no-clobber directory promotion under an
+exclusive per-acquisition reservation. Only the registry's committed `published` entry is
+visible to readers. Two distinct acquisitions can both publish equal content. Two workers
+claiming one acquisition ID get one publication winner. A duplicate development completion
+for an already published attempt can return the same reference after authorization and
+bounded verification against the existing pin. A frozen attempt can disclose only metadata
+authorized by its release policy on a duplicate request. It cannot reread protected payloads.
+A different manifest, corrupt bytes or unexplained directory is a
+typed integrity failure. Leave it untouched and inaccessible and log the collision. Never
+overwrite an acquisition, manifest, shard or audit, even to repair corruption.
+
+An interrupted development publication stays undiscoverable. With renewed authorization, the
+coordinator may reconcile and complete that same journaled publication only if the original,
+sealed staged/promoted bundle metadata and all pinned bytes verify under the original
+attempt identity. Discard or quarantine incomplete private staging under retention rules.
+Re-extraction uses a new acquisition ID. A crashed one-shot protected evaluation cannot
+reopen raw bytes for reconciliation or retry under that freeze. Record incomplete status
+using permitted journal metadata. On replay, resolve the owner-pinned manifest first, verify
+each selected shard's bounds and hash before dispatching
 any feature/strategy callbacks, validate row count, ordering and content in bounded passes,
 and use trusted immutable file handles or a private verified copy throughout consumption.
 Missing/corrupt input is an integrity error with no DB fallback. The registry controls access
@@ -277,9 +316,9 @@ registration. A consumed holdout cannot be used for selection or a new registrat
 | Group | Required content |
 | --- | --- |
 | Identity and authority | Experiment ID, protocol version, study question/null, stage, registered UTC, owner approval reference, independent reviewer, authorization and dataset/scope pins, evidence class, development cutoff. |
-| Replay and comparison | Source/code and dependency lock, declared 4h horizon, as-of eligibility and coverage thresholds, actual market set policy, decisions and lag, required feature mask and manifest, label/availability and terminal convention, artifact factories and exact controls, capital/risk/sizing/exits, cost scenarios and source evidence. |
+| Replay and comparison | Source/code and dependency lock, declared 4h horizon, as-of eligibility and coverage thresholds, independently pinned decision and execution projections and version/adjudication cutoff, actual market set policy, decision lag and release boundary rule, required feature mask and manifest, label/availability and terminal convention, artifact factories and exact controls, capital/risk/sizing/exits, cost scenarios and source evidence. |
 | Plan and budgets | Explicit fold boundaries and purge/embargo, optional nested development selection and calibration, search space, selection/tie rule, registered seeds, caps on candidate configurations, fits, evaluations and infrastructure retries, per-run hard limits, stopping deadline and approved retention. |
-| Inference | Fixed return endpoint and unit, economically material improvement, mandatory comparisons and family IDs, alpha and power target, block lengths and support, MDE floor and method, control generators, counts and criteria, cost and risk thresholds, missingness/coverage policy. |
+| Inference | Fixed return endpoint/units, economic thresholds, individual inferential alternatives and MDE/power targets, mandatory comparisons and family IDs, block lengths and support, outer control replication/error budgets, exact count gates and generators, cost and risk thresholds, missingness/coverage policy. Any optional joint power claim pins its own data-generating assumptions and target. |
 | Freeze and release | Separate `freeze.v1` with hashes of selected candidate, full registered rules, evaluation code, source/grant, access policy, proof of unseen period, dates, planned sample, release fields, and signed-off decision reference. Separate synthesis/frozen artifacts are allowed only as pinned data. |
 
 Registry semantics use local stdlib SQLite with foreign keys, unique IDs, atomic write
@@ -304,7 +343,7 @@ Use at least three disjoint chronological validation windows in UTC. Every fold 
 Expanding or rolling training is frozen, including which prior validation history can
 qualify for a later development fold. Group same decision timestamp across all symbols
 before membership. No cross-fold carry of replay cash, positions, pending orders or mutable
-strategy state. Warmup may feed admitted earlier bars to a fresh strategy, with no fills,
+strategy state. Warmup may feed earlier sealed decision inputs to a fresh strategy, with no fills,
 fit, use of labels, or booked returns before the trading boundary. Validation selection is
 development-only. If selection tunes against validation, use chronological inner folds or an
 explicit independent evaluation after that choice. Fit transformations and thresholds using
@@ -348,16 +387,83 @@ mask before intent generation. Distinguish optional data absence from an unavail
 input. If a market fails required shared replay coverage, the registered policy applies the
 same exclusion across arms or declares insufficient.
 
-The positive lag contract must fit the existing bar engine. Synthetic zero lag can release
-an eligible close-time intent at that same grid boundary for the engine's next-open rule.
-For a positive lag, schedule the admitted decision at the first 4h close boundary at or
-after the proved decision cutoff. Only the earlier sealed inputs and their authorized
-lagged decisions reach the strategy. The engine may fill at the open following that release
-bar, which starts at that release boundary. Record decision, release, fill and skipped
-times. Never backdate a fill to an earlier open or reselect an intent from later information.
-If a reference or strategy contract cannot be replayed with this timing and shared risk rules,
-mark it unavailable and review the adapter before accepting the comparison. Existing
-unregistered backtest/paper timing stays unchanged.
+### R01. Decision-time projection and execution/outcome projection
+
+| Projection | Inputs, version policy and allowed consumers |
+| --- | --- |
+| Decision-time | For the current candle with close `C`, use its P1-C seal at `D=C+lag`, where `0<=lag<W`. Require qualified event and consumer availability at or before that fixed cutoff. Use the P1-C same-key resolver and lifetime/generation evidence for the selected raw OHLCV version as well as the sealed features and mask. Identical eligible histories drive raw OHLC, EMA/ATR and other strategy state, eligibility, ranking, and intent generation for candidate, EMA and take-all. The cash arm uses the same clock and has no intent. Transport or extraction clocks never extend historical eligibility. |
+| Execution and outcomes | Use the same registered and pinned cutoff `A` for financial adjudication across comparable arms and costs. `A` is a fixed UTC evidence-as-of endpoint pinned with source, coverage and version policy. Within the authorized acquired data, use qualified trade, mark, funding and outcome evidence documented by `A`, with applicable family identity, attestation and revision chains. A later-corrected bar may inform realized financial replay or label accounting only when independently qualified by `A`, recorded in provenance and admitted by the frozen policy. Conflicting/unproved source versions cannot qualify. Latest-row output with no required adjudication evidence stays explicitly non-confirmatory or insufficient. P1-A mark trigger, financial sequencing and strict rate qualification, and P1-B diagnostics continue to run on this projection. Label availability is its actual evidence clock, so corrected labels cannot enter earlier fits. |
+
+The adjudication cutoff remains inside the independently authorized evidence bounds. For
+each execution key retain the one highest version in the admitted, evidenced supersession
+chain at `A`. Collapse equivalent copies by earliest proved evidence time and stable ID.
+If distinct admitted versions have no unique chain terminal or approved selection evidence,
+classify the key as conflicting. Never choose by extraction order or fill from another source.
+Preserve strict funding conflict and special-issue handling. An explicit later-adjudicated
+version remains distinguishable in provenance from the version available at the decision.
+
+At each P1-C seal, a narrow research-only observer of the **existing** selected input emits an
+immutable `SealedDecisionInput(market, close_ms, cutoff_ms, selected_bar|null, feature_snapshot,
+eligibility, evidence_ids, reason)`. It reuses the resolver's revision, lifetime and failure
+decisions. It cannot pass a different copy chosen by a separate latest-row lookup. The observer
+leaves existing feature manifests, snapshots, kernels and ordinary callers untouched. A
+separate strategy worker receives only these records, its fixed configuration, and the
+approved fit/calibration artifacts. No execution histories, current fills, PnL, release-time
+bars or outcomes can feed back into this decision path. Execution coverage discovered later
+may make the required common comparison insufficient. It cannot retroactively select the
+strategy's as-of universe or alter an emitted intent. Scope/authentication failure denies or
+aborts the affected evaluation before any unqualified payload can be consumed.
+
+Replay decision inputs in availability/seal order for each registered stream, grouping a
+same-cutoff cohort before selection. Equivalent duplicate deliveries collapse; an eligible
+explicit supersession can replace an unsealed candle. Unresolved conflict, unavailable raw
+OHLC, missing required features or unproved lifetime where required emit a named abstention.
+A gap or generation break resets that market's affected state, with fresh verified rewarm and
+no fill-forward. The EMA reference is exactly the existing implementation fed one selected
+decision bar per usable slot, with the existing initialization, ATR rules and reset behavior;
+its 1h paper configuration is untouched. Warmup runs this same sealed clock at each historic
+slot, updates only eligible state and generates no executable order, fitting input or
+outcome-dependent initialization. Missing warmup support or shared required coverage can
+make the arm or fold INSUFFICIENT. Non-finite/malformed evidence follows the applicable P1-C
+local or fatal semantics.
+
+The ordinary P1-C late-candle rule still applies. A repair proven after that candle's
+`C+lag` neither changes the sealed decision nor splices that old candle into later EMA/ATR
+state in the same stream. It can affect a later decision only if its own key is then eligible
+under the registered resolution rule, such as a **separately preregistered** later cutoff for
+that candle with the repair visible by that cutoff. The comparison is a separate stream and
+never replaces the original record. A supersession for a new current candle may qualify at
+that new candle's seal. Later corrections retained solely for outcome adjudication cannot
+rehydrate decision warmup or regenerate a past intent.
+
+**Bridge to the existing engine.** The trusted replay coordinator supplies `Backtester`
+the qualified execution projection and a release-only `Strategy.on_bar` bridge. On each
+callback its only use of the engine's bar is `(symbol, open_time_ms)` to identify the slot.
+The bridge advances a bounded causal decision cursor through complete cohorts due by that
+release and yields an immutable prevalidated `TradeIntent` planned for that symbol and slot.
+It passes no engine price object or outcome handle to the decision worker. Prevalidate the
+intent with the existing validation helper against the **selected decision trade close**;
+the EMA stop and target are derived from that close and causal ATR. Keep exact intent bytes
+and reference price. The engine subsequently applies its unchanged queue-side validation
+against the **execution release bar's trade close**, followed by its entry checks at the
+**next trade open and slipped entry**. Any disagreement produces the applicable engine
+rejection or skip. Do not reprice barriers, regenerate the intent, expose feedback, or bypass
+the engine. Later qualified outcomes can change admission to the financial portfolio or its
+ledger, while identical causal histories produce identical decision-intent bytes. The
+bridge keeps the existing financial engine and its shared risk, position limits and priority.
+
+**Release and boundary.** Use the first 4h grid close `R>=D` and never retry or move a missed
+release to a later slot. For validation `[V0,V1)`, the bridge can return an executable
+intent only when `D` belongs to the trading split and `V0+W<=R<V1`. The callback for the bar
+closing at `V0` has open `V0-W`, so the existing warmup branch discards its returned value.
+At zero lag the eligible decision at `D=V0` therefore updates state only, with
+`fold_start_warmup_only` recorded. First possible release and entry are `V0+W`. At positive
+lag, evidence for the candle closing at `V0` may seal at `V0+lag` and release at `V0+W`, if
+all decision and warmup evidence qualifies. The next executable bar opens at that release
+boundary. A release at the exclusive end has no in-scope next bar. Record decision cutoff,
+planned release, actual queue/fill or reason for suppression, and both decision and financial
+reference domains. This convention applies identically across arms. A strategy that cannot
+work within it is unavailable for that comparison.
 
 Every validation fold starts flat with the same equity and ends at its exclusive end
 timestamp. Include the normal terminal close and its fees/funding in the last period;
@@ -373,8 +479,8 @@ For each complete 4h period ending at `t` use net portfolio return
 denominator. Cash periods are retained. Duplicate, missing, contradictory interval clocks
 or nonpositive equity invalidate the affected required comparison with an explicit reason.
 No timestamp inner join that silently drops a gap. The primary endpoint is mean paired
-4h net return difference `D_t = r_candidate,t - r_control,t`, with the registered economically
-material improvement `delta > 0`, measured as a return fraction per 4h. Record both arms,
+4h net return difference `D_t = r_candidate,t - r_control,t`, measured as a return fraction
+per 4h. Record both arms,
 raw and adjusted estimates, compounding and terminal treatment by fold. Fold summaries use
 their own start capital. Aggregate matched period returns with period weighting, while
 preserving fold boundaries for resampling. Compute compounded scenario return separately
@@ -423,6 +529,16 @@ Any independently selectable claim from an extra endpoint, scenario or sensitivi
 enter the registered family before access. Sensitivities used solely as mandatory vetoes
 cannot create a success claim. [Holm procedure](https://www.ime.usp.br/~abe/lista/pdf4R8xPVzCnX.pdf#page=2)
 
+### R03. Inferential power and economic qualification
+
+| Quantity | Registered meaning |
+| --- | --- |
+| `theta_j`, `H0_j: theta_j<=0` | True mean paired net return difference for binding comparison `j` and its one-sided statistical null. Holm operates on the registered family of these comparisons. |
+| `theta_alt_j>0` | Alternative true effect fixed for planning or for an inferential known-edge control. Measure the effect on the same net endpoint and scenario. |
+| `MDE_j(n)`, `pwr_j` | Planning approximation to the alternative detectable at the registered per-comparison power. A known-edge inferential control records rejection of its designated false null after multiplicity, regardless of whether the estimated effect clears the economic threshold. |
+| `delta_j>0` | Economically material 4h return difference. PASS requires the observed estimate to meet this floor, in addition to the existing statistical and qualification gates. |
+| `P_qual(theta_vector, assumptions)` | Joint probability of satisfying all required statistical, economic, base/stressed cost, risk, support and data-quality conditions under a specified joint process. The default plan makes no numerical claim about this probability. |
+
 **Power plan.** Estimate variance and design effect from authorized development portfolio
 differences only for every binding comparison and length. With contiguous segment-mean
 detrended deviations, compute pooled autocovariances `gamma_j` using denominator total
@@ -430,16 +546,53 @@ periods; omit cross-segment products. Use
 `V = gamma_0 + 2*sum((1-j/L)*gamma_j for j=1..L-1)`,
 `V_plan = max(gamma_0, V)`. Positive finite `gamma_0,V_plan` and supported blocks are
 required. Let `n_eff = n*gamma_0/V_plan`, bounded above by `n`. With one-sided conservative
-`alpha/m` and planned power `pwr`, approximate
-`MDE = (z_(1-alpha/m) + z_pwr)*sqrt(V_plan/n)`.
-Compute required `n = ceil(V_plan*((z_(1-alpha/m)+z_pwr)/delta)^2)` and increase it to the
+`alpha/m` and planned power `pwr_j`, approximate
+`MDE_j = (z_(1-alpha/m) + z_pwr_j)*sqrt(V_plan_j/n)`.
+For planning at `theta_alt_j=delta_j`, compute required
+`n = ceil(V_plan_j*((z_(1-alpha/m)+z_pwr_j)/delta_j)^2)` and increase it to the
 strict block/support minima. Use the largest supported binding requirement, a conservative
 registered period-retention assumption, six scheduled periods per UTC day and exact half-open
 grid boundaries to compute earliest attainable end. Record both scheduled and usable counts.
 If the fixed deadline cannot support the material effect under that plan, flag underpowered
-before freeze. Register a justified conservatism and check method on synthetic injected edge
-controls. The asymptotic planning approximation cannot guarantee realized power. Holdout
-observations can invalidate support, but cannot change the approved power, cutoff or deadline.
+before freeze. The Bonferroni threshold is conservative for each binding comparison and the largest
+sample requirement is a per-comparison plan across all gates. Neither gives 80% joint power for
+six comparisons or for PASS. Register a justified conservatism and check with the inferential
+known-edge control below. Holdout observations can invalidate support, but cannot change the
+approved power, cutoff or deadline.
+
+**Independent numerical example.** With `n=100`, `V_plan=0.000225`, `m=6`, `alpha=.05`
+and `pwr=.80`, the Gaussian planning standard error is `.0015` and the conservative
+one-sided rejection threshold is `.003590969700`. The per-comparison MDE is `.004853401550`.
+With `delta=.005`, the normal illustration gives:
+
+| True effect | Pr(reject at alpha/6) | Pr(estimate ≥ .005) |
+| --- | --- | --- |
+| 0 | .008333 | .000429 |
+| .004 | .607453 | .252493 |
+| .004853401550 (MDE) | .800000 | .461072 |
+| .005 (economic floor) | .826225 | .500000 |
+| .007 | .988477 | .908789 |
+
+The columns use `Phi((theta-threshold)/SE)`, with separate thresholds and no assumption
+of independence. At the economic floor a symmetric unbiased estimate clears it about half
+the time. That single inequality bounds joint qualification from above. The figures
+illustrate the planning approximation, not measured bootstrap power.
+
+Three fixtures serve different purposes. Use an inferential synthetic alternative with
+the designated binding effect at its registered MDE and all other hypotheses frozen, using
+the complete inference family and ordinary Holm decisions. Check the threshold independently
+with fixed estimates just below, exactly at, and just above `delta_j` and valid all-arm
+evidence. For a strong full-gate fixture, supply an independently justified joint synthetic
+alternative whose weakest cost-stressed comparison has margin above the economic and
+statistical floors, with data/risk support separately proved. In the illustrative Gaussian
+family, `theta_Q=.008590969700` in each binding arm gives materiality headroom
+`z_(1-.05/6)*.0015` above `.005`. Each point-estimate gate holds with probability
+`1-.05/6`. Their intersection has a union-bound lower bound of 95% under those marginals,
+without assuming independent arms. In this toy model the statistical cutoff is below the
+materiality cutoff and the other gates are fixed by construction. The W10 full-gate test uses
+deterministic synthetic replay evidence, including failed stressed-arm and risk cases. Any
+later empirical joint power claim needs a separately registered joint generator and gate
+probability target. It does not alter the MDE or the inferential control.
 
 ## 9. Placebo controls and execution stress
 
@@ -451,19 +604,72 @@ Each control uses independently derived replication seeds and the same attempt l
 | --- | --- |
 | Random entry | Sample predeclared feasible ordered opportunities within fold/symbol/side strata, preserving intent counts, sizing rules, funding and fees. Replay with shared risk/capacity. Publish requested and realized fill frequency. Do not redraw because of realized PnL. An unsupported or mismatched frequency under the preregistered tolerance invalidates the placebo. |
 | Block-permuted labels | Permute full disjoint label time blocks jointly across all symbols inside each admitted chronological split, with a pinned tail policy and seed. Preserve within-block structure and availability masks; never exchange labels across split/cutoff. No empirical label refit on holdout. |
-| Synthetic no edge and known edge | Generate seeded autocorrelated portfolio-scale noise, shared cross-symbol shocks, realistic missingness and cash periods, then inject a predeclared controllable MDE-sized net effect under a fixed opportunity path. Exercise the same workflow and separately verify the exact injected effect with an independent oracle. |
+| Synthetic no edge and known edge | Generate seeded autocorrelated portfolio-scale noise, shared cross-symbol shocks, realistic missingness and cash periods. A null generator contains no true positive comparison. Under a separately registered alternative, inject a known net effect for each designated binding comparison under fixed opportunity/cost assumptions. Verify the injected effect independently; count only its inferential rejection after Holm. |
 
-For each null family, record total replicates, invalid/insufficient and false successes;
-count false success as any family rejection that would yield a positive claim. Proposed
-screen is at least 400 independent replications, empirical false-success rate `<= alpha`,
-and one-sided 95% exact binomial upper bound `<= alpha+0.025`. Require all scheduled
-replications to reach the registered supported-control endpoint or block confirmation.
-For injected edge require observed detection `>=` planned power (proposed 0.80) and a
-one-sided 95% exact lower bound at least planned power minus a registered Monte Carlo
-allowance (proposed ≤0.05). Use preregistered counts and binomial tail
-inversion, with no sequential search for a passing seed or replication count. A failed
-control blocks the programme pending correction and a new documented verification.
-[Exact binomial limits](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbici.htm)
+### R02. Exact Monte Carlo acceptance proposal
+
+**Owner approval required.** Protocol 12 §5A still requires that the empirical false-positive
+rate does not exceed nominal alpha. At `alpha=.05`, a well-calibrated null with 400 independent
+replications meets the literal `X<=20` rule only 55.9112% of the time. A true detection
+probability of `.80` meets the literal `Y>=320` rule 52.9873% of the time. Additional
+confidence-bound requirements cannot improve those probabilities. Propose replacing the
+empirical-rate pass/fail rule with the prespecified operating characteristics below. Continue
+to report the observed fractions and uncertainty without relabeling them as the nominal level.
+Statistical significance still uses the frozen family-wise `alpha=.05`. A finite control can
+screen against a specified degree of miscalibration. It cannot establish an exact true error rate.
+Until approval, the existing protocol remains operative and this proposal cannot authorize
+confirmation. [Proposed protocol amendment](12_RESEARCH_PREREGISTRATION_PROTOCOL.md#proposed-p1-d-placebo-amendment-awaiting-owner-approval)
+
+Each registered control scenario uses independent identically generated replicates. Time
+and cross-symbol dependence inside a replicate remain intact. For each of the three
+complete-null generators (random entries, block-permuted labels and synthetic null), count
+`X`, the number of replicates with at least one true null rejected in the registered family.
+For each of six designated binding alternative scenarios, count `Y`, the number of
+replicates in which that comparison's false null is rejected after Holm. These inferential
+events are defined before economic, stress-survival and risk approval. Run both cost
+scenarios with the full family inside each replicate, and retain the decision ledger and
+all comparable evidence. Verify the null truth or designated alternative independently
+for each generator. An invalid or incomplete replicate blocks the relevant control.
+
+| Per-control criterion | Null false-rejection rate | Known-edge detection rate |
+| --- | --- | --- |
+| Acceptable true rate | `p<=.05` | `p>=.80` at the registered inferential alternative |
+| Unacceptable true rate | `p>=.10` | `p<=.70` at that same alternative |
+| Design error bounds | Pr(block acceptable) ≤ .008 and Pr(accept unacceptable) ≤ .025 | Same |
+| Sample and exact acceptance rule | 600 valid planned replications, accept if `X<=44` | 600 valid planned replications, accept if `Y>=454` |
+| Pr(accept) at acceptable boundary | .994892952852 at .05 | .995935506035 at .80 |
+| Pr(accept) at intermediate rate | .477845218339 at .075 | .373378820701 at .75 |
+| Pr(accept) at unacceptable boundary | .014581628261 at .10 | .001192844905 at .70 |
+| Further examples | .999999965936 at .03 and .000122247796 at .12 | .000000011301 at .65 and .999999999196 at .85 |
+
+Compute the probabilities with exact binomial sums, lower tail `Pr(X<=44)` and upper
+tail `Pr(Y>=454)`. Monotonicity supplies the composite-rate bounds. At 400 replications
+the null rule would require a cutoff at least 31 to meet the acceptable-pipeline blocking
+bound and at most 28 to meet the unacceptable-pipeline acceptance bound. Thus 400 is
+inadequate for this proposed design. The nine-screen programme has a union-bound
+probability of statistically blocking an acceptable pipeline, with all replications valid, of at most
+`3*.005107047148 + 6*.004064493965 = .039708105234` under the planned marginal assumptions.
+It accepts a programme with at least one unacceptable screen with probability at most
+`.014581628261` under the proposed design, because all screens must pass. These programme
+bounds do not require independence between screens. Within each screen, fixed independent
+replicates are required for the binomial model. A different alpha, set of binding comparisons,
+acceptable/unacceptable rates or control family needs a preregistered exact design and risk
+allocation before seeds are opened. The indifference bands carry no stronger promise.
+[Binomial operating characteristics](https://www.itl.nist.gov/div898/handbook/pmc/section2/pmc232.htm)
+
+Report observed counts/fractions and both one-sided 95% exact binomial endpoints from
+tail inversion (Clopper–Pearson). At the acceptance cutoffs the null upper endpoint is
+`.093289150314` and the detection lower endpoint is `.726112166310`. These descriptive
+limits are not a second acceptance gate. `control_screen_not_met` blocks confirmation
+and requires investigation. A prespecified stronger diagnosis may be recorded when a
+one-sided lower bound for the null rate exceeds .10, or an upper bound for detection
+is below .70, using `.05/9` one-sided tail error across the named directions. Report
+the diagnosis independently of the admission decision and verify suspected causes with
+a separate oracle. Missing, invalid, interrupted or non-comparable replications yield
+`control_incomplete` and block confirmation. Preserve every planned seed, attempt,
+reason, count and bound, including unfavorable runs. No seed shopping, replacement,
+omission or opportunistic extension. A revised programme needs a new approved
+registration with retained history. [Exact binomial limits](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbici.htm)
 
 **Costs.** Run a new portfolio replay for each cost arm because fill price, sizing,
 capacity and downstream exposure can change. Base and 1.5× are binding; propose 2× as
@@ -491,6 +697,18 @@ rates. Use identical qualified windows and cost assumptions across comparable co
 | `RECORDED` | Completed synthetic or development evidence, including explicitly non-confirmatory exploratory results. Retain metrics and limitations. |
 | `PASS` / `FAIL` | Available only through a valid frozen confirmation. PASS requires all mandatory comparisons at both binding cost scenarios, family rejection and positive simultaneous lower bounds, observed effect at least the economic threshold and adequate planned/realized support, no veto, and all risk/coverage gates. FAIL records a registered risk veto on otherwise evaluable data or adverse economics (simultaneous upper bound at most zero with absolute adverse estimate at least MDE); unsupported or subdetectable effects are INSUFFICIENT. Outcomes stay gated by all registered evidence/quality controls. |
 
+R03 leaves these outcomes intact. An otherwise valid statistical rejection below economic
+materiality, missing mandatory control comparison, insufficient joint support, or a
+base-cost pass with only inconclusive stressed-cost evidence yields `INSUFFICIENT`.
+An adequately supported adverse stressed or mandatory comparison meets `FAIL` only under
+the existing simultaneous upper-bound and MDE rule. A registered risk veto on otherwise
+evaluable data can yield `FAIL` despite positive economics. A complete control screening
+run can be `RECORDED` with a failing result. Its failure or incompleteness blocks
+confirmation as insufficient control evidence. An invalid request is still `REJECTED`
+and an actual integrity, runtime or publication fault is still `ERROR`. Only a qualified
+frozen study can reach `PASS` or an economic `FAIL`. Hypothetical frozen fixtures exercise
+those transitions without changing the status of synthetic engineering evidence.
+
 Scheduled-but-unstarted, abandoned and interrupted attempt states stay visible in ledger.
 Missing authorized input is distinguished from changed/corrupt input and from verified empty,
 untraded cash. Integrity/hard-limit failures invalidate the whole attempt; an expected
@@ -501,8 +719,9 @@ no raw prices/labels/identities from undisclosed scope. Owner review applies to 
 decision. No automatic promotion.
 
 Publish a new `run-manifest.json` (research schema v1) with registration, parent, exact code
-revision and dependency hashes, config/profile and feature registry, snapshot/content/scope
-pins, fold and trial IDs with times/seeds/limits, actual evidence class and scopes, statuses
+revision and dependency hashes, config/profile and feature registry, acquired snapshot triple
+and scope pins, both replay projection commitments, fold and trial IDs with times/seeds/limits,
+actual evidence class and scopes, statuses
 and complete artifact inventory (name, bytes, hash). Existing per-replay manifest v3 and
 P1-B opt-in v1 sidecars retain schema and financial semantics. Retain admitted membership
 and exclusions, fold metrics, paired 4h equity/returns, trades and optional attribution,
@@ -515,8 +734,11 @@ isolation when base publication is still valid under the registered requirements
 Given same authorized data, config, runtime, code and seeds, independent development
 replay reproduces canonical financial projections, statistical values, membership, ordering,
 deterministic report digests and decisions. Operational envelopes (new run IDs, UTC,
-host/path, timing, attempted access) stay recorded separately and are excluded only from
-the reproducibility projection. Pin the projection schema. Compare canonical bytes on the
+host/path, acquisition ID/full manifest digest, timing, attempted access) stay recorded
+separately and are excluded only from the reproducibility projection. Exact P1-C bytes
+are comparable under the same P1-C scope and authorization binding. Across independent
+grants, retain and check both provenance envelopes and compare invariant decision/financial
+projections without equating grant-bound fingerprints. Pin the projection schema. Compare canonical bytes on the
 same pinned runtime, with explicit numerical comparison tolerances for independently written
 oracles. Cross-runtime compatibility must be measured before claiming it. Protected
 provenance verification can check authorized evidence and digests without new raw access.
@@ -534,13 +756,56 @@ workload. Fail explicitly when a compliant run cannot fit. These are proposed ga
 | Read envelope | One source connection and active cursor per export, pages at most 4,096 rows, one 30 s statement timeout and 180 s snapshot transaction/export deadline. Enforce wall time independently of per-statement timeout. Preflight market/padded bounds and deadline; no concurrent export using the same coordinator. |
 | Snapshot | At most 519 markets, 2,190 decision periods per snapshot and 4,000,000 normalized records including padding. ≤1 GiB total bundle, ≤16 MiB and 65,536 rows per shard, ≤16 KiB per record and ≤8 MiB manifest. Approved warmup ≤256 bars and funding padding ≤7 days; verify stricter source requirements before reading. Reject overflow on decoded bytes and row counts, even with a forged small descriptor. Free capacity must cover both staging and published quota; check before extraction. |
 | Coverage and replay | Audit is streaming with bounded per-market state and counters. Cap retained intervals at 250,000, with overflow a typed failure. At most 250,000 combined trade+mark bars materialized per arm (including warmup), 2 GiB RSS for the isolated worker and 180 s per arm. Test a limit-edge replay at 57 markets × 2,190 bars × two domains = 249,660 without warmup, and a larger metadata-only planning/audit workload. Scope that cannot fit a single scored joint portfolio is unsupported; never split the portfolio into independent shards for inference. |
-| Registry and inference | ≤1 MiB registration and ≤4 KiB per diagnostic example, 3–12 folds, at most 48 named family hypotheses, 3 block lengths, 999–9,999 bootstrap draws subject to the resolution check, and ≤1 billion total resampled period-column contributions per inference run. No oversized dense tensor. Cap engineering control replicates at 2,000 per control and preflight whole-programme replay budget. Actual candidate/control budgets require registration and cannot be inferred from maxima. |
-| Qualification workloads | Synthetic representative export/verify and coverage for 519 markets across 2,190 periods with two candle domains and bounded evidence, fit within 1 GiB bundle, 2 GiB RSS and 180 s export envelope. Synthetic two-domain replay at the arm cap, a 3-fold paired inference fixture with B=4,999 and six hypotheses, and a 400-replication small seeded placebo programme. Inference fixture ≤60 s and ≤512 MiB peak worker RSS. Run a timeout/overflow matrix and identical-input reprobe. Report raw timings/RSS/bytes, source/runtime, cold and warm runs, and any interruption. |
+| Registry, inference and whole programme | ≤1 MiB registration and ≤4 KiB per diagnostic example, 3–12 folds, at most 48 named hypotheses, 3 block lengths, 999–9,999 bootstrap draws subject to resolution, and ≤1 billion resampled period-column contributions per inference run. No oversized dense tensor. The hard engineering cap remains 2,000 replications per control scenario. Preflight aggregate attempts, arms, fits, inference, wall time and retained bytes under separately approved programme budgets. Actual budgets are registered below hard limits. |
+| Qualification workloads | Synthetic 519×2,190 two-domain export/verify and coverage with bounded evidence within 1 GiB bundle, 2 GiB RSS and the 180 s export envelope. A two-domain replay at the arm cap and a 3-fold, B=4,999 six-hypothesis inference fixture within 60 s and 512 MiB. R02 proposes increasing the small seeded control workload to 600 per scenario, nine scenarios or 5,400 replicates for the initial programme. Each replicate's actual arm/fold and inference work is budgeted before a run. The 2,000 per-scenario hard cap remains intact. Changes to the planned workload and aggregate compute budget require D5/D7 approval. Retain raw timings/RSS/bytes, source/runtime, cold and warm runs, and interrupted attempts. |
 
-The snapshot and per-arm caps are intentionally distinct. A complete broad coverage inventory
-can exceed the largest joint portfolio workload the legacy in-memory engine can replay.
-Record that limitation and stop at the hard cap. If measurements require changes to format
-or budget, return the failed evidence for owner approval before amending the contract.
+### R04. Full-universe replay prerequisite for P1-E
+
+Storage capacity is the authorized on-disk snapshot envelope. Coverage capacity is the
+streamed rows and persisted interval budget. A successful export or coverage audit gives
+no replay-capacity approval. One **joint replay arm** means one portfolio, fold, strategy/
+control and cost scenario with all participating markets together. Its cap is 250,000
+materialized trade plus mark candles, including warmup and any extra execution candle
+padding. Use `sum(trade_rows + mark_rows)` for admission. For identical two-domain grids
+this is `2*markets*(scored_periods + warmup_periods + candle_padding_periods)`. Funding and
+revision padding also count against their own event, snapshot, index, RSS and time
+budgets. Smaller replay row counts can still exceed those bounds.
+
+| Workload | Row-only ceiling or requirement |
+| --- | --- |
+| 519 markets × 2,190 periods × two domains | 2,273,220 candles before warmup, or 9.09288× the arm cap. |
+| Same 519-market year with 256 warmup bars in both domains | 2,538,948 candles before any additional candle padding. |
+| 2,190 scored periods | At most 57 markets without warmup (249,660 rows), or 51 markets with 256 warmup bars (249,492 rows), before other limits or padding. |
+| 519 markets simultaneously | At most 240 combined scored, warmup and candle-padding periods per domain (249,120 rows). That is 40 days without padding, or 36 days with 24 warmup periods. With 256 warmup periods the requested arm already exceeds the cap. |
+
+Full-programme capacity additionally budgets every separate fold, strategy, cost scenario
+and control evaluation, with one replay worker per coordinator and separate aggregate
+wall time, compute and retention limits. A full snapshot or a small successful arm does
+not qualify the registered programme. Validate every arm and the programme budget from
+metadata before payload reads. Reject an over-cap plan or stop on typed resource overflow.
+For example, a three-fold 5,400-replicate programme using candidate, EMA and take-all
+with two binding costs would schedule 97,200 engine fold-arm calls before optional
+sensitivity runs, even with the no-trade control supplied as a cash projection. W10's
+control matrix uses small synthetic fixtures. The aggregate work cannot be inferred from
+the per-arm and per-scenario caps and must fit a separately approved budget before execution.
+
+**Open W10 handoff.** P1-E must retain whole-universe and liquid-subset evaluation. Before
+whole-universe P1-E execution, independently qualify the full joint replay workload required
+by its registered dates, markets and padding. If fold lengths can fit but the frozen final
+whole-universe interval cannot, full P1-E execution and qualification remain blocked.
+Do not divide a portfolio into independent symbol batches, relabel a subset as the whole
+universe, or shorten a registered window after results. No replay limit is raised by
+this proposal. [Tracked plan dependency](11_RECONCILED_IMPLEMENTATION_PLAN.md#full-universe-replay-prerequisite-for-p1-e)
+
+Before approving any future scalability change, benchmark a 519×2,190 two-domain joint
+arm with registered warmup and worst authorized padding, plus repeated base/stress runs
+and the registered full fold/control workload. Measure peak worker RSS, runtime, disk/index
+bytes, retained state, throughput, timeout/overflow behavior and publication/replay
+determinism on the intended local host. Prove financial parity on fit-in-cap fixtures and
+independent joint-portfolio invariants at scale: shared cash, exposure and position caps,
+cross-symbol priority, strict funding, transaction and liquidation costs, and aligned net
+returns. Retain raw successes and failures and submit any revised limits or architecture
+for independent review and separate owner approval. No scalability work is claimed here.
 
 ## 12. Owner decisions and implementation order
 
@@ -555,12 +820,12 @@ data dependencies open.
 | Decision | Proposed approval and open choices |
 | --- | --- |
 | D1 · F07 | Approve durable snapshot-bound coverage audit over an operational inventory. Owner confirms evidence/review scope, review retention and acceptable coverage/exclusion thresholds per later experiment. |
-| D2 · F12 | Approve bounded repeatable-read extraction and canonical sharded JSON Lines, retention and quota gates, and no new dependency. Owner establishes authorized development source, trust roots and retention horizon. |
+| D2 · F12 | Approve bounded repeatable-read extraction and canonical sharded JSON Lines, separate content/acquisition/full manifest identities and non-deduplicated acquisition storage. Owner establishes quota/retention, authorized source, trust roots and retention horizon. |
 | D3 · Holdout | Approve pre-read gate, separate credentials/files, fail-closed one-shot registry, prospective feature provenance class and provenance-only review. Owner designates policy operator, access/release reviewer and separate study approval. Freeze dates, candidate and access remain unset. |
-| D4 · Replay and splits | Approve 4h, shared Backtester, lag release rule, half-open purged/embargoed folds and flat terminal convention. Justify real lag, label policy, intent cohort, expiry and eligibility per registration. Do not change the 1h paper control. |
-| D5 · Statistics | Approve paired moving-block design, family/interval adjustments, development-only power planning and placebo gates. Actual alpha, economic effect, sample, block lengths, power, prior evidence and candidate/control budgets require registration. |
+| D4 · Replay and splits | Approve 4h, sealed decision inputs separate from the execution projection, shared Backtester bridge, independent decision/financial validation references and exact first-fold release convention. Approve half-open purged/embargoed folds and flat terminal closure. Justify real lag, adjudication cutoff, label policy, intent cohort, expiry and eligibility per registration. Preserve the 1h paper control. |
+| D5 · Statistics | Approve paired moving-block design, family/interval adjustments and per-comparison development-only power beside separate economic qualification. Explicitly approve or decline the protocol 12 §5A amendment, operating-characteristic risk/rate choices, 600-replication thresholds and outer programme requirements. Actual inferential alternatives, alpha, materiality, support, block lengths and budgets require registration. |
 | D6 · Costs and qualification | Approve full-path 1.5× stress, proposed 2× sensitivity, matched controls and estimated-price disclosure. Register binding price/coverage/risk tolerances and contingencies before any experiment. |
-| D7 · Compatibility and resources | Approve caps, synthetic and authorized development engineering evidence, separate research manifest and acceptance gates. A material architecture, dependency, budget or financial behavior change requires a revised approval. |
+| D7 · Compatibility and resources | Approve unchanged hard caps, the proposed 600×9 control workload and its separate preflight aggregate budget, and the open whole-universe P1-E scalability prerequisite. Approve synthetic/authorized development engineering evidence and separate manifest and acceptance gates. Future scalability design/resource changes require separate approval with benchmark and parity evidence. |
 
 After independent review and explicit owner approval, pin this specification and the baseline.
 Retain independent oracles and failing assertions first. Implement registry/access and bounded

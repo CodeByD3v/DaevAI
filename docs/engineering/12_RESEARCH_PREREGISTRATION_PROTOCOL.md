@@ -91,6 +91,37 @@ These are design requirements for the P1-D runner and for each registration. The
 
 **Dependencies for a valid prospective interval.** Candles must be verified `COMPLETE` (P0-A) and settled funding history must exist (P0-C) for that interval; otherwise delay the freeze or report INSUFFICIENT. Forward paper evaluation of a candidate needs an account isolated from the 1h EMA control (see 11 §5).
 
+### Proposed P1-D placebo amendment (awaiting owner approval)
+
+Review finding R02 concerns the three acceptance and failure sentences in §5A beginning
+“Over a registered number of replications”. At the nominal .05 false-positive rate, a 400-replication exact
+binomial screen requiring the empirical rate to be at most .05 accepts a correctly calibrated
+generator about 55.9% of the time. Requiring an observed detection rate of .80 at true power
+.80 accepts about 53.0%. These empirical checks confound sampling noise with pipeline failure.
+The existing §5A policy remains in force pending explicit owner approval.
+
+Proposed replacement for those three sentences:
+
+> Before any confirmatory access, preregister fixed independent control replications, acceptable
+> and unacceptable true error and detection rates, limits on rejecting acceptable and accepting
+> unacceptable controls, and deterministic acceptance counts derived from exact binomial
+> operating characteristics or another justified design. Report observed rates and confidence
+> bounds. The nominal family-wise alpha still governs statistical inference. Count family
+> false rejections in complete-null controls and test detection of a known MDE-sized alternative
+> by rejection of its designated false null after multiplicity adjustment. Evaluate economic and
+> full qualification gates separately. Missing, invalid or interrupted replicates block
+> confirmation. An unsuccessful screen also blocks confirmation pending investigation.
+> Distinguish sampling uncertainty from an independently reproduced pipeline defect.
+> Keep all attempts and seeds, and forbid post-result changes or replacements.
+
+Under the proposed initial design an observed null rejection fraction above .05 may pass
+the control screen. At 600 replications, the accepted cutoff is 44 false rejections and
+the chance of passing at a true .10 rate is about 1.46%. This screen limits acceptance of
+a specified unacceptable rate. It does not certify exact .05 calibration. The proposed
+alternative screen requires at least 454 designated detections in 600. Counts, risk bands,
+programme budgets and the distinction between failed screening and supported systematic
+miscalibration are specified for review. [P1-D exact control plan](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md#r02-exact-monte-carlo-acceptance-proposal)
+
 ## 6. Capital-time as a conditional allocation challenger
 
 Primary objective is net portfolio economics at matched risk/capital, not speed of turnover. Positive expected net edge and independent risk gates are mandatory for model-driven entries. Use the canonical ratio in engineering/08 §6.1 only in approved E06 experiments; actual profit per margin-hour can be a diagnostic before a duration model exists. Compare a frozen simpler expected-return/net-utility rank against the challenger on the same candidate cohort, deadlines, costs, leverage, reservation and risk constraints. Register denominator support, uncertainty and invalid-estimate policy; tiny or poorly supported durations can amplify estimation error. Do not choose a duration floor on holdout results. Use paired portfolio replay and dependence-aware incremental inference, include unfilled/cancelled reservations and cash periods, test cost/duration sensitivity, concentration and turnover. Require positive incremental net portfolio performance under stress and no risk-limit violation. More efficient capital use without economic improvement is not sufficient.
