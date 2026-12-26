@@ -442,5 +442,32 @@ head. This follow-up retains its own minimized fixture and seeded comparisons.
 
 The disposable cluster was stopped after verification. [Full verification transcript](evidence/p1c_r03f_verification.txt)
 
-The unchanged seven-workload resource verification is in progress at the pinned source. The PR
-remains open and draft pending the resource result, independent final review and owner approval.
+### R03-F resource verification
+
+On 2026-12-26 the unchanged matrix passed all seven workloads at `6e8f013`. It used
+CPython 3.11.9 on Windows build 26300 with an AMD64 Family 25 Model 116 processor and 16
+logical CPUs. A process-local wake request kept the host awake for the serial run.
+The harness retained all 126 workers, one warmup and five scored repeats per workload and path,
+with fixture seed 20261221 and the established rotated order. [Complete raw matrix](evidence/p1c_r03f_resource_matrix.json)
+
+```powershell
+python -B -m tools.benchmark_p1c --out p1c-r03f-resource-matrix --shapes representative stress small cap scale_1x scale_2x long
+```
+
+| Workload | Measured result |
+| --- | --- |
+| Representative | Median compute 17,696 decisions/s against 12,000 and encoding 8,875 decisions/s against 6,000. Incremental p95/p99 100/164 μs against 250/1,000 μs. Peak RSS uplift 7.44 MiB against 64 MiB. Median timestamp-batch total 70.88 s and median worker p95/p99 45/67 ms. |
+| Stress | Median compute 16,558 decisions/s against 12,000 and encoding 8,528 decisions/s against 6,000. Incremental p95/p99 99/152 μs against 250/1,000 μs. Peak RSS uplift 11.89 MiB against 96 MiB. Median timestamp-batch total 116.04 s and median worker p95/p99 75/108 ms. |
+| Small | Median compute 0.520 s against 0.90 s. |
+| Key and parameter cap | Maximum 26,678 retained bytes per active key against 64 KiB, with 2,000 keys and 256-bar parameters. |
+| Scale 1× and 2× | From 400 to 800 keys, median compute grew 2.19× against 2.50× and driver-adjusted retained heap grew 1.98× against 2.25×. |
+| Long history | Maximum retained heap growth of 3,676 bytes against 1 MiB from 10,000 to 100,000 decisions per key. Peak RSS uplift was 0 MiB against 16 MiB. Median incremental worker time was 75.74 s. |
+
+Every worker preserved its input and decision counts from the R03-E matrix. Representative,
+stress and small encoding workers also produced the same canonical stream digests. The complete
+R03-F run finished on its first attempt. Earlier interrupted and failed resource attempts remain
+in the R03-C/D and R03-E records.
+
+The conflict and partition fixtures exercise repeated attestation evidence. The resource matrix
+measures the approved synthetic workloads on this host. P1-C remains open and draft pending
+independent final review and explicit owner merge approval.

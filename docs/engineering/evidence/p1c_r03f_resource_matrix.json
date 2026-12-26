@@ -1,0 +1,2240 @@
+{
+  "revision": "6e8f01368b36d6ed8e32c66442d7807e8deb247b",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+  "cpu": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
+  "logical_cpus": 16,
+  "seed": 20261221,
+  "repeats": 5,
+  "shapes": {
+    "representative": {
+      "workload": [
+        519,
+        2190,
+        "4h"
+      ],
+      "warmups": {
+        "driver": {
+          "decisions": 1136610,
+          "retained_bytes": null,
+          "seconds": 8.842232900031377,
+          "setup_seconds": 0.0024033000227063894,
+          "decisions_per_second": 128543.32303280168,
+          "records_read": 1220169,
+          "peak_rss_mib": 34.8046875
+        },
+        "compute": {
+          "decisions": 1136610,
+          "seconds": 73.17802150000352,
+          "setup_seconds": 0.002909199974965304,
+          "decisions_per_second": 15532.122578634424,
+          "records_read": 1220169,
+          "peak_rss_mib": 42.38671875
+        },
+        "encoded": {
+          "decisions": 1136610,
+          "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+          "seconds": 126.75479140004609,
+          "setup_seconds": 0.002446400001645088,
+          "decisions_per_second": 8966.998307880824,
+          "records_read": 1220169,
+          "peak_rss_mib": 42.52734375
+        },
+        "incremental": {
+          "decisions": 1136610,
+          "p95_us": 96,
+          "p99_us": 154,
+          "timestamp_batch_seconds": 68.971616,
+          "timestamp_batch_p95_ms": 44,
+          "timestamp_batch_p99_ms": 64,
+          "retained_bytes": null,
+          "max_retained_key_bytes": null,
+          "state_samples_bytes": {},
+          "seconds": 69.0198768999544,
+          "setup_seconds": 0.002183700038585812,
+          "decisions_per_second": 16467.864781149023,
+          "records_read": 1220169,
+          "peak_rss_mib": 42.40625
+        }
+      },
+      "samples": {
+        "driver": [
+          {
+            "decisions": 1136610,
+            "retained_bytes": null,
+            "seconds": 8.813968000002205,
+            "setup_seconds": 0.003944199997931719,
+            "decisions_per_second": 128955.53966155942,
+            "records_read": 1220169,
+            "peak_rss_mib": 34.89453125
+          },
+          {
+            "decisions": 1136610,
+            "retained_bytes": null,
+            "seconds": 8.84372170001734,
+            "setup_seconds": 0.0022042999626137316,
+            "decisions_per_second": 128521.68335394039,
+            "records_read": 1220169,
+            "peak_rss_mib": 35.1328125
+          },
+          {
+            "decisions": 1136610,
+            "retained_bytes": null,
+            "seconds": 9.00739220000105,
+            "setup_seconds": 0.0024905999889597297,
+            "decisions_per_second": 126186.35613533821,
+            "records_read": 1220169,
+            "peak_rss_mib": 34.9375
+          },
+          {
+            "decisions": 1136610,
+            "retained_bytes": null,
+            "seconds": 8.929936299973633,
+            "setup_seconds": 0.0023981999838724732,
+            "decisions_per_second": 127280.86313486424,
+            "records_read": 1220169,
+            "peak_rss_mib": 34.578125
+          },
+          {
+            "decisions": 1136610,
+            "retained_bytes": null,
+            "seconds": 12.304241100035142,
+            "setup_seconds": 0.003370499995071441,
+            "decisions_per_second": 92375.46556176909,
+            "records_read": 1220169,
+            "peak_rss_mib": 34.80859375
+          }
+        ],
+        "compute": [
+          {
+            "decisions": 1136610,
+            "seconds": 64.2299350000103,
+            "setup_seconds": 0.0026362999924458563,
+            "decisions_per_second": 17695.95438637479,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.16796875
+          },
+          {
+            "decisions": 1136610,
+            "seconds": 65.6782349999994,
+            "setup_seconds": 0.002494499960448593,
+            "decisions_per_second": 17305.733017947427,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.3359375
+          },
+          {
+            "decisions": 1136610,
+            "seconds": 63.3545618999633,
+            "setup_seconds": 0.0025565000250935555,
+            "decisions_per_second": 17940.46025911606,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.19921875
+          },
+          {
+            "decisions": 1136610,
+            "seconds": 63.631706000014674,
+            "setup_seconds": 0.0036751999869011343,
+            "decisions_per_second": 17862.321654549665,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.0625
+          },
+          {
+            "decisions": 1136610,
+            "seconds": 65.1553358999663,
+            "setup_seconds": 0.0023997999960556626,
+            "decisions_per_second": 17444.618837435657,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.33984375
+          }
+        ],
+        "encoded": [
+          {
+            "decisions": 1136610,
+            "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+            "seconds": 129.8954853999894,
+            "setup_seconds": 0.0022929999977350235,
+            "decisions_per_second": 8750.1886343472,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.2734375
+          },
+          {
+            "decisions": 1136610,
+            "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+            "seconds": 128.0653935999726,
+            "setup_seconds": 0.002418800024315715,
+            "decisions_per_second": 8875.231380230132,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.43359375
+          },
+          {
+            "decisions": 1136610,
+            "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+            "seconds": 126.38072270003613,
+            "setup_seconds": 0.0023186999605968595,
+            "decisions_per_second": 8993.539328760897,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.5703125
+          },
+          {
+            "decisions": 1136610,
+            "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+            "seconds": 126.12387559999479,
+            "setup_seconds": 0.00285210000583902,
+            "decisions_per_second": 9011.854374066244,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.34765625
+          },
+          {
+            "decisions": 1136610,
+            "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+            "seconds": 158.1636245000409,
+            "setup_seconds": 0.0036054999800398946,
+            "decisions_per_second": 7186.292066793816,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.2890625
+          }
+        ],
+        "incremental": [
+          {
+            "decisions": 1136610,
+            "p95_us": 99,
+            "p99_us": 154,
+            "timestamp_batch_seconds": 70.7787339,
+            "timestamp_batch_p95_ms": 44,
+            "timestamp_batch_p99_ms": 66,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 70.83188439998776,
+            "setup_seconds": 0.0029810999985784292,
+            "decisions_per_second": 16046.587064965852,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.359375
+          },
+          {
+            "decisions": 1136610,
+            "p95_us": 97,
+            "p99_us": 152,
+            "timestamp_batch_seconds": 69.6730559,
+            "timestamp_batch_p95_ms": 45,
+            "timestamp_batch_p99_ms": 65,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 69.72035890002735,
+            "setup_seconds": 0.00230529997497797,
+            "decisions_per_second": 16302.411776591616,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.33984375
+          },
+          {
+            "decisions": 1136610,
+            "p95_us": 100,
+            "p99_us": 164,
+            "timestamp_batch_seconds": 70.8807575,
+            "timestamp_batch_p95_ms": 45,
+            "timestamp_batch_p99_ms": 67,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 70.92921679996653,
+            "setup_seconds": 0.002780799986794591,
+            "decisions_per_second": 16024.567185134018,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.0546875
+          },
+          {
+            "decisions": 1136610,
+            "p95_us": 110,
+            "p99_us": 184,
+            "timestamp_batch_seconds": 75.6998304,
+            "timestamp_batch_p95_ms": 58,
+            "timestamp_batch_p99_ms": 79,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 75.74959289998515,
+            "setup_seconds": 0.003035400004591793,
+            "decisions_per_second": 15004.833115086258,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.02734375
+          },
+          {
+            "decisions": 1136610,
+            "p95_us": 126,
+            "p99_us": 206,
+            "timestamp_batch_seconds": 89.5863514,
+            "timestamp_batch_p95_ms": 64,
+            "timestamp_batch_p99_ms": 91,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 89.64659399999073,
+            "setup_seconds": 0.0032113000052049756,
+            "decisions_per_second": 12678.786212447932,
+            "records_read": 1220169,
+            "peak_rss_mib": 42.375
+          }
+        ]
+      },
+      "order": [
+        [
+          0,
+          "driver"
+        ],
+        [
+          0,
+          "compute"
+        ],
+        [
+          0,
+          "encoded"
+        ],
+        [
+          0,
+          "incremental"
+        ],
+        [
+          1,
+          "compute"
+        ],
+        [
+          1,
+          "encoded"
+        ],
+        [
+          1,
+          "incremental"
+        ],
+        [
+          1,
+          "driver"
+        ],
+        [
+          2,
+          "encoded"
+        ],
+        [
+          2,
+          "incremental"
+        ],
+        [
+          2,
+          "driver"
+        ],
+        [
+          2,
+          "compute"
+        ],
+        [
+          3,
+          "incremental"
+        ],
+        [
+          3,
+          "driver"
+        ],
+        [
+          3,
+          "compute"
+        ],
+        [
+          3,
+          "encoded"
+        ],
+        [
+          4,
+          "driver"
+        ],
+        [
+          4,
+          "compute"
+        ],
+        [
+          4,
+          "encoded"
+        ],
+        [
+          4,
+          "incremental"
+        ],
+        [
+          5,
+          "compute"
+        ],
+        [
+          5,
+          "encoded"
+        ],
+        [
+          5,
+          "incremental"
+        ],
+        [
+          5,
+          "driver"
+        ]
+      ],
+      "checks": {
+        "compute_rate": true,
+        "encoded_rate": true,
+        "p95_latency": true,
+        "p99_latency": true,
+        "rss_uplift": true,
+        "deterministic_bytes": true,
+        "same_inputs": true
+      },
+      "median_seconds": {
+        "driver": 8.929936299973633,
+        "compute": 64.2299350000103,
+        "encoded": 128.0653935999726,
+        "incremental": 70.92921679996653
+      },
+      "median_rates": {
+        "driver": 127280.86313486424,
+        "compute": 17695.95438637479,
+        "encoded": 8875.231380230132,
+        "incremental": 16024.567185134018
+      },
+      "max_rss_mib": {
+        "driver": 35.1328125,
+        "compute": 42.33984375,
+        "encoded": 42.5703125,
+        "incremental": 42.375
+      },
+      "median_p95_us": 100,
+      "median_p99_us": 164,
+      "rss_uplift_mib": 7.4375
+    },
+    "stress": {
+      "workload": [
+        817,
+        2190,
+        "4h"
+      ],
+      "warmups": {
+        "driver": {
+          "decisions": 1789230,
+          "retained_bytes": null,
+          "seconds": 19.322187599958852,
+          "setup_seconds": 0.005201500025577843,
+          "decisions_per_second": 92599.76339344776,
+          "records_read": 1920767,
+          "peak_rss_mib": 35.32421875
+        },
+        "compute": {
+          "decisions": 1789230,
+          "seconds": 121.37832140002865,
+          "setup_seconds": 0.005420499946922064,
+          "decisions_per_second": 14740.93544351469,
+          "records_read": 1920767,
+          "peak_rss_mib": 47.36328125
+        },
+        "encoded": {
+          "decisions": 1789230,
+          "stream_sha256": "01b34ea322bc74396a257e23f3cc6184c7163cc85a9a7b63a6fa116facf6a2b3",
+          "seconds": 223.4080892999773,
+          "setup_seconds": 0.004700399993453175,
+          "decisions_per_second": 8008.796841718398,
+          "records_read": 1920767,
+          "peak_rss_mib": 47.88671875
+        },
+        "incremental": {
+          "decisions": 1789230,
+          "p95_us": 99,
+          "p99_us": 154,
+          "timestamp_batch_seconds": 115.55762,
+          "timestamp_batch_p95_ms": 73,
+          "timestamp_batch_p99_ms": 106,
+          "retained_bytes": null,
+          "max_retained_key_bytes": null,
+          "state_samples_bytes": {},
+          "seconds": 115.62249619996874,
+          "setup_seconds": 0.003714699996635318,
+          "decisions_per_second": 15474.75671953607,
+          "records_read": 1920767,
+          "peak_rss_mib": 47.0703125
+        }
+      },
+      "samples": {
+        "driver": [
+          {
+            "decisions": 1789230,
+            "retained_bytes": null,
+            "seconds": 15.140102099976502,
+            "setup_seconds": 0.003487100009806454,
+            "decisions_per_second": 118178.19907586864,
+            "records_read": 1920767,
+            "peak_rss_mib": 35.765625
+          },
+          {
+            "decisions": 1789230,
+            "retained_bytes": null,
+            "seconds": 13.861192000040319,
+            "setup_seconds": 0.003945100004784763,
+            "decisions_per_second": 129081.97217056048,
+            "records_read": 1920767,
+            "peak_rss_mib": 35.42578125
+          },
+          {
+            "decisions": 1789230,
+            "retained_bytes": null,
+            "seconds": 14.260448100045323,
+            "setup_seconds": 0.0043601999641396105,
+            "decisions_per_second": 125468.0068569734,
+            "records_read": 1920767,
+            "peak_rss_mib": 35.94140625
+          },
+          {
+            "decisions": 1789230,
+            "retained_bytes": null,
+            "seconds": 14.509035099996254,
+            "setup_seconds": 0.0035975000355392694,
+            "decisions_per_second": 123318.3314857693,
+            "records_read": 1920767,
+            "peak_rss_mib": 35.43359375
+          },
+          {
+            "decisions": 1789230,
+            "retained_bytes": null,
+            "seconds": 14.025554099993315,
+            "setup_seconds": 0.005498000013176352,
+            "decisions_per_second": 127569.29154056401,
+            "records_read": 1920767,
+            "peak_rss_mib": 35.609375
+          }
+        ],
+        "compute": [
+          {
+            "decisions": 1789230,
+            "seconds": 112.13806569995359,
+            "setup_seconds": 0.0035837000468745828,
+            "decisions_per_second": 15955.598920240163,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.58203125
+          },
+          {
+            "decisions": 1789230,
+            "seconds": 108.34728899999755,
+            "setup_seconds": 0.0036569999647326767,
+            "decisions_per_second": 16513.841892251134,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.48046875
+          },
+          {
+            "decisions": 1789230,
+            "seconds": 108.05999929999234,
+            "setup_seconds": 0.0035538000520318747,
+            "decisions_per_second": 16557.7458040954,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.36328125
+          },
+          {
+            "decisions": 1789230,
+            "seconds": 106.63836609997088,
+            "setup_seconds": 0.0035192000214010477,
+            "decisions_per_second": 16778.48288037947,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.26171875
+          },
+          {
+            "decisions": 1789230,
+            "seconds": 106.61906629998703,
+            "setup_seconds": 0.0037869999650865793,
+            "decisions_per_second": 16781.520061015744,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.41015625
+          }
+        ],
+        "encoded": [
+          {
+            "decisions": 1789230,
+            "stream_sha256": "01b34ea322bc74396a257e23f3cc6184c7163cc85a9a7b63a6fa116facf6a2b3",
+            "seconds": 212.05390920001082,
+            "setup_seconds": 0.004091300012078136,
+            "decisions_per_second": 8437.61856006335,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.83203125
+          },
+          {
+            "decisions": 1789230,
+            "stream_sha256": "01b34ea322bc74396a257e23f3cc6184c7163cc85a9a7b63a6fa116facf6a2b3",
+            "seconds": 210.8754722000449,
+            "setup_seconds": 0.0035867999540641904,
+            "decisions_per_second": 8484.770567829079,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.69921875
+          },
+          {
+            "decisions": 1789230,
+            "stream_sha256": "01b34ea322bc74396a257e23f3cc6184c7163cc85a9a7b63a6fa116facf6a2b3",
+            "seconds": 207.67815960000735,
+            "setup_seconds": 0.004552000027615577,
+            "decisions_per_second": 8615.39799585135,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.68359375
+          },
+          {
+            "decisions": 1789230,
+            "stream_sha256": "01b34ea322bc74396a257e23f3cc6184c7163cc85a9a7b63a6fa116facf6a2b3",
+            "seconds": 209.79489839996677,
+            "setup_seconds": 0.0035780000034719706,
+            "decisions_per_second": 8528.472396830615,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.640625
+          },
+          {
+            "decisions": 1789230,
+            "stream_sha256": "01b34ea322bc74396a257e23f3cc6184c7163cc85a9a7b63a6fa116facf6a2b3",
+            "seconds": 207.4641834999784,
+            "setup_seconds": 0.00422699999762699,
+            "decisions_per_second": 8624.283815235927,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.75390625
+          }
+        ],
+        "incremental": [
+          {
+            "decisions": 1789230,
+            "p95_us": 103,
+            "p99_us": 165,
+            "timestamp_batch_seconds": 118.6642806,
+            "timestamp_batch_p95_ms": 75,
+            "timestamp_batch_p99_ms": 111,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 118.72854849998839,
+            "setup_seconds": 0.003770899958908558,
+            "decisions_per_second": 15069.922294217005,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.2109375
+          },
+          {
+            "decisions": 1789230,
+            "p95_us": 102,
+            "p99_us": 160,
+            "timestamp_batch_seconds": 120.8138146,
+            "timestamp_batch_p95_ms": 81,
+            "timestamp_batch_p99_ms": 110,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 120.88535130000673,
+            "setup_seconds": 0.004370599985122681,
+            "decisions_per_second": 14801.04893403987,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.5234375
+          },
+          {
+            "decisions": 1789230,
+            "p95_us": 99,
+            "p99_us": 152,
+            "timestamp_batch_seconds": 116.0400213,
+            "timestamp_batch_p95_ms": 75,
+            "timestamp_batch_p99_ms": 107,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 116.10681059997296,
+            "setup_seconds": 0.0035083999973721802,
+            "decisions_per_second": 15410.207125269331,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.3671875
+          },
+          {
+            "decisions": 1789230,
+            "p95_us": 99,
+            "p99_us": 151,
+            "timestamp_batch_seconds": 115.6148296,
+            "timestamp_batch_p95_ms": 73,
+            "timestamp_batch_p99_ms": 108,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 115.68874509999296,
+            "setup_seconds": 0.004765300021972507,
+            "decisions_per_second": 15465.895134859657,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.48046875
+          },
+          {
+            "decisions": 1789230,
+            "p95_us": 98,
+            "p99_us": 151,
+            "timestamp_batch_seconds": 113.462942,
+            "timestamp_batch_p95_ms": 72,
+            "timestamp_batch_p99_ms": 105,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 113.53155380004318,
+            "setup_seconds": 0.005628000013530254,
+            "decisions_per_second": 15759.759644893713,
+            "records_read": 1920767,
+            "peak_rss_mib": 47.33203125
+          }
+        ]
+      },
+      "order": [
+        [
+          0,
+          "driver"
+        ],
+        [
+          0,
+          "compute"
+        ],
+        [
+          0,
+          "encoded"
+        ],
+        [
+          0,
+          "incremental"
+        ],
+        [
+          1,
+          "compute"
+        ],
+        [
+          1,
+          "encoded"
+        ],
+        [
+          1,
+          "incremental"
+        ],
+        [
+          1,
+          "driver"
+        ],
+        [
+          2,
+          "encoded"
+        ],
+        [
+          2,
+          "incremental"
+        ],
+        [
+          2,
+          "driver"
+        ],
+        [
+          2,
+          "compute"
+        ],
+        [
+          3,
+          "incremental"
+        ],
+        [
+          3,
+          "driver"
+        ],
+        [
+          3,
+          "compute"
+        ],
+        [
+          3,
+          "encoded"
+        ],
+        [
+          4,
+          "driver"
+        ],
+        [
+          4,
+          "compute"
+        ],
+        [
+          4,
+          "encoded"
+        ],
+        [
+          4,
+          "incremental"
+        ],
+        [
+          5,
+          "compute"
+        ],
+        [
+          5,
+          "encoded"
+        ],
+        [
+          5,
+          "incremental"
+        ],
+        [
+          5,
+          "driver"
+        ]
+      ],
+      "checks": {
+        "compute_rate": true,
+        "encoded_rate": true,
+        "p95_latency": true,
+        "p99_latency": true,
+        "rss_uplift": true,
+        "deterministic_bytes": true,
+        "same_inputs": true
+      },
+      "median_seconds": {
+        "driver": 14.260448100045323,
+        "compute": 108.05999929999234,
+        "encoded": 209.79489839996677,
+        "incremental": 116.10681059997296
+      },
+      "median_rates": {
+        "driver": 125468.0068569734,
+        "compute": 16557.7458040954,
+        "encoded": 8528.472396830615,
+        "incremental": 15410.207125269331
+      },
+      "max_rss_mib": {
+        "driver": 35.94140625,
+        "compute": 47.58203125,
+        "encoded": 47.83203125,
+        "incremental": 47.5234375
+      },
+      "median_p95_us": 99,
+      "median_p99_us": 152,
+      "rss_uplift_mib": 11.890625
+    },
+    "small": {
+      "workload": [
+        15,
+        720,
+        "1h"
+      ],
+      "warmups": {
+        "driver": {
+          "decisions": 10800,
+          "retained_bytes": null,
+          "seconds": 0.0844550000037998,
+          "setup_seconds": 0.00028440001187846065,
+          "decisions_per_second": 127878.75199235199,
+          "records_read": 11610,
+          "peak_rss_mib": 34.62890625
+        },
+        "compute": {
+          "decisions": 10800,
+          "seconds": 0.5073199000325985,
+          "setup_seconds": 0.0002457999507896602,
+          "decisions_per_second": 21288.342915990543,
+          "records_read": 11610,
+          "peak_rss_mib": 34.53515625
+        },
+        "encoded": {
+          "decisions": 10800,
+          "stream_sha256": "a9d9ff412e543e610557d513be851daae05595ae2aba1fd88726dabec127a2d6",
+          "seconds": 1.1005549000110477,
+          "setup_seconds": 0.00022159999934956431,
+          "decisions_per_second": 9813.231488853111,
+          "records_read": 11610,
+          "peak_rss_mib": 34.68359375
+        },
+        "incremental": {
+          "decisions": 10800,
+          "p95_us": 88,
+          "p99_us": 133,
+          "timestamp_batch_seconds": 0.5490635,
+          "timestamp_batch_p95_ms": 2,
+          "timestamp_batch_p99_ms": 2,
+          "retained_bytes": null,
+          "max_retained_key_bytes": null,
+          "state_samples_bytes": {},
+          "seconds": 0.5542935999692418,
+          "setup_seconds": 0.0002862000255845487,
+          "decisions_per_second": 19484.25888482079,
+          "records_read": 11610,
+          "peak_rss_mib": 34.75390625
+        }
+      },
+      "samples": {
+        "driver": [
+          {
+            "decisions": 10800,
+            "retained_bytes": null,
+            "seconds": 0.07526670000515878,
+            "setup_seconds": 0.00022119999630376697,
+            "decisions_per_second": 143489.75043757423,
+            "records_read": 11610,
+            "peak_rss_mib": 34.50390625
+          },
+          {
+            "decisions": 10800,
+            "retained_bytes": null,
+            "seconds": 0.07530430000042543,
+            "setup_seconds": 0.00021329999435693026,
+            "decisions_per_second": 143418.10494140422,
+            "records_read": 11610,
+            "peak_rss_mib": 34.84765625
+          },
+          {
+            "decisions": 10800,
+            "retained_bytes": null,
+            "seconds": 0.07491869997465983,
+            "setup_seconds": 0.0002125999890267849,
+            "decisions_per_second": 144156.26544044336,
+            "records_read": 11610,
+            "peak_rss_mib": 34.44921875
+          },
+          {
+            "decisions": 10800,
+            "retained_bytes": null,
+            "seconds": 0.07259830000111833,
+            "setup_seconds": 0.00020940002286806703,
+            "decisions_per_second": 148763.81402641154,
+            "records_read": 11610,
+            "peak_rss_mib": 34.73046875
+          },
+          {
+            "decisions": 10800,
+            "retained_bytes": null,
+            "seconds": 0.07923820003634319,
+            "setup_seconds": 0.00021129997912794352,
+            "decisions_per_second": 136297.89665901673,
+            "records_read": 11610,
+            "peak_rss_mib": 34.78515625
+          }
+        ],
+        "compute": [
+          {
+            "decisions": 10800,
+            "seconds": 0.5197430999833159,
+            "setup_seconds": 0.00027269998099654913,
+            "decisions_per_second": 20779.496640449266,
+            "records_read": 11610,
+            "peak_rss_mib": 34.68359375
+          },
+          {
+            "decisions": 10800,
+            "seconds": 0.5184121999773197,
+            "setup_seconds": 0.00022530002752318978,
+            "decisions_per_second": 20832.843055145106,
+            "records_read": 11610,
+            "peak_rss_mib": 34.73046875
+          },
+          {
+            "decisions": 10800,
+            "seconds": 0.5152790999854915,
+            "setup_seconds": 0.00021000002743676305,
+            "decisions_per_second": 20959.5149508375,
+            "records_read": 11610,
+            "peak_rss_mib": 34.6171875
+          },
+          {
+            "decisions": 10800,
+            "seconds": 0.5486004000413232,
+            "setup_seconds": 0.00021100003505125642,
+            "decisions_per_second": 19686.460307332065,
+            "records_read": 11610,
+            "peak_rss_mib": 34.78515625
+          },
+          {
+            "decisions": 10800,
+            "seconds": 0.5291399000561796,
+            "setup_seconds": 0.00027430005138739944,
+            "decisions_per_second": 20410.481233513758,
+            "records_read": 11610,
+            "peak_rss_mib": 34.84765625
+          }
+        ],
+        "encoded": [
+          {
+            "decisions": 10800,
+            "stream_sha256": "a9d9ff412e543e610557d513be851daae05595ae2aba1fd88726dabec127a2d6",
+            "seconds": 1.1460219000000507,
+            "setup_seconds": 0.0002808000426739454,
+            "decisions_per_second": 9423.903679327177,
+            "records_read": 11610,
+            "peak_rss_mib": 34.5546875
+          },
+          {
+            "decisions": 10800,
+            "stream_sha256": "a9d9ff412e543e610557d513be851daae05595ae2aba1fd88726dabec127a2d6",
+            "seconds": 1.1241654999903403,
+            "setup_seconds": 0.00022029998945072293,
+            "decisions_per_second": 9607.12635291939,
+            "records_read": 11610,
+            "peak_rss_mib": 34.62890625
+          },
+          {
+            "decisions": 10800,
+            "stream_sha256": "a9d9ff412e543e610557d513be851daae05595ae2aba1fd88726dabec127a2d6",
+            "seconds": 1.1341490999911912,
+            "setup_seconds": 0.00023369997506961226,
+            "decisions_per_second": 9522.557483918015,
+            "records_read": 11610,
+            "peak_rss_mib": 34.4453125
+          },
+          {
+            "decisions": 10800,
+            "stream_sha256": "a9d9ff412e543e610557d513be851daae05595ae2aba1fd88726dabec127a2d6",
+            "seconds": 1.0843903999775648,
+            "setup_seconds": 0.0002136999974027276,
+            "decisions_per_second": 9959.51273657849,
+            "records_read": 11610,
+            "peak_rss_mib": 34.609375
+          },
+          {
+            "decisions": 10800,
+            "stream_sha256": "a9d9ff412e543e610557d513be851daae05595ae2aba1fd88726dabec127a2d6",
+            "seconds": 1.1374761000042781,
+            "setup_seconds": 0.0002836999483406544,
+            "decisions_per_second": 9494.704987611942,
+            "records_read": 11610,
+            "peak_rss_mib": 34.83203125
+          }
+        ],
+        "incremental": [
+          {
+            "decisions": 10800,
+            "p95_us": 88,
+            "p99_us": 132,
+            "timestamp_batch_seconds": 0.5539043,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 0.5585329000023194,
+            "setup_seconds": 0.00020950002362951636,
+            "decisions_per_second": 19336.37212768514,
+            "records_read": 11610,
+            "peak_rss_mib": 34.80078125
+          },
+          {
+            "decisions": 10800,
+            "p95_us": 89,
+            "p99_us": 135,
+            "timestamp_batch_seconds": 0.5605799,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 0.5652977999998257,
+            "setup_seconds": 0.00020949996542185545,
+            "decisions_per_second": 19104.974404647128,
+            "records_read": 11610,
+            "peak_rss_mib": 34.75
+          },
+          {
+            "decisions": 10800,
+            "p95_us": 87,
+            "p99_us": 138,
+            "timestamp_batch_seconds": 0.5464885,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 3,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 0.5512101000058465,
+            "setup_seconds": 0.00021039997227489948,
+            "decisions_per_second": 19593.254912936914,
+            "records_read": 11610,
+            "peak_rss_mib": 34.6796875
+          },
+          {
+            "decisions": 10800,
+            "p95_us": 87,
+            "p99_us": 136,
+            "timestamp_batch_seconds": 0.5568705,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 0.5620111000025645,
+            "setup_seconds": 0.0002747999969869852,
+            "decisions_per_second": 19216.702303478916,
+            "records_read": 11610,
+            "peak_rss_mib": 34.6796875
+          },
+          {
+            "decisions": 10800,
+            "p95_us": 93,
+            "p99_us": 151,
+            "timestamp_batch_seconds": 0.573318,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 0.5786076000076719,
+            "setup_seconds": 0.0002316000172868371,
+            "decisions_per_second": 18665.49972702882,
+            "records_read": 11610,
+            "peak_rss_mib": 34.64453125
+          }
+        ]
+      },
+      "order": [
+        [
+          0,
+          "driver"
+        ],
+        [
+          0,
+          "compute"
+        ],
+        [
+          0,
+          "encoded"
+        ],
+        [
+          0,
+          "incremental"
+        ],
+        [
+          1,
+          "compute"
+        ],
+        [
+          1,
+          "encoded"
+        ],
+        [
+          1,
+          "incremental"
+        ],
+        [
+          1,
+          "driver"
+        ],
+        [
+          2,
+          "encoded"
+        ],
+        [
+          2,
+          "incremental"
+        ],
+        [
+          2,
+          "driver"
+        ],
+        [
+          2,
+          "compute"
+        ],
+        [
+          3,
+          "incremental"
+        ],
+        [
+          3,
+          "driver"
+        ],
+        [
+          3,
+          "compute"
+        ],
+        [
+          3,
+          "encoded"
+        ],
+        [
+          4,
+          "driver"
+        ],
+        [
+          4,
+          "compute"
+        ],
+        [
+          4,
+          "encoded"
+        ],
+        [
+          4,
+          "incremental"
+        ],
+        [
+          5,
+          "compute"
+        ],
+        [
+          5,
+          "encoded"
+        ],
+        [
+          5,
+          "incremental"
+        ],
+        [
+          5,
+          "driver"
+        ]
+      ],
+      "checks": {
+        "compute_seconds": true,
+        "deterministic_bytes": true,
+        "same_inputs": true
+      },
+      "median_seconds": {
+        "driver": 0.07526670000515878,
+        "compute": 0.5197430999833159,
+        "encoded": 1.1341490999911912,
+        "incremental": 0.5620111000025645
+      },
+      "median_rates": {
+        "driver": 143489.75043757423,
+        "compute": 20779.496640449266,
+        "encoded": 9522.557483918015,
+        "incremental": 19216.702303478916
+      },
+      "max_rss_mib": {
+        "driver": 34.84765625,
+        "compute": 34.84765625,
+        "encoded": 34.83203125,
+        "incremental": 34.80078125
+      },
+      "median_p95_us": 88,
+      "median_p99_us": 136,
+      "rss_uplift_mib": 0.0
+    },
+    "cap": {
+      "workload": [
+        2000,
+        258,
+        "4h"
+      ],
+      "warmups": {
+        "incremental": {
+          "decisions": 516000,
+          "p95_us": 101,
+          "p99_us": 160,
+          "timestamp_batch_seconds": 37.4568221,
+          "timestamp_batch_p95_ms": 221,
+          "timestamp_batch_p99_ms": 287,
+          "retained_bytes": null,
+          "max_retained_key_bytes": 26678,
+          "state_samples_bytes": {},
+          "seconds": 39.42647889995715,
+          "setup_seconds": 0.008264000003691763,
+          "decisions_per_second": 13087.651101416537,
+          "records_read": 554000,
+          "peak_rss_mib": 86.515625
+        }
+      },
+      "samples": {
+        "incremental": [
+          {
+            "decisions": 516000,
+            "p95_us": 97,
+            "p99_us": 142,
+            "timestamp_batch_seconds": 35.635183,
+            "timestamp_batch_p95_ms": 196,
+            "timestamp_batch_p99_ms": 251,
+            "retained_bytes": null,
+            "max_retained_key_bytes": 26678,
+            "state_samples_bytes": {},
+            "seconds": 37.5131420000107,
+            "setup_seconds": 0.008402900013606995,
+            "decisions_per_second": 13755.179451506696,
+            "records_read": 554000,
+            "peak_rss_mib": 86.96484375
+          },
+          {
+            "decisions": 516000,
+            "p95_us": 98,
+            "p99_us": 146,
+            "timestamp_batch_seconds": 35.4068175,
+            "timestamp_batch_p95_ms": 194,
+            "timestamp_batch_p99_ms": 275,
+            "retained_bytes": null,
+            "max_retained_key_bytes": 26678,
+            "state_samples_bytes": {},
+            "seconds": 37.32085020001978,
+            "setup_seconds": 0.009450700017623603,
+            "decisions_per_second": 13826.051583351296,
+            "records_read": 554000,
+            "peak_rss_mib": 86.5546875
+          },
+          {
+            "decisions": 516000,
+            "p95_us": 98,
+            "p99_us": 147,
+            "timestamp_batch_seconds": 35.3877399,
+            "timestamp_batch_p95_ms": 203,
+            "timestamp_batch_p99_ms": 252,
+            "retained_bytes": null,
+            "max_retained_key_bytes": 26678,
+            "state_samples_bytes": {},
+            "seconds": 37.335579100006726,
+            "setup_seconds": 0.00946450000628829,
+            "decisions_per_second": 13820.597200805358,
+            "records_read": 554000,
+            "peak_rss_mib": 86.56640625
+          },
+          {
+            "decisions": 516000,
+            "p95_us": 99,
+            "p99_us": 149,
+            "timestamp_batch_seconds": 36.3379292,
+            "timestamp_batch_p95_ms": 204,
+            "timestamp_batch_p99_ms": 264,
+            "retained_bytes": null,
+            "max_retained_key_bytes": 26678,
+            "state_samples_bytes": {},
+            "seconds": 38.30681380000897,
+            "setup_seconds": 0.009592599992174655,
+            "decisions_per_second": 13470.188428980726,
+            "records_read": 554000,
+            "peak_rss_mib": 87.0703125
+          },
+          {
+            "decisions": 516000,
+            "p95_us": 98,
+            "p99_us": 148,
+            "timestamp_batch_seconds": 35.4479623,
+            "timestamp_batch_p95_ms": 203,
+            "timestamp_batch_p99_ms": 258,
+            "retained_bytes": null,
+            "max_retained_key_bytes": 26678,
+            "state_samples_bytes": {},
+            "seconds": 37.337547299975995,
+            "setup_seconds": 0.008281200018245727,
+            "decisions_per_second": 13819.86866610094,
+            "records_read": 554000,
+            "peak_rss_mib": 86.94921875
+          }
+        ]
+      },
+      "order": [
+        [
+          0,
+          "incremental"
+        ],
+        [
+          1,
+          "incremental"
+        ],
+        [
+          2,
+          "incremental"
+        ],
+        [
+          3,
+          "incremental"
+        ],
+        [
+          4,
+          "incremental"
+        ],
+        [
+          5,
+          "incremental"
+        ]
+      ],
+      "checks": {
+        "state_per_key": true,
+        "same_inputs": true
+      },
+      "median_seconds": {
+        "incremental": 37.337547299975995
+      },
+      "median_rates": {
+        "incremental": 13819.86866610094
+      },
+      "max_rss_mib": {
+        "incremental": 87.0703125
+      },
+      "median_p95_us": 98,
+      "median_p99_us": 147,
+      "rss_uplift_mib": null
+    },
+    "scale_1x": {
+      "workload": [
+        400,
+        320,
+        "4h"
+      ],
+      "warmups": {
+        "driver": {
+          "decisions": 128000,
+          "retained_bytes": 744015,
+          "seconds": 1.0065196999930777,
+          "setup_seconds": 0.001954799983650446,
+          "decisions_per_second": 127170.88398854023,
+          "records_read": 137600,
+          "peak_rss_mib": 34.65625
+        },
+        "compute": {
+          "decisions": 128000,
+          "seconds": 6.749482599960174,
+          "setup_seconds": 0.0032550999894738197,
+          "decisions_per_second": 18964.416620728123,
+          "records_read": 137600,
+          "peak_rss_mib": 39.5625
+        },
+        "incremental": {
+          "decisions": 128000,
+          "p95_us": 94,
+          "p99_us": 146,
+          "timestamp_batch_seconds": 7.3400396,
+          "timestamp_batch_p95_ms": 31,
+          "timestamp_batch_p99_ms": 49,
+          "retained_bytes": 5371099,
+          "max_retained_key_bytes": null,
+          "state_samples_bytes": {},
+          "seconds": 7.501076199987438,
+          "setup_seconds": 0.003050800005439669,
+          "decisions_per_second": 17064.21806516435,
+          "records_read": 137600,
+          "peak_rss_mib": 43.92578125
+        }
+      },
+      "samples": {
+        "driver": [
+          {
+            "decisions": 128000,
+            "retained_bytes": 744015,
+            "seconds": 1.0068967000115663,
+            "setup_seconds": 0.0023213999811559916,
+            "decisions_per_second": 127123.26894956519,
+            "records_read": 137600,
+            "peak_rss_mib": 34.66015625
+          },
+          {
+            "decisions": 128000,
+            "retained_bytes": 744015,
+            "seconds": 0.9697266999864951,
+            "setup_seconds": 0.001972600002773106,
+            "decisions_per_second": 131995.95308841407,
+            "records_read": 137600,
+            "peak_rss_mib": 34.80859375
+          },
+          {
+            "decisions": 128000,
+            "retained_bytes": 744015,
+            "seconds": 1.0159267000271939,
+            "setup_seconds": 0.0018596999580040574,
+            "decisions_per_second": 125993.34183910488,
+            "records_read": 137600,
+            "peak_rss_mib": 34.62890625
+          },
+          {
+            "decisions": 128000,
+            "retained_bytes": 744015,
+            "seconds": 0.9651376000256278,
+            "setup_seconds": 0.0021225999807938933,
+            "decisions_per_second": 132623.57615805368,
+            "records_read": 137600,
+            "peak_rss_mib": 34.62890625
+          },
+          {
+            "decisions": 128000,
+            "retained_bytes": 744015,
+            "seconds": 1.0142958000069484,
+            "setup_seconds": 0.0019259999971836805,
+            "decisions_per_second": 126195.92824807431,
+            "records_read": 137600,
+            "peak_rss_mib": 34.82421875
+          }
+        ],
+        "compute": [
+          {
+            "decisions": 128000,
+            "seconds": 6.600945199956186,
+            "setup_seconds": 0.002047999994829297,
+            "decisions_per_second": 19391.162344575987,
+            "records_read": 137600,
+            "peak_rss_mib": 39.6484375
+          },
+          {
+            "decisions": 128000,
+            "seconds": 6.907340099976864,
+            "setup_seconds": 0.00179720000596717,
+            "decisions_per_second": 18531.01166980742,
+            "records_read": 137600,
+            "peak_rss_mib": 40.06640625
+          },
+          {
+            "decisions": 128000,
+            "seconds": 6.7033910999889486,
+            "setup_seconds": 0.002011900010984391,
+            "decisions_per_second": 19094.813071582685,
+            "records_read": 137600,
+            "peak_rss_mib": 39.859375
+          },
+          {
+            "decisions": 128000,
+            "seconds": 7.214726500038523,
+            "setup_seconds": 0.0027712000301107764,
+            "decisions_per_second": 17741.49026984135,
+            "records_read": 137600,
+            "peak_rss_mib": 39.3828125
+          },
+          {
+            "decisions": 128000,
+            "seconds": 6.997510999965016,
+            "setup_seconds": 0.002797699999064207,
+            "decisions_per_second": 18292.218476060978,
+            "records_read": 137600,
+            "peak_rss_mib": 39.796875
+          }
+        ],
+        "incremental": [
+          {
+            "decisions": 128000,
+            "p95_us": 91,
+            "p99_us": 139,
+            "timestamp_batch_seconds": 7.1796043,
+            "timestamp_batch_p95_ms": 31,
+            "timestamp_batch_p99_ms": 47,
+            "retained_bytes": 5371099,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 7.342917800007854,
+            "setup_seconds": 0.002170399995520711,
+            "decisions_per_second": 17431.76261619912,
+            "records_read": 137600,
+            "peak_rss_mib": 44.41796875
+          },
+          {
+            "decisions": 128000,
+            "p95_us": 92,
+            "p99_us": 147,
+            "timestamp_batch_seconds": 7.3003969,
+            "timestamp_batch_p95_ms": 31,
+            "timestamp_batch_p99_ms": 49,
+            "retained_bytes": 5371099,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 7.455949499970302,
+            "setup_seconds": 0.0017968000029213727,
+            "decisions_per_second": 17167.498250961846,
+            "records_read": 137600,
+            "peak_rss_mib": 43.91796875
+          },
+          {
+            "decisions": 128000,
+            "p95_us": 99,
+            "p99_us": 167,
+            "timestamp_batch_seconds": 7.9226463,
+            "timestamp_batch_p95_ms": 38,
+            "timestamp_batch_p99_ms": 52,
+            "retained_bytes": 5371099,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 8.10858320002444,
+            "setup_seconds": 0.0021694000461138785,
+            "decisions_per_second": 15785.741706345712,
+            "records_read": 137600,
+            "peak_rss_mib": 44.265625
+          },
+          {
+            "decisions": 128000,
+            "p95_us": 99,
+            "p99_us": 170,
+            "timestamp_batch_seconds": 7.9666473,
+            "timestamp_batch_p95_ms": 35,
+            "timestamp_batch_p99_ms": 49,
+            "retained_bytes": 5371099,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 8.12866300001042,
+            "setup_seconds": 0.002208599995356053,
+            "decisions_per_second": 15746.747035746952,
+            "records_read": 137600,
+            "peak_rss_mib": 43.5078125
+          },
+          {
+            "decisions": 128000,
+            "p95_us": 95,
+            "p99_us": 153,
+            "timestamp_batch_seconds": 7.398424,
+            "timestamp_batch_p95_ms": 32,
+            "timestamp_batch_p99_ms": 52,
+            "retained_bytes": 5371099,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 7.558494600001723,
+            "setup_seconds": 0.0018615000299178064,
+            "decisions_per_second": 16934.58906486099,
+            "records_read": 137600,
+            "peak_rss_mib": 44.54296875
+          }
+        ]
+      },
+      "order": [
+        [
+          0,
+          "driver"
+        ],
+        [
+          0,
+          "compute"
+        ],
+        [
+          0,
+          "incremental"
+        ],
+        [
+          1,
+          "compute"
+        ],
+        [
+          1,
+          "incremental"
+        ],
+        [
+          1,
+          "driver"
+        ],
+        [
+          2,
+          "incremental"
+        ],
+        [
+          2,
+          "driver"
+        ],
+        [
+          2,
+          "compute"
+        ],
+        [
+          3,
+          "driver"
+        ],
+        [
+          3,
+          "compute"
+        ],
+        [
+          3,
+          "incremental"
+        ],
+        [
+          4,
+          "compute"
+        ],
+        [
+          4,
+          "incremental"
+        ],
+        [
+          4,
+          "driver"
+        ],
+        [
+          5,
+          "incremental"
+        ],
+        [
+          5,
+          "driver"
+        ],
+        [
+          5,
+          "compute"
+        ]
+      ],
+      "checks": {
+        "same_inputs": true
+      },
+      "median_seconds": {
+        "driver": 1.0068967000115663,
+        "compute": 6.907340099976864,
+        "incremental": 7.558494600001723
+      },
+      "median_rates": {
+        "driver": 127123.26894956519,
+        "compute": 18531.01166980742,
+        "incremental": 16934.58906486099
+      },
+      "max_rss_mib": {
+        "driver": 34.82421875,
+        "compute": 40.06640625,
+        "incremental": 44.54296875
+      },
+      "median_p95_us": 95,
+      "median_p99_us": 153,
+      "rss_uplift_mib": 9.71875
+    },
+    "scale_2x": {
+      "workload": [
+        800,
+        320,
+        "4h"
+      ],
+      "warmups": {
+        "driver": {
+          "decisions": 256000,
+          "retained_bytes": 1487383,
+          "seconds": 1.971162399975583,
+          "setup_seconds": 0.0034228000440634787,
+          "decisions_per_second": 129872.60714955353,
+          "records_read": 275200,
+          "peak_rss_mib": 36.08203125
+        },
+        "compute": {
+          "decisions": 256000,
+          "seconds": 14.845092299976386,
+          "setup_seconds": 0.00370850000763312,
+          "decisions_per_second": 17244.756369780687,
+          "records_read": 275200,
+          "peak_rss_mib": 46.90234375
+        },
+        "incremental": {
+          "decisions": 256000,
+          "p95_us": 99,
+          "p99_us": 152,
+          "timestamp_batch_seconds": 16.1736542,
+          "timestamp_batch_p95_ms": 68,
+          "timestamp_batch_p99_ms": 100,
+          "retained_bytes": 10642203,
+          "max_retained_key_bytes": null,
+          "state_samples_bytes": {},
+          "seconds": 16.502925000037067,
+          "setup_seconds": 0.004587600007653236,
+          "decisions_per_second": 15512.401589380368,
+          "records_read": 275200,
+          "peak_rss_mib": 55.2109375
+        }
+      },
+      "samples": {
+        "driver": [
+          {
+            "decisions": 256000,
+            "retained_bytes": 1487383,
+            "seconds": 1.999442000000272,
+            "setup_seconds": 0.003442700020968914,
+            "decisions_per_second": 128035.72196641122,
+            "records_read": 275200,
+            "peak_rss_mib": 36.0859375
+          },
+          {
+            "decisions": 256000,
+            "retained_bytes": 1487383,
+            "seconds": 1.9439093999681063,
+            "setup_seconds": 0.00426549999974668,
+            "decisions_per_second": 131693.38036237707,
+            "records_read": 275200,
+            "peak_rss_mib": 36.1015625
+          },
+          {
+            "decisions": 256000,
+            "retained_bytes": 1487383,
+            "seconds": 1.9919112999923527,
+            "setup_seconds": 0.004153999965637922,
+            "decisions_per_second": 128519.77896856293,
+            "records_read": 275200,
+            "peak_rss_mib": 36.07421875
+          },
+          {
+            "decisions": 256000,
+            "retained_bytes": 1487383,
+            "seconds": 2.112732000008691,
+            "setup_seconds": 0.003341200004797429,
+            "decisions_per_second": 121170.12474793154,
+            "records_read": 275200,
+            "peak_rss_mib": 36.20703125
+          },
+          {
+            "decisions": 256000,
+            "retained_bytes": 1487383,
+            "seconds": 2.003615499997977,
+            "setup_seconds": 0.003519499965477735,
+            "decisions_per_second": 127769.0255442017,
+            "records_read": 275200,
+            "peak_rss_mib": 36.375
+          }
+        ],
+        "compute": [
+          {
+            "decisions": 256000,
+            "seconds": 14.966835600032937,
+            "setup_seconds": 0.0035155999939888716,
+            "decisions_per_second": 17104.483996566156,
+            "records_read": 275200,
+            "peak_rss_mib": 46.6640625
+          },
+          {
+            "decisions": 256000,
+            "seconds": 14.945158200047445,
+            "setup_seconds": 0.00425659999018535,
+            "decisions_per_second": 17129.293418867077,
+            "records_read": 275200,
+            "peak_rss_mib": 46.55859375
+          },
+          {
+            "decisions": 256000,
+            "seconds": 15.274465499969665,
+            "setup_seconds": 0.003466700029093772,
+            "decisions_per_second": 16759.997264749356,
+            "records_read": 275200,
+            "peak_rss_mib": 46.49609375
+          },
+          {
+            "decisions": 256000,
+            "seconds": 15.161886500020046,
+            "setup_seconds": 0.0034983999794349074,
+            "decisions_per_second": 16884.442447162597,
+            "records_read": 275200,
+            "peak_rss_mib": 46.60546875
+          },
+          {
+            "decisions": 256000,
+            "seconds": 15.156109999981709,
+            "setup_seconds": 0.0037820999859832227,
+            "decisions_per_second": 16890.87767245744,
+            "records_read": 275200,
+            "peak_rss_mib": 46.85546875
+          }
+        ],
+        "incremental": [
+          {
+            "decisions": 256000,
+            "p95_us": 96,
+            "p99_us": 145,
+            "timestamp_batch_seconds": 15.7580701,
+            "timestamp_batch_p95_ms": 67,
+            "timestamp_batch_p99_ms": 101,
+            "retained_bytes": 10642203,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 16.080786500009708,
+            "setup_seconds": 0.003510400012601167,
+            "decisions_per_second": 15919.619354429304,
+            "records_read": 275200,
+            "peak_rss_mib": 55.33203125
+          },
+          {
+            "decisions": 256000,
+            "p95_us": 97,
+            "p99_us": 145,
+            "timestamp_batch_seconds": 15.8934432,
+            "timestamp_batch_p95_ms": 63,
+            "timestamp_batch_p99_ms": 95,
+            "retained_bytes": 10642203,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 16.225282500032336,
+            "setup_seconds": 0.003568899992387742,
+            "decisions_per_second": 15777.845470455743,
+            "records_read": 275200,
+            "peak_rss_mib": 55.42578125
+          },
+          {
+            "decisions": 256000,
+            "p95_us": 100,
+            "p99_us": 156,
+            "timestamp_batch_seconds": 16.2680399,
+            "timestamp_batch_p95_ms": 66,
+            "timestamp_batch_p99_ms": 113,
+            "retained_bytes": 10642203,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 16.609993399993982,
+            "setup_seconds": 0.0037870000232942402,
+            "decisions_per_second": 15412.408291510385,
+            "records_read": 275200,
+            "peak_rss_mib": 55.09375
+          },
+          {
+            "decisions": 256000,
+            "p95_us": 100,
+            "p99_us": 160,
+            "timestamp_batch_seconds": 16.4895087,
+            "timestamp_batch_p95_ms": 72,
+            "timestamp_batch_p99_ms": 102,
+            "retained_bytes": 10642203,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 16.838737800018862,
+            "setup_seconds": 0.005462799977976829,
+            "decisions_per_second": 15203.03974325874,
+            "records_read": 275200,
+            "peak_rss_mib": 55.21875
+          },
+          {
+            "decisions": 256000,
+            "p95_us": 100,
+            "p99_us": 161,
+            "timestamp_batch_seconds": 16.3225688,
+            "timestamp_batch_p95_ms": 68,
+            "timestamp_batch_p99_ms": 101,
+            "retained_bytes": 10642203,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {},
+            "seconds": 16.671413899981417,
+            "setup_seconds": 0.0043935999856330454,
+            "decisions_per_second": 15355.626195585328,
+            "records_read": 275200,
+            "peak_rss_mib": 55.4609375
+          }
+        ]
+      },
+      "order": [
+        [
+          0,
+          "driver"
+        ],
+        [
+          0,
+          "compute"
+        ],
+        [
+          0,
+          "incremental"
+        ],
+        [
+          1,
+          "compute"
+        ],
+        [
+          1,
+          "incremental"
+        ],
+        [
+          1,
+          "driver"
+        ],
+        [
+          2,
+          "incremental"
+        ],
+        [
+          2,
+          "driver"
+        ],
+        [
+          2,
+          "compute"
+        ],
+        [
+          3,
+          "driver"
+        ],
+        [
+          3,
+          "compute"
+        ],
+        [
+          3,
+          "incremental"
+        ],
+        [
+          4,
+          "compute"
+        ],
+        [
+          4,
+          "incremental"
+        ],
+        [
+          4,
+          "driver"
+        ],
+        [
+          5,
+          "incremental"
+        ],
+        [
+          5,
+          "driver"
+        ],
+        [
+          5,
+          "compute"
+        ]
+      ],
+      "checks": {
+        "same_inputs": true
+      },
+      "median_seconds": {
+        "driver": 1.999442000000272,
+        "compute": 15.156109999981709,
+        "incremental": 16.609993399993982
+      },
+      "median_rates": {
+        "driver": 128035.72196641122,
+        "compute": 16890.87767245744,
+        "incremental": 15412.408291510385
+      },
+      "max_rss_mib": {
+        "driver": 36.375,
+        "compute": 46.85546875,
+        "incremental": 55.4609375
+      },
+      "median_p95_us": 100,
+      "median_p99_us": 156,
+      "rss_uplift_mib": 19.0859375
+    },
+    "long": {
+      "workload": [
+        15,
+        100000,
+        "4h"
+      ],
+      "warmups": {
+        "driver": {
+          "decisions": 1500000,
+          "retained_bytes": null,
+          "seconds": 11.081127399986144,
+          "setup_seconds": 0.00034420000156387687,
+          "decisions_per_second": 135365.2878318027,
+          "records_read": 1609380,
+          "peak_rss_mib": 34.6484375
+        },
+        "incremental": {
+          "decisions": 1500000,
+          "p95_us": 95,
+          "p99_us": 145,
+          "timestamp_batch_seconds": 84.3476586,
+          "timestamp_batch_p95_ms": 2,
+          "timestamp_batch_p99_ms": 2,
+          "retained_bytes": null,
+          "max_retained_key_bytes": null,
+          "state_samples_bytes": {
+            "10000": 274108,
+            "100000": 277784
+          },
+          "seconds": 84.92718860000605,
+          "setup_seconds": 0.00022190000163391232,
+          "decisions_per_second": 17662.18833717396,
+          "records_read": 1609380,
+          "peak_rss_mib": 34.5625
+        }
+      },
+      "samples": {
+        "driver": [
+          {
+            "decisions": 1500000,
+            "retained_bytes": null,
+            "seconds": 10.127598399994895,
+            "setup_seconds": 0.00023370003327727318,
+            "decisions_per_second": 148110.1383325741,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.89453125
+          },
+          {
+            "decisions": 1500000,
+            "retained_bytes": null,
+            "seconds": 10.293119599984493,
+            "setup_seconds": 0.00020840001525357366,
+            "decisions_per_second": 145728.4145422987,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.6015625
+          },
+          {
+            "decisions": 1500000,
+            "retained_bytes": null,
+            "seconds": 10.217867299972568,
+            "setup_seconds": 0.0002066000015474856,
+            "decisions_per_second": 146801.67161732735,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.76953125
+          },
+          {
+            "decisions": 1500000,
+            "retained_bytes": null,
+            "seconds": 10.013510799966753,
+            "setup_seconds": 0.0002052999916486442,
+            "decisions_per_second": 149797.6114436288,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.6328125
+          },
+          {
+            "decisions": 1500000,
+            "retained_bytes": null,
+            "seconds": 10.090114700025879,
+            "setup_seconds": 0.0002033999771811068,
+            "decisions_per_second": 148660.35170008056,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.72265625
+          }
+        ],
+        "incremental": [
+          {
+            "decisions": 1500000,
+            "p95_us": 94,
+            "p99_us": 144,
+            "timestamp_batch_seconds": 83.0357703,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {
+              "10000": 274108,
+              "100000": 277784
+            },
+            "seconds": 83.59400219999952,
+            "setup_seconds": 0.0002096000243909657,
+            "decisions_per_second": 17943.871097488962,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.78515625
+          },
+          {
+            "decisions": 1500000,
+            "p95_us": 76,
+            "p99_us": 113,
+            "timestamp_batch_seconds": 75.6916839,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {
+              "10000": 274108,
+              "100000": 277784
+            },
+            "seconds": 76.17432930000359,
+            "setup_seconds": 0.00020999996922910213,
+            "decisions_per_second": 19691.673215689596,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.66015625
+          },
+          {
+            "decisions": 1500000,
+            "p95_us": 74,
+            "p99_us": 109,
+            "timestamp_batch_seconds": 74.8221432,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {
+              "10000": 274108,
+              "100000": 277784
+            },
+            "seconds": 75.30213159997948,
+            "setup_seconds": 0.00025260000256821513,
+            "decisions_per_second": 19919.754834674677,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.66796875
+          },
+          {
+            "decisions": 1500000,
+            "p95_us": 76,
+            "p99_us": 112,
+            "timestamp_batch_seconds": 74.8477756,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {
+              "10000": 274108,
+              "100000": 277784
+            },
+            "seconds": 75.32490820001112,
+            "setup_seconds": 0.0002106999745592475,
+            "decisions_per_second": 19913.731537740903,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.50390625
+          },
+          {
+            "decisions": 1500000,
+            "p95_us": 76,
+            "p99_us": 111,
+            "timestamp_batch_seconds": 75.2607086,
+            "timestamp_batch_p95_ms": 2,
+            "timestamp_batch_p99_ms": 2,
+            "retained_bytes": null,
+            "max_retained_key_bytes": null,
+            "state_samples_bytes": {
+              "10000": 274108,
+              "100000": 277784
+            },
+            "seconds": 75.74262060003821,
+            "setup_seconds": 0.0002114999806508422,
+            "decisions_per_second": 19803.90945173137,
+            "records_read": 1609380,
+            "peak_rss_mib": 34.7265625
+          }
+        ]
+      },
+      "order": [
+        [
+          0,
+          "driver"
+        ],
+        [
+          0,
+          "incremental"
+        ],
+        [
+          1,
+          "incremental"
+        ],
+        [
+          1,
+          "driver"
+        ],
+        [
+          2,
+          "driver"
+        ],
+        [
+          2,
+          "incremental"
+        ],
+        [
+          3,
+          "incremental"
+        ],
+        [
+          3,
+          "driver"
+        ],
+        [
+          4,
+          "driver"
+        ],
+        [
+          4,
+          "incremental"
+        ],
+        [
+          5,
+          "incremental"
+        ],
+        [
+          5,
+          "driver"
+        ]
+      ],
+      "checks": {
+        "state_growth": true,
+        "rss_uplift": true,
+        "same_inputs": true
+      },
+      "median_seconds": {
+        "driver": 10.127598399994895,
+        "incremental": 75.74262060003821
+      },
+      "median_rates": {
+        "driver": 148110.1383325741,
+        "incremental": 19803.90945173137
+      },
+      "max_rss_mib": {
+        "driver": 34.89453125,
+        "incremental": 34.78515625
+      },
+      "median_p95_us": 76,
+      "median_p99_us": 112,
+      "rss_uplift_mib": 0.0
+    }
+  },
+  "scaling": {
+    "time_ratio": 2.19420352561364,
+    "heap_ratio": 1.9785290260561512,
+    "driver_adjusted_heap_bytes": [
+      4627084,
+      9154820
+    ],
+    "checks": {
+      "time": true,
+      "heap": true
+    }
+  }
+}
