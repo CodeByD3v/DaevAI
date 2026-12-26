@@ -135,12 +135,32 @@ The acceptance record preserves the local verification results on their tested r
 
 **P1-C  Feature module (W09; L).** The owner-approved implementation uses one point-in-time computation
 path for returns, ATR and ATR%, EMA slope, ADX, relative volume, taker-buy imbalance, prior Donchian
-and settled funding. It uses versioned definitions, measured availability and explicit nulls. P1-C
-remains open pending independent review of the implementation and evidence. [P1-C specification](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md) · [Implementation evidence](P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md)
+and settled funding. It uses versioned definitions, measured availability and explicit nulls. PR #25
+merged on 2026-12-26 at `803247334741b919ddedb011ec29e726bec4b1fa`. Local verification is retained on
+the tested source, including the seven-workload resource matrix. Historical consumer availability,
+F06/F07 qualification, immutable retention and the production handoff remain separate. [P1-C specification](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md) · [Merge and evidence](P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md#repository-merge)
 
 **P1-D  Walk-forward runner and robustness (W10, 07; L).** `research/{manifest,folds,runner,robustness}.py` reusing `Backtester`. Chronological folds (≥3), purge/embargo on holding intervals, untouched final window. **The Nov 2025–Nov 2026 year is already inspected and cannot be the holdout**; reserve Dec 2026 onward for prospective evidence, but only uninspected data after candidate/protocol freeze qualifies. Apply the trial budget, multiplicity and access rules in 12, including its power, placebo and loader-enforced holdout requirements (§5A). Prospective data qualifies only for intervals with verified candle quality (P0-A) and settled funding history (P0-C); otherwise delay the freeze or report INSUFFICIENT. Moving-block bootstrap on aligned portfolio returns, 1.5× cost stress, register every trial including failures. Tests: leakage, fold overlap, seed determinism, constant returns (Sharpe undefined, not 0).
 
+**2026-12-26 planning update.** [P1-D specification](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md)
+and [traceability](P1D_WALK_FORWARD_ROBUSTNESS_TRACEABILITY.md) propose a persisted F07 audit
+bound to F12 retained inputs, bounded read authorization and 4h replay. F07 and F12 remain open
+pending accepted evidence. Independent review and explicit owner approval are required before coding.
+
 **P1-E  Three candidates (W10; M each).** Donchian breakout, regime-filtered trend, cross-sectional momentum, each with a pre-registered hypothesis and parameter range; EMA control unchanged. A rejection is a valid result. Report on both the whole universe and liquid subset; include no-trade and take-every-trade baselines.
+
+#### Full-universe replay prerequisite for P1-E
+
+**Open W10 handoff.** P1-D can propose retaining/auditing 519 markets × 2,190 4h periods in
+two domains. A single year-long joint P1-E replay needs 2,273,220 candles before warmup,
+about 9.09× the proposed 250,000-candle per-arm cap. Keep the bounded P1-D scope. Before
+P1-E execution, qualify the full joint universe and frozen final interval with registered
+warmup/padding. The owner and independent reviewer must approve any new scalable replay
+path or resource contract using measured evidence. Until that dependency passes, P1-E's
+whole-universe and liquid-subset programme remains blocked. A shorter fold or liquid
+subset can provide scoped development evidence only under its own approval and cannot
+satisfy the full-universe requirement. Preserve joint capital, exposure, position limits,
+cross-market execution priority, funding, costs and aligned returns. [Benchmark and parity requirements](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md#r04-full-universe-replay-prerequisite-for-p1-e)
 
 Acceptance for P1 as a whole: a decision report per candidate with net expectancy, a confidence interval, cost-stress result, concentration (top-10 trades and best day share; the cap-leak episode showed one day producing a fifth of the year's profit) and the explicit statement "pass / fail / insufficient sample".
 
@@ -226,8 +246,8 @@ The F labels are audit references in [13 §3](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDI
 - **F10 / P3-A and later paper integration:** measure timing at the consumer boundary and register justified
   lag and late-data policies. Require recorded-stream parity and separate operational approval.
 
-The follow-up plan retains each existing package owner and approval gate. P1-C's scope is the versioned
-feature provider and its engineering evidence. [Availability evidence plan](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification)
+The follow-up plan retains each existing package owner and approval gate. The merged P1-C scope was
+the versioned feature provider and its engineering evidence. [Availability evidence plan](P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md#c01-historical-availability-and-research-qualification)
 
 ### Entry and exit gates by package
 

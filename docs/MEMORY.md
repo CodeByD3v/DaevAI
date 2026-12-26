@@ -1,6 +1,6 @@
 # DaevAI project memory
 
-Last updated **2026-12-21 (Asia/Calcutta)**. P0-A to P0-D, P1-A and P1-B are merged on main. The last documented server revision is owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. [Server evidence](engineering/evidence/2026-12-14_f05_server_operational_evidence.md)
+Last updated **2026-12-26 (Asia/Kolkata)**. P0-A to P0-D and P1-A through P1-C are merged on main. The last documented server revision is owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. [Server evidence](engineering/evidence/2026-12-14_f05_server_operational_evidence.md)
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -15,9 +15,21 @@ Opt-in diagnostics use version 1 sidecars with the existing manifest v3. The tes
 PostgreSQL-enabled passes and all four frozen differential projections at `6fbd5d6`, remains on its original
 revision. [P1-B acceptance](engineering/P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md#repository-merge)
 
-**P1-C / W09 implementation review.** The owner approved D1–D6 and C01–C05 at `b978c17e`. The bounded
-11-feature provider and historical adapter are on the implementation branch. P1-C remains open pending
-independent review of implementation and evidence. [P1-C specification](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md) · [Implementation evidence](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md)
+**2026-12-26 P1-C / W09 merge.** PR #25 merged at `803247334741b919ddedb011ec29e726bec4b1fa`
+at 16:29:13 UTC. The owner-approved 11-feature provider and historical adapter are merged and locally
+verified. The final tested implementation `6e8f013` passed 1,043 standard tests with 24 PostgreSQL-only
+skips and 1,067 tests on disposable PostgreSQL with zero skips. All seven resource workloads passed.
+The repository merge and local checks are recorded separately from deployment. [P1-C specification](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_SPECIFICATION.md) · [Merge and evidence](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md#repository-merge)
+
+**P1-D / W10 specification review.** The 4h research runner, durable coverage, immutable retention
+and holdout enforcement are proposed. Independent review and explicit owner approval precede
+implementation. Experiment and protected-data access require separate approval under protocol 12.
+[P1-D specification](engineering/P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md) · [Proposed acceptance matrix](engineering/P1D_WALK_FORWARD_ROBUSTNESS_TRACEABILITY.md)
+
+**P1-D independent-review follow-up.** PR #26 stays draft. The proposed amendments separate
+causal strategy inputs from adjudicated outcomes, and acquisition identity from retained content.
+The alternate placebo count gate awaits explicit approval of the protocol 12 §5A amendment.
+Whole-universe P1-E execution has an open joint-replay capacity prerequisite. [Control policy proposal](engineering/12_RESEARCH_PREREGISTRATION_PROTOCOL.md#proposed-p1-d-placebo-amendment-awaiting-owner-approval) · [W10 handoff](engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md#full-universe-replay-prerequisite-for-p1-e)
 
 **2026-12-18 P1-A closeout.** PR #22 merged on 2026-12-17 at 13:17 UTC as `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. P1-A and the tested F04 remediation are merged and locally verified. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files on the merge revision. The mark replay workflow uses independently reviewed dataset and scope pins on an authorized research database. [P1-A acceptance](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md) · [Runbook](RUNBOOK.md#p1-a-historical-replay-on-a-research-database)
 

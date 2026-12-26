@@ -186,6 +186,10 @@ Use [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--ca
 Qualify actual venue history using bounded dry run and capped repair; preserve source conflicts and Special issues. Strict exact-rate coverage is distinct from exact price coverage; disclose estimated settlement marks and amounts, register sensitivity. Frozen EMA control: same scope/cost/config, preserve historical reports, run strict baseline or report INSUFFICIENT DATA, rerun after P1-A if liquidation source changes. Do not tune on prospective holdout. P1-B must capture initial risk, MFE/MAE only during actual holding interval, delay, duration, gross executed PnL, fees, funding, net R and trigger/execution prices; reconcile equity with realized and any open-position components explicitly, never double-subtract embedded slippage. Hand-calculated trades, zero-trade schema and open-position reconciliation fixtures required.
 
 ### P1-C/D/E — causal features, snapshots and experiments (F12)
+Causal feature engineering merged with PR #25. The [P1-D proposal](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md)
+defines the proposed F07/F12 evidence, loader, runner and inference contracts under protocol 12.
+Implementation and registered experiments require separate approvals.
+
 Causal features include actual consumer availability, quality and version. Missing required data yields
 abstention or exclusion. For P1-D, retain exact normalized trade, mark, funding, metadata and quality
 inputs via bounded consistent read/export, with stable ordering, checksums, extraction revision, and

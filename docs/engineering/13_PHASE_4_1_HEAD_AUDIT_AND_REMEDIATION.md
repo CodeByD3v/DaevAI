@@ -185,6 +185,11 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F07 — Historical gap inventory is process-local (data recovery)
 
+**2026-12-26 checkpoint.** P1-C merged at `803247334741b919ddedb011ec29e726bec4b1fa`.
+Feature-level gap handling and availability checks are locally verified. Historical coverage
+qualification and prospective availability evidence remain open. P1-D proposes the persisted,
+reproducible coverage-audit option for authorized research scope. [P1-C merge](P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md#repository-merge) · [P1-D coverage proposal](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md#4-f07-coverage)
+
 **Evidence:** [market/market_service.py:621–702](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/market/market_service.py#L621-L702) explicitly describes process-local windows/cursors and 48h operational horizon. P0-A report acknowledges historical tracking lost on restart. The existing scheduler reserves up to four reads for history, max twenty reads and eight hours/read.
 
 **Risk:** after restart an older known interval may no longer be present in current process diagnostics; green operational health is misinterpreted as historical completeness. Existing stream_gaps records do not constitute a complete historical candle coverage catalog.
@@ -234,6 +239,11 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 **Tests:** never-filled, partial entry, reduce-only/expiry pending, duplicate restart, crash around fill/commit, unknown remote state (testnet later), reserved capacity release. **Expected outcome:** every order has an auditable terminal or recoverable state; restored exposure remains protected and no duplicate fills occur. Pending paper order restoration itself is not mandatory if durable cancellation is chosen.
 
 ### F12 — Fingerprints are not immutable input snapshots (P1-D)
+
+**2026-12-26 checkpoint.** P1-A verifies P0-D input fingerprints in bound mark intake and
+P1-C commits dependencies in individual feature snapshots. F12 remains open. P1-D proposes retaining
+exact inputs and bounding export and replay access. Latest-row history still requires independent
+availability evidence for an earlier as-of claim. [P1-D snapshot proposal](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md#5-f12-snapshot-format-and-consistency)
 
 **Evidence:** [tools/backtest_report.py:48–176](https://github.com/CodeByD3v/DaevAI/blob/d3745d2/tools/backtest_report.py#L48-L176) fingerprints normalized research inputs/config/scope. [P0-D report](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#manifest-and-fingerprints) explicitly notes DB reads may span transactions and hashes do not reconstruct original rows.
 

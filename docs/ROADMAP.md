@@ -322,6 +322,9 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
 - [x] Fees, funding payments and slippage (stored funding where known, assumed elsewhere, both counted in the report)
 - [x] Mark-price-based liquidation check. P1-A and the tested F04 remediation are merged and locally verified. PR #22 merged at `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550` on 2026-12-17 at 13:17 UTC. The reported post-merge checks show 882 passed, zero skipped, Ruff clean and MyPy clean across 138 source files. Venue-history, economic research and production qualification remain open. [P1-A acceptance report](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md)
 - [x] P1-B / W06 opt-in per-trade diagnostics merged on 2026-12-20 at `d076cceb6ab38268f739bb61ca225272976d398e`. Manifest v3 retains independently versioned diagnostic sidecars. Local verification is retained by tested revision. [P1-B acceptance report](engineering/P1B_PER_TRADE_DIAGNOSTICS_ACCEPTANCE.md#repository-merge)
+- [x] P1-C / W09 causal feature engineering merged on 2026-12-26 at `803247334741b919ddedb011ec29e726bec4b1fa`. The 11-feature provider and historical adapter passed local correctness and resource verification on the recorded source revision. [P1-C acceptance report](engineering/P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md#repository-merge)
+- [ ] P1-D / W10 walk-forward runner and robustness. Specification under review. The proposed scope includes durable F07 coverage evidence, F12 immutable inputs, loader-enforced holdout access and registered 4h evaluation. Implementation and experiment approvals are separate. [P1-D proposal](engineering/P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md)
+- [ ] P1-E full-universe joint replay prerequisite. Whole-universe execution stays blocked pending benchmarked and approved replay capacity for the registered window and warmup. Preserve the separate liquid-subset requirement. [W10 handoff](engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md#full-universe-replay-prerequisite-for-p1-e)
 - [x] Run the baseline on the full-year candle backfill and record the result (Nov 14 2026, `docs/BACKTESTING.md`): 4h -36.0%
       with costs, -7.3% with zero costs (no gross edge); 1h -96.6%. A model must show a positive after-cost result, not just beat this.
       *Historical record; superseded.* Corrected reruns (Nov 24 2026, after the position-cap and target-fill fixes), 15 majors: 4h -30.9%,
@@ -331,7 +334,7 @@ feature list. None blocks Phase 3; each is listed so it is decided, not forgotte
 through backtest and produces a metrics report. **Status: built Nov 13 2026** (`tools/run_backtest.py`,
 `docs/BACKTESTING.md`). The recorded historical baseline uses trade-price compatibility.
 
-The last documented server revision is the owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. The P1-A and P1-B repository milestones are recorded above. [Server evidence](engineering/evidence/2026-12-14_f05_server_operational_evidence.md)
+The last documented server revision is the owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. The 1h EMA remains the paper control. F06, F07, F12, ASTSUSDT, prospective and economic qualification, F10 / P3-A and production qualification remain open. [Server evidence](engineering/evidence/2026-12-14_f05_server_operational_evidence.md)
 
 ## Phase 4 — Paper Trading Engine
 **Goal:** Simulate live trading through the exact same interfaces used for real execution.
