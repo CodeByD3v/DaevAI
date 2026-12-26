@@ -1,6 +1,23 @@
 # P1-C / W09 implementation evidence
 
-**Status** Draft PR #25 contains the implementation and R01–R05 follow-up. P1-C remains open pending final independent review.
+**Status** P1-C / W09 is merged and locally verified.
+
+## Repository merge
+
+[PR #25](https://github.com/CodeByD3v/DaevAI/pull/25) merged on 2026-12-26 at 16:29:13 UTC as
+`803247334741b919ddedb011ec29e726bec4b1fa`. The merged tree matches the final PR head
+`bddcf7b36196fca878edfe803fd7d9dc921da595`. The last application revision tested was
+`6e8f01368b36d6ed8e32c66442d7807e8deb247b`. At that revision 117 focused checks passed, the
+standard suite passed 1,043 tests with 24 PostgreSQL-only skips, and disposable PostgreSQL passed
+1,067 with zero skips. All four P1-B projections, 20 audited-main artifact comparisons, Ruff, MyPy
+across 157 source files and the seven resource workloads passed. Git tree and source comparisons
+tie the retained evidence to the merge. The suites were run on the tested implementation revision.
+[Final verification](#r03-f-verification) · [Resource evidence](#r03-f-resource-verification)
+
+The last documented server revision remains owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`.
+P1-D proposes F07 durable coverage, F12 retained inputs and upstream holdout enforcement. Historical
+consumer availability, venue qualification, prospective and economic qualification, and the open
+audit findings below remain open. [Server evidence](evidence/2026-12-14_f05_server_operational_evidence.md) · [P1-D proposal](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md)
 
 ## Scope and revisions
 
@@ -385,8 +402,8 @@ checks passed.
 
 The performance evidence covers the approved synthetic workloads on this host. A lifetime conflict
 can leave a lifetime-required consumer abstaining even after independently evidenced funding recovers.
-The two-due-key buffer still limits permitted ahead-of-seal delivery. P1-C stays open pending
-independent final review and explicit owner merge approval.
+The two-due-key buffer still limits permitted ahead-of-seal delivery. At this checkpoint P1-C
+was awaiting independent final review and owner merge approval. [Subsequent merge](#repository-merge)
 
 ## R03-F canonical funding attestations
 
@@ -469,5 +486,5 @@ R03-F run finished on its first attempt. Earlier interrupted and failed resource
 in the R03-C/D and R03-E records.
 
 The conflict and partition fixtures exercise repeated attestation evidence. The resource matrix
-measures the approved synthetic workloads on this host. P1-C remains open and draft pending
-independent final review and explicit owner merge approval.
+measures the approved synthetic workloads on this host. At the tested checkpoint PR #25 was still
+draft pending independent final review and owner approval. [Subsequent merge](#repository-merge)

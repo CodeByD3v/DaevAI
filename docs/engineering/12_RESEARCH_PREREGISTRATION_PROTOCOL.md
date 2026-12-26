@@ -107,6 +107,9 @@ No specific numerical trial cap, search grid, minimum effect, power target, plac
 
 ## 9. HEAD integration: retained data and qualification evidence (2026-12-13)
 
+The [P1-D proposal](P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md) specifies how W10 would enforce
+these rules. Its fixtures and limits await review, and actual experiment registrations remain unfilled.
+
 This section extends the existing approval/access protocol, not its trial budget, endpoint or stopping rules. [11 §6A](11_RECONCILED_IMPLEMENTATION_PLAN.md#6a-head-audit-integration--canonical-work-ownership-2026-12-13) owns implementation; [13 F04/F06/F07/F12](13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#3-finding-register) provides pinned evidence. P0-D manifest hashes are not immutable row snapshots.
 
 Before a registered run, specify extraction scope, source/network, schema/revision, normalized format, stable ordering, complete input list (trade/mark/funding/metadata/quality), actual availability, consistent read/export strategy, checksum, retention location and access policy. Capture coverage/exclusions and exact-rate vs estimated-price counts/amounts; retain the historical coverage audit and actual replayed universe. Never treat repaired or unavailable data as known earlier. If input cannot be retained or verified, report INSUFFICIENT or explicitly non-confirmatory exploratory evidence; do not silently substitute rows.

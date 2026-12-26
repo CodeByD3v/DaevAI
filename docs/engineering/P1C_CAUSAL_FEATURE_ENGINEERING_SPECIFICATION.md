@@ -1,5 +1,10 @@
 # P1-C / W09 — Causal feature engineering specification and approval gate
 
+**2026-12-26 repository status.** The owner approved the specification at
+`b978c17e51c148e380311bd98f5f65f2ecea22bf`. PR #25 merged the implementation at
+`803247334741b919ddedb011ec29e726bec4b1fa`. The original planning checkpoint and decisions follow.
+[Merge and local evidence](P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md#repository-merge)
+
 **Status** Proposed on 2026-12-21. Independent review accepted the architecture, audit, definitions and fixtures in
 `e7440c21236ddb0d762a18993ad4ab796e517a0b`. Clarifications C01–C05 are incorporated below. Application coding
 requires final owner approval of the amended decisions.
