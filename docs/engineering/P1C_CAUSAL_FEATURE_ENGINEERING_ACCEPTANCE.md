@@ -305,3 +305,60 @@ Windows wake request was active for the run. All seven workloads passed on `1e4a
 The small, representative and stress runs preserved the input counts, decision counts and canonical
 output digests from the prior R03 matrix. The two prior stress compute misses remain in the R03
 consistency follow-up and its raw evidence.
+
+## R03-E lifetime invalidation follow-up
+
+The fetched main revision was `d076cceb6ab38268f739bb61ca225272976d398e` and the fetched draft head
+was `4d1535ed1d66d7b97ddd79432ef0b9ac8678b0fd`. The reproduction precedes the fix at
+`f0313776f2531504323f872214c82fd71ae47fb1`. The tested implementation is
+`867cf86954676dcb7966088c518312a0719f5f00`.
+
+`_ingest_funding()` can admit eligible evidence directly to `FundingState` or defer it in the
+per-market lookahead buffers. `_apply_lifetime()` cleared effective funding at a conflicting
+lifetime seal, then `_apply_optional_inputs()` reapplied observations that lookahead had staged
+for that same seal. `_seal_market()` therefore emitted different funding values and provenance
+for identical evidence. At 2h and 3h replay produced null with `funding_schedule_unknown` and no
+funding dependency. Lookahead produced 0.01 with a two-record dependency and maximum availability
+7,199,900 ms. The 1h snapshot matched. The corrected paths produce the same three snapshot digests.
+[Before and after fixture transcript](evidence/p1c_r03e_reproduction.txt)
+
+The implementation applies the approved A02 equivalence, C02 cutoff and C03 local invalidation rules
+to the existing lifetime reset. At the first seal that contradicts an active lifetime identity,
+both effective funding and staged funding that qualifies by that cutoff are discarded for that key.
+The lifetime stream retains its existing failed status. Prior snapshots and other instrument keys
+stay immutable. Funding supplied after the invalidating cutoff can recover through a fresh proved
+schedule and rate lineage. A lifetime-required profile continues to abstain without verified lifetime
+evidence. Accepted listing and delivery corrections and generation changes filter funding by the
+effective lifetime bounds. They preserve eligible post-transition evidence.
+
+Pending schedule and issue proofs are grouped by cutoff. Each group retains the best fresh
+attestation and bounded witnesses for the eligible effective or earlier staged identities, so a
+later proved schedule survives a reset without reviving the invalidated lineage. The limits on
+lookahead, due keys and revision candidates remain in force.
+
+| Requirement | Executed evidence |
+| --- | --- |
+| Exact conflict and independent cutoff, A02/A05/A09/A10/A12 · C02/C03 | `test_r03e_lifetime_conflict_invalidates_same_cutoff_funding` and `test_r03e_cutoff_boundary_clears_effective_and_staged_funding`. Compare zero, full and mixed lookahead and reversed equal-time arrivals. Check the neighboring key, valid zero-dependency state, funding maximum availability, alias recovery, and rejection of revisions whose predecessor was discarded. |
+| Lifetime boundaries, lineage and adversarial differential, A02/A07/A10/A11/A12 · C02/C03 | `test_r03e_seeded_lifetime_and_funding_differential` compares 96 generated timelines with three incremental delivery patterns each across conflicts, generation changes, listing and terminal corrections, two due keys and aliases. The existing lifetime and revision fixtures cover explicit eligibility and prior-seal invariance. |
+| Bounded three-settlement behavior, A14 · C03/C04 | `test_r03e_third_simultaneously_pending_settlement_fails_only_its_stream`. Two concurrent pending due keys are admitted. A third offered before a seal releases earlier state triggers `input_buffer_limit` locally. Chronological delivery can process the same three settlements as earlier keys become obsolete, consistent with the bounded-input contract. |
+
+The owner-reported independent verification on the reviewed head included 18,000 synthetic differential
+scenarios. The retained R03-E tests above use their own fixtures and seeds.
+
+### R03-E verification
+
+| Check | Result at `867cf86` |
+| --- | --- |
+| P1-C acceptance, oracles and review regressions | 101 passed in 2.33 s, including all earlier 91 cases. |
+| Standard suite | 1,027 passed and 24 PostgreSQL-only skips in 63.86 s. |
+| Disposable PostgreSQL 18.6 on loopback | 1,051 passed in 81.40 s with no skips, at Alembic head `d7e2b4f9a601`. |
+| Frozen P1-B projections | All four passed in 6.72 s. |
+| Audited-main artifact comparison | All 20 report files matched byte for byte. Report schema, inputs, configuration and scope digests also matched. [Comparison evidence](evidence/p1c_r03e_replay_compatibility.json) |
+| Static checks | Ruff and MyPy passed across the applicable files. MyPy checked 157 source files. |
+
+The comparison used audited main `d076cceb6ab38268f739bb61ca225272976d398e`. The disposable
+PostgreSQL process was stopped after testing. [Verification transcript](evidence/p1c_r03e_verification.txt)
+
+The first resource run was interrupted by the host during stress. The partial JSON retains all
+completed samples. The complete protocol was restarted with the same source, workloads, fixture
+seed, limits and scoring. [Interrupted matrix](evidence/p1c_r03e_interrupted_matrix.json)
