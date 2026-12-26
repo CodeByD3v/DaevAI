@@ -1,0 +1,84 @@
+Tested source 1e4aede2c12d0bd1a1e3fd04d157b07788b1ea6e
+
+focused.log
+........................................................................ [ 79%]
+...................                                                      [100%]
+91 passed in 2.74s
+
+standard.log
+...............................s........................................ [  6%]
+.........sss............................................................ [ 13%]
+...........ss........................................................... [ 20%]
+.............................................................ss......... [ 27%]
+...............s........................................................ [ 34%]
+................................sssss................................... [ 41%]
+........................................................................ [ 48%]
+........................................................................ [ 55%]
+........................................................................ [ 62%]
+........................................................................ [ 69%]
+........................................................................ [ 76%]
+..................................sssss..s.s............................ [ 82%]
+........................................................................ [ 89%]
+...s...............................................s.................... [ 96%]
+.......s.........................                                        [100%]
+=========================== short test summary info ===========================
+SKIPPED [1] tests\test_backfill_history.py:250: opt-in: set DAEVAI_RUN_DB_TESTS=1 to run against your real Postgres
+SKIPPED [2] tests\test_backtest_mark_data.py:101: opt-in disposable PostgreSQL mark/CLI integration
+SKIPPED [1] tests\test_backtest_mark_data.py:245: opt-in disposable PostgreSQL mark/CLI integration
+SKIPPED [1] tests\test_check_database.py:125: opt-in: set DAEVAI_RUN_DB_TESTS=1 to test against your real Postgres
+SKIPPED [1] tests\test_check_database.py:131: opt-in: set DAEVAI_RUN_DB_TESTS=1 to test against your real Postgres
+SKIPPED [1] tests\test_funding_settlements.py:1040: opt-in PostgreSQL integration (DAEVAI_RUN_DB_TESTS=1 at head d7e2b4f9a601)
+SKIPPED [1] tests\test_funding_settlements.py:1156: opt-in PostgreSQL integration (DAEVAI_RUN_DB_TESTS=1 at head d7e2b4f9a601)
+SKIPPED [1] tests\test_liquidations.py:232: opt-in: set DAEVAI_RUN_DB_TESTS=1 to run against your real Postgres
+SKIPPED [1] tests\test_p0a_review_fixes.py:59: opt-in: set DAEVAI_RUN_DB_TESTS=1 against an isolated DB at head f4a1c9d2e730
+SKIPPED [1] tests\test_p0b_financial_safety.py:42: opt-in test against a disposable PostgreSQL database
+SKIPPED [1] tests\test_p0b_financial_safety.py:87: opt-in test against a disposable PostgreSQL database
+SKIPPED [1] tests\test_p0b_financial_safety.py:126: opt-in test against a disposable PostgreSQL database
+SKIPPED [1] tests\test_p0b_financial_safety.py:149: opt-in test against a disposable PostgreSQL database
+SKIPPED [5] tests\test_recovery_priority.py:676: opt-in PostgreSQL integration
+SKIPPED [1] tests\test_recovery_priority.py:906: opt-in PostgreSQL integration
+SKIPPED [1] tests\test_recovery_priority.py:1037: opt-in PostgreSQL integration
+SKIPPED [1] tests\test_stream_gaps.py:420: opt-in: set DAEVAI_RUN_DB_TESTS=1 to run against your real Postgres
+SKIPPED [1] tests\test_taker_buyer.py:196: opt-in PostgreSQL integration test; set DAEVAI_RUN_DB_TESTS=1 with a migrated test DB
+SKIPPED [1] tests\test_trades_retention.py:200: opt-in: set DAEVAI_RUN_DB_TESTS=1 to run against your real Postgres
+1017 passed, 24 skipped in 67.37s (0:01:07)
+
+frozen.log
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.1.1, pluggy-1.7.0 -- C:\Users\LENOVO\Documents\BigPicture\DaevAI\.venv\Scripts\python.exe
+rootdir: C:\Users\LENOVO\.codex\worktrees\p1c-features\DaevAI
+configfile: pytest.ini
+plugins: anyio-4.15.1, asyncio-1.4.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 4 items
+
+tests/test_p1b_differential.py::test_p1b_frozen_main_projection[False-trade] PASSED [ 25%]
+tests/test_p1b_differential.py::test_p1b_frozen_main_projection[False-mark] PASSED [ 50%]
+tests/test_p1b_differential.py::test_p1b_frozen_main_projection[True-trade] PASSED [ 75%]
+tests/test_p1b_differential.py::test_p1b_frozen_main_projection[True-mark] PASSED [100%]
+
+============================== 4 passed in 9.70s ==============================
+
+postgres.log
+........................................................................ [  6%]
+........................................................................ [ 13%]
+........................................................................ [ 20%]
+........................................................................ [ 27%]
+........................................................................ [ 34%]
+........................................................................ [ 41%]
+........................................................................ [ 48%]
+........................................................................ [ 55%]
+........................................................................ [ 62%]
+........................................................................ [ 69%]
+........................................................................ [ 76%]
+........................................................................ [ 82%]
+........................................................................ [ 89%]
+........................................................................ [ 96%]
+.................................                                        [100%]
+1041 passed in 89.11s (0:01:29)
+
+Disposable PostgreSQL migration head
+d7e2b4f9a601 (head)
+
+MyPy
+Success: no issues found in 157 source files
