@@ -91,6 +91,36 @@ async def test_same_content_retains_distinct_acquisitions_and_detects_corruption
 
 
 @pytest.mark.asyncio
+async def test_repeated_coverage_audits_bind_the_same_snapshot_after_restart(tmp_path: Path) -> None:
+    location = tmp_path / "index.sqlite"
+    store = DatasetStore(Registry(location), tmp_path, "research-root", quota_bytes=1 << 31)
+    grant = lease()
+    source = FixtureSource(grant.grant.source, (trade(),))
+    first = await store.extract(grant, source, tmp_path / "first")
+    replay = lease("run-development", first)
+    with store.open_snapshot(replay, first) as verified:
+        embedded = verified.coverage()
+    before = store.audit(replay, first)
+    restarted = DatasetStore(Registry(location), tmp_path, "research-root", quota_bytes=1 << 31)
+    after = restarted.audit(replay, first)
+    assert before["audit_id"] != after["audit_id"] != embedded["audit_id"]
+    assert before["snapshot"] == after["snapshot"] == first.model_dump(mode="json")
+    assert before["coverage"] == after["coverage"]
+    assert before["coverage"]["candle_coverage"] == embedded["candle_coverage"]
+    assert restarted.read_audit(replay, first, before["audit_id"]) == before
+    with pytest.raises(ResearchError, match="scope_denied"):
+        restarted.read_audit(lease("run-development"), first, before["audit_id"])
+    repaired = await restarted.extract(lease("snapshot", first),
+                                      FixtureSource(grant.grant.source, (trade(102), trade(opened=W))),
+                                      tmp_path / "repaired", parent=first)
+    with restarted.open_snapshot(lease("run-development", repaired), repaired) as verified:
+        assert verified.manifest.parent == first
+    with restarted.open_snapshot(replay, first) as verified:
+        assert verified.coverage() == embedded
+    assert source.opens == 1
+
+
+@pytest.mark.asyncio
 async def test_out_of_window_source_row_aborts_without_publication(tmp_path: Path) -> None:
     store = DatasetStore(Registry(tmp_path / "index.sqlite"), tmp_path, "research-root", quota_bytes=1 << 31)
     grant = lease()

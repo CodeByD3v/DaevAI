@@ -100,6 +100,8 @@ class PostgresSource:
     @asynccontextmanager
     async def open(self, lease: ReadLease) -> AsyncIterator[PostgresRead]:
         lease.require_payload()
+        if lease.operation not in ("snapshot", "evaluate-frozen"):
+            raise ResearchError("scope_denied")
         url = self._engine.url
         bound = lease.grant.source.database
         if (lease.grant.source != self.identity or bound is None or url.get_backend_name() != "postgresql"

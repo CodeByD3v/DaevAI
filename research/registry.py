@@ -97,6 +97,13 @@ CREATE TABLE IF NOT EXISTS acquisition_events (
     utc_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS acquisition_history ON acquisition_events(id, sequence);
+CREATE TABLE IF NOT EXISTS coverage_audits (
+    id TEXT PRIMARY KEY,
+    acquisition_id TEXT NOT NULL REFERENCES acquisitions(id),
+    manifest_sha TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    body BLOB
+);
 CREATE TABLE IF NOT EXISTS control_policy (
     sha TEXT PRIMARY KEY,
     body BLOB NOT NULL
@@ -411,6 +418,7 @@ class Registry:
             if any(state in ("STARTED", "PREPARED") for state, _ in current):
                 raise ResearchError("acquisition_in_progress")
             retained = sum(size for state, size in current if state == "PUBLISHED")
+            retained += self._audit_bytes(connection, root_id)
             available = min(MAX_SNAPSHOT_BYTES, quota_bytes - retained)
             if available <= 0:
                 raise ResearchError("snapshot_quota")
@@ -436,7 +444,9 @@ class Registry:
         state, content, manifest, size = row
         return state, content, manifest, size
 
-    def prepare_acquisition(self, lease: ReadLease, reference: SnapshotRef, size: int) -> None:
+    def prepare_acquisition(
+        self, lease: ReadLease, reference: SnapshotRef, size: int, *, audit_id: str, audit_sha: str,
+    ) -> None:
         lease.require_payload()
         with self._write() as connection:
             row = connection.execute("SELECT grant_sha, plan_sha, reserved_bytes FROM acquisitions WHERE id=?",
@@ -448,6 +458,8 @@ class Registry:
             connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'PREPARED', ?, ?, ?, ?)",
                                (reference.acquisition_id, reference.content_id, reference.manifest_sha256,
                                 size, self._clock()))
+            connection.execute("INSERT INTO coverage_audits VALUES (?, ?, ?, ?, NULL)",
+                               (audit_id, reference.acquisition_id, reference.manifest_sha256, audit_sha))
 
     def publish_acquisition(self, lease: ReadLease, reference: SnapshotRef) -> None:
         lease.require_payload()
@@ -506,6 +518,47 @@ class Registry:
                                for saved in plan.windows)):
                 raise ResearchError("scope_denied")
             return str(row[0])
+
+    @staticmethod
+    def _audit_bytes(connection: sqlite3.Connection, root_id: str) -> int:
+        used, = connection.execute(
+            "SELECT COALESCE(SUM(length(c.body)), 0) FROM coverage_audits c"
+            " JOIN acquisitions a ON a.id=c.acquisition_id WHERE a.root_id=?", (root_id,),
+        ).fetchone()
+        return int(used)
+
+    def retain_audit(
+        self, lease: ReadLease, reference: SnapshotRef, root_id: str, audit_id: str, body: bytes, quota_bytes: int,
+    ) -> None:
+        self.snapshot_location(lease, reference, root_id)
+        with self._write() as connection:
+            lease.require_snapshot(reference)
+            used, = connection.execute(
+                "SELECT COALESCE(SUM(CASE WHEN e.state='PUBLISHED' THEN e.actual_bytes"
+                " WHEN e.state IN ('STARTED', 'PREPARED') THEN a.reserved_bytes ELSE 0 END), 0)"
+                " FROM acquisitions a JOIN acquisition_events e ON e.sequence="
+                " (SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id) WHERE a.root_id=?", (root_id,),
+            ).fetchone()
+            if used + self._audit_bytes(connection, root_id) + len(body) > quota_bytes:
+                raise ResearchError("snapshot_quota")
+            connection.execute("INSERT INTO coverage_audits VALUES (?, ?, ?, ?, ?)",
+                               (audit_id, reference.acquisition_id, reference.manifest_sha256, digest(body), body))
+
+    def audit_entry(
+        self, lease: ReadLease, reference: SnapshotRef, root_id: str, audit_id: str,
+    ) -> tuple[str, bytes | None]:
+        self.snapshot_location(lease, reference, root_id)
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT sha, body FROM coverage_audits WHERE id=? AND acquisition_id=? AND manifest_sha=?",
+                (audit_id, reference.acquisition_id, reference.manifest_sha256),
+            ).fetchone()
+            if row is None:
+                raise ResearchError("unknown_coverage_audit")
+            sha, body = row
+            if body is not None and digest(body) != sha:
+                raise ResearchError("snapshot_integrity")
+            return str(sha), body
 
     def activate_control_policy(self, transition: PolicyActivation) -> None:
         from research.controls import PolicyActivation

@@ -1,6 +1,7 @@
 """Opt-in extraction checks against an explicit disposable PostgreSQL URL."""
 
 import os
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import text
@@ -12,8 +13,10 @@ from research.contracts import (
     BAR_MS,
     ActivePolicy,
     DatabaseIdentity,
+    Operation,
     ReadPlan,
     ReadWindow,
+    ResearchError,
     ScopeGrant,
     SourceIdentity,
     Span,
@@ -21,6 +24,34 @@ from research.contracts import (
 from research.postgres import PostgresSource
 
 W = BAR_MS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("operation", "database", "reason"), (
+    ("run-development", "enrolled", "scope_denied"),
+    ("snapshot", "wrong", "source_binding_mismatch"),
+))
+async def test_rejects_offline_replay_and_wrong_configured_identity_before_connect(
+    operation: Operation, database: str, reason: str,
+) -> None:
+    span = Span(start=0, end=2 * W)
+    window = ReadWindow(family="trade", event=span, evidence=span)
+    identity = SourceIdentity(name="disposable", network="testnet", venue="synthetic", database=DatabaseIdentity(
+        database="enrolled", host="127.0.0.1", port=5432,
+    ))
+    grant = ScopeGrant(grant_id="database", requester="tester", purpose="synthetic", source=identity,
+                       operations=("snapshot", "run-development"), markets=("AAA",), evaluation=span,
+                       windows=(window,), closed_through_ms=2 * W, development_end_ms=2 * W, valid_until_ms=3 * W)
+    plan = ReadPlan(grant_id=grant.grant_id, grant_sha256=grant.sha256, requester="tester", source=identity,
+                    purpose="synthetic", markets=("AAA",), evaluation=span, windows=(window,))
+    policy = ActivePolicy(requester="tester", grants=(grant,), protected=())
+    lease = authorize(plan, lambda: policy, operation, clock=lambda: W)
+    engine = Mock(url=make_url(f"postgresql+asyncpg://127.0.0.1:5432/{database}"))
+    source = PostgresSource(engine, identity, source_revision="fixture", schema_revision="fixture")
+    with pytest.raises(ResearchError, match=reason):
+        async with source.open(lease):
+            pytest.fail("unauthorized source opened")
+    engine.begin.assert_not_called()
 
 
 @pytest.mark.asyncio

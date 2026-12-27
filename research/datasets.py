@@ -408,8 +408,11 @@ class DatasetStore:
             async with asyncio.timeout(_EXPORT_SECONDS):
                 manifest = await self._build(lease, source, staging, key, limit, started, parent)
             reference = manifest.reference
-            self.registry.prepare_acquisition(lease, reference, sum(shard.size for shard in manifest.shards)
-                                              + manifest.coverage_bytes + len(manifest.canonical_bytes))
+            self.registry.prepare_acquisition(
+                lease, reference, sum(shard.size for shard in manifest.shards)
+                + manifest.coverage_bytes + len(manifest.canonical_bytes),
+                audit_id=manifest.audit_id, audit_sha=manifest.coverage_sha256,
+            )
             prepared = True
             # Reserve the destination with an exclusive mkdir in the private root.
             destination.mkdir()
@@ -484,6 +487,51 @@ class DatasetStore:
             if isinstance(error, OSError):
                 raise ResearchError("snapshot_integrity") from None
             raise
+
+    def audit(self, lease: ReadLease, reference: SnapshotRef) -> dict[str, object]:
+        """Recompute coverage from a verified development acquisition."""
+        if lease.operation != "run-development":
+            raise ResearchError("scope_denied")
+        started = self.clock()
+        with self.open_snapshot(lease, reference) as snapshot:
+            guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
+            guard.check()
+            manifest = snapshot.manifest
+            audit = CoverageBuilder(manifest.markets)
+            shards = enumerate(manifest.shards)
+            next_shard = next(shards, None)
+            for segment, window in enumerate(manifest.windows):
+                coverage = audit.window(window)
+                while next_shard is not None and next_shard[1].segment == segment:
+                    index, _ = next_shard
+                    with snapshot.reference_reader(index) as source:
+                        while line := source.readline(MAX_RECORD_BYTES + 1):
+                            coverage.consume(snapshot.decode_reference(index, line))
+                    guard.check()
+                    next_shard = next(shards, None)
+                coverage.finish()
+            if next_shard is not None:
+                raise ResearchError("snapshot_integrity")
+            audit_id = uuid4().hex
+            result = {
+                "audit_id": audit_id, "snapshot": reference.model_dump(mode="json"),
+                "audit_policy": "daevai.research.coverage.v1", "started_ms": started,
+                "verified_ms": self.clock(), "coverage": audit.report(),
+            }
+            self.registry.retain_audit(lease, reference, self.root_id, audit_id,
+                                       canonical_json(result), self.quota_bytes)
+            return result
+
+    def read_audit(self, lease: ReadLease, reference: SnapshotRef, audit_id: str) -> dict[str, object]:
+        if lease.operation != "run-development":
+            raise ResearchError("scope_denied")
+        sha, body = self.registry.audit_entry(lease, reference, self.root_id, audit_id)
+        if body is not None:
+            return cast(dict[str, object], json.loads(body))
+        with self.open_snapshot(lease, reference) as snapshot:
+            if (snapshot.manifest.audit_id, snapshot.manifest.coverage_sha256) != (audit_id, sha):
+                raise ResearchError("snapshot_integrity")
+            return cast(dict[str, object], snapshot.coverage())
 
     def recover_development(self, lease: ReadLease, reference: SnapshotRef) -> SnapshotRef:
         name = self.registry.recovery_location(lease, reference, self.root_id)
