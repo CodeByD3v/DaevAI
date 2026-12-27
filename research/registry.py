@@ -1,0 +1,320 @@
+"""Coordinator-local durable ledger, separate from the application database."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from pathlib import Path
+from uuid import uuid4
+
+from research.access import ReadLease, _FrozenRead, utc_ms
+from research.contracts import (
+    AccessEvent,
+    Freeze,
+    Outcome,
+    Registration,
+    ResearchError,
+    TrialEvent,
+    TrialPlan,
+)
+from research.manifest import canonical_json, decode, digest
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS registrations (
+    id TEXT PRIMARY KEY,
+    sha TEXT NOT NULL UNIQUE,
+    body BLOB NOT NULL,
+    parent_sha TEXT REFERENCES registrations(sha)
+);
+CREATE TABLE IF NOT EXISTS attempts (
+    id TEXT PRIMARY KEY,
+    trial_id TEXT NOT NULL UNIQUE,
+    registration_id TEXT NOT NULL REFERENCES registrations(id),
+    kind TEXT NOT NULL,
+    body BLOB NOT NULL,
+    configurations INTEGER NOT NULL,
+    fits INTEGER NOT NULL,
+    evaluations INTEGER NOT NULL,
+    retry_of TEXT UNIQUE REFERENCES attempts(id)
+);
+CREATE INDEX IF NOT EXISTS attempts_by_registration ON attempts(registration_id, kind);
+CREATE TABLE IF NOT EXISTS trial_events (
+    sequence INTEGER PRIMARY KEY,
+    attempt_id TEXT NOT NULL REFERENCES attempts(id),
+    state TEXT NOT NULL,
+    utc_ms INTEGER NOT NULL,
+    reason TEXT
+);
+CREATE INDEX IF NOT EXISTS events_by_attempt ON trial_events(attempt_id, sequence);
+CREATE TABLE IF NOT EXISTS freezes (
+    id TEXT PRIMARY KEY,
+    registration_id TEXT NOT NULL REFERENCES registrations(id),
+    sha TEXT NOT NULL UNIQUE,
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS consumed (
+    freeze_id TEXT PRIMARY KEY REFERENCES freezes(id),
+    grant_sha TEXT NOT NULL UNIQUE,
+    access_id TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS contamination (
+    grant_sha TEXT PRIMARY KEY,
+    utc_ms INTEGER NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS access_events (
+    sequence INTEGER PRIMARY KEY,
+    freeze_id TEXT NOT NULL REFERENCES freezes(id),
+    body BLOB NOT NULL,
+    audit BLOB
+);
+"""
+
+
+class Registry:
+    """Atomic reservations and append-only transitions on bounded SQLite locks."""
+
+    def __init__(self, path: Path, *, clock: Callable[[], int] = utc_ms) -> None:
+        self.path = path
+        self._clock = clock
+        with self._connection() as connection:
+            connection.executescript(_SCHEMA)
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        try:
+            with closing(sqlite3.connect(self.path, timeout=3, isolation_level=None)) as connection:
+                connection.execute("PRAGMA foreign_keys = ON")
+                connection.execute("PRAGMA synchronous = FULL")
+                yield connection
+        except sqlite3.Error:
+            raise ResearchError("registry_unavailable") from None
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with self._connection() as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+
+    @staticmethod
+    def _registration(connection: sqlite3.Connection, registration_id: str) -> Registration:
+        row = connection.execute("SELECT sha, body FROM registrations WHERE id = ?", (registration_id,)).fetchone()
+        if row is None:
+            raise ResearchError("unknown_registration")
+        sha, body = row
+        record = decode(Registration, body)
+        if digest(body) != sha or record.registration_id != registration_id:
+            raise ResearchError("registry_integrity")
+        return record
+
+    def registration(self, registration_id: str) -> Registration:
+        with self._connection() as connection:
+            return self._registration(connection, registration_id)
+
+    def register(self, registration: Registration) -> None:
+        record = decode(Registration, registration.canonical_bytes)
+        with self._write() as connection:
+            row = connection.execute("SELECT sha FROM registrations WHERE id = ?", (record.registration_id,)).fetchone()
+            if row is not None:
+                if self._registration(connection, record.registration_id) != record:
+                    raise ResearchError("registration_conflict")
+                return
+            if record.parent_sha256 is not None:
+                parent = connection.execute("SELECT id FROM registrations WHERE sha = ?", (record.parent_sha256,)).fetchone()
+                if (parent is None or self._registration(connection, parent[0]).registered_ms >= record.registered_ms
+                        or record.purpose == "qualified_prospective"):
+                    raise ResearchError("invalid_registration_lineage")
+            connection.execute("INSERT INTO registrations VALUES (?, ?, ?, ?)", (
+                record.registration_id, record.sha256, record.canonical_bytes, record.parent_sha256,
+            ))
+
+    def reserve(self, plan: TrialPlan) -> str:
+        request = decode(TrialPlan, plan.canonical_bytes)
+        attempt_id = uuid4().hex
+        with self._write() as connection:
+            record = self._registration(connection, request.registration_id)
+            now = self._clock()
+            if not record.registered_ms <= now <= record.deadline_ms:
+                raise ResearchError("registration_deadline")
+            if connection.execute("SELECT 1 FROM attempts WHERE trial_id = ?", (request.trial_id,)).fetchone():
+                raise ResearchError("trial_already_registered")
+            if request.retry_of is not None:
+                self._check_retry(connection, request, record)
+            used = connection.execute(
+                "SELECT COALESCE(SUM(configurations),0), COALESCE(SUM(fits),0),"
+                " COALESCE(SUM(evaluations),0) FROM attempts WHERE registration_id=? AND kind=?",
+                (request.registration_id, request.kind),
+            ).fetchone()
+            budget = record.candidate_budget if request.kind == "candidate" else record.control_budget
+            requested = (request.units.configurations, request.units.fits, request.units.evaluations)
+            maximum = (budget.configurations, budget.fits, budget.evaluations)
+            if any(before + need > cap for before, need, cap in zip(used, requested, maximum, strict=True)):
+                raise ResearchError("budget_exhausted")
+            connection.execute("INSERT INTO attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                attempt_id, request.trial_id, request.registration_id, request.kind,
+                request.canonical_bytes, *requested, request.retry_of,
+            ))
+            connection.execute("INSERT INTO trial_events VALUES (NULL, ?, 'STARTED', ?, NULL)", (attempt_id, now))
+        return attempt_id
+
+    @staticmethod
+    def _check_retry(connection: sqlite3.Connection, plan: TrialPlan, registration: Registration) -> None:
+        ancestor = connection.execute("SELECT body FROM attempts WHERE id = ?", (plan.retry_of,)).fetchone()
+        if ancestor is None:
+            raise ResearchError("retry_not_permitted")
+        previous = decode(TrialPlan, ancestor[0])
+        history = connection.execute(
+            "SELECT state, reason FROM trial_events WHERE attempt_id=? ORDER BY sequence", (plan.retry_of,),
+        ).fetchall()
+        count, = connection.execute(
+            "SELECT COUNT(*) FROM attempts WHERE registration_id=? AND retry_of IS NOT NULL",
+            (plan.registration_id,),
+        ).fetchone()
+        if (history != [("STARTED", None), ("ERROR", "infrastructure_before_result")]
+                or previous.model_dump(exclude={"trial_id", "retry_of"})
+                != plan.model_dump(exclude={"trial_id", "retry_of"})
+                or count >= registration.retry_limit
+                or connection.execute("SELECT 1 FROM attempts WHERE retry_of=?", (plan.retry_of,)).fetchone()):
+            raise ResearchError("retry_not_permitted")
+
+    def expose(self, attempt_id: str) -> None:
+        self._transition(attempt_id, "EXPOSED", None)
+
+    def finish(self, attempt_id: str, status: Outcome, reason: str | None = None) -> None:
+        if status not in ("REJECTED", "ERROR", "INSUFFICIENT", "RECORDED", "PASS", "FAIL"):
+            raise ResearchError("invalid_trial_transition")
+        self._transition(attempt_id, status, reason)
+
+    def mark_interrupted(self, attempt_id: str) -> None:
+        """Called after the coordinator has verified a worker is no longer active."""
+        self._transition(attempt_id, "INTERRUPTED", "worker_interrupted")
+
+    def _transition(self, attempt_id: str, state: str, reason: str | None) -> None:
+        with self._write() as connection:
+            row = connection.execute(
+                "SELECT state FROM trial_events WHERE attempt_id = ? ORDER BY sequence DESC LIMIT 1", (attempt_id,),
+            ).fetchone()
+            if (row is None or row[0] not in ("STARTED", "EXPOSED")
+                    or state == "EXPOSED" and row[0] != "STARTED"
+                    or reason == "infrastructure_before_result" and row[0] != "STARTED"):
+                raise ResearchError("invalid_trial_transition")
+            event = TrialEvent.model_validate({
+                "attempt_id": attempt_id, "state": state, "utc_ms": self._clock(), "reason": reason,
+            })
+            connection.execute("INSERT INTO trial_events VALUES (NULL, ?, ?, ?, ?)",
+                               (event.attempt_id, event.state, event.utc_ms, event.reason))
+
+    def trials(self, registration_id: str) -> tuple[TrialEvent, ...]:
+        with self._connection() as connection:
+            return tuple(TrialEvent(attempt_id=key, state=state, utc_ms=when, reason=reason)
+                         for key, state, when, reason in connection.execute(
+                             "SELECT e.attempt_id, e.state, e.utc_ms, e.reason FROM trial_events e"
+                             " JOIN attempts a ON e.attempt_id=a.id WHERE a.registration_id=? ORDER BY e.sequence",
+                             (registration_id,)))
+
+    def approve_freeze(self, freeze: Freeze) -> None:
+        approved = decode(Freeze, freeze.canonical_bytes)
+        with self._write() as connection:
+            registration = self._registration(connection, approved.registration_id)
+            if (registration.purpose != "qualified_prospective"
+                    or registration.sha256 != approved.registration_sha256
+                    or registration.grant_sha256 != approved.grant_sha256
+                    or not registration.registered_ms <= approved.frozen_ms <= registration.deadline_ms
+                    or approved.evaluation.end > registration.deadline_ms):
+                raise ResearchError("freeze_mismatch")
+            row = connection.execute("SELECT body FROM freezes WHERE id = ?", (approved.freeze_id,)).fetchone()
+            if row is not None:
+                if row[0] != approved.canonical_bytes:
+                    raise ResearchError("freeze_mismatch")
+                return
+            connection.execute("INSERT INTO freezes VALUES (?, ?, ?, ?)", (
+                approved.freeze_id, approved.registration_id, approved.sha256, approved.canonical_bytes,
+            ))
+
+    def _consume(self, lease: ReadLease, freeze: Freeze) -> str:
+        lease.recheck()
+        if (lease.operation != "evaluate-frozen" or lease.grant.sha256 != freeze.grant_sha256
+                or lease.plan.evaluation != freeze.evaluation or lease.grant.source.venue != "synthetic"
+                or lease._clock() < freeze.evaluation.end):
+            raise ResearchError("freeze_mismatch")
+        access_id = uuid4().hex
+        with self._write() as connection:
+            row = connection.execute("SELECT sha, body FROM freezes WHERE id=?", (freeze.freeze_id,)).fetchone()
+            if row is None or row != (freeze.sha256, freeze.canonical_bytes):
+                raise ResearchError("freeze_mismatch")
+            if connection.execute("SELECT 1 FROM contamination WHERE grant_sha=?", (freeze.grant_sha256,)).fetchone():
+                raise ResearchError("contaminated_grant")
+            if connection.execute("SELECT 1 FROM consumed WHERE grant_sha=?", (freeze.grant_sha256,)).fetchone():
+                raise ResearchError("grant_consumed")
+            connection.execute("INSERT INTO consumed VALUES (?, ?, ?)", (freeze.freeze_id, freeze.grant_sha256, access_id))
+            event = AccessEvent(access_id=access_id, state="STARTED", utc_ms=self._clock())
+            audit = canonical_json({
+                "requester": lease.plan.requester, "operation": lease.operation,
+                "registration_sha256": freeze.registration_sha256, "freeze_sha256": freeze.sha256,
+                "scope_sha256": lease.plan.sha256, "families": sorted({window.family for window in lease.windows}),
+            })
+            connection.execute("INSERT INTO access_events VALUES (NULL, ?, ?, ?)",
+                               (freeze.freeze_id, event.canonical_bytes, audit))
+        return access_id
+
+    @contextmanager
+    def frozen_access(self, lease: ReadLease, freeze: Freeze) -> Iterator[ReadLease]:
+        """Consume before yielding a read capability; interruption is never refunded."""
+        try:
+            access_id = self._consume(lease, freeze)
+        except ResearchError as error:
+            if error.reason != "registry_unavailable":
+                self._log_denial(freeze.freeze_id, error.reason)
+            raise
+        session = _FrozenRead()
+        status: str = "INTERRUPTED"
+        try:
+            yield replace(lease, _frozen_read=session)
+            lease.recheck()
+            status = "RECORDED"
+        finally:
+            session.open = False
+            counts = session.counts
+            event = AccessEvent.model_validate({
+                "access_id": access_id, "state": status, "utc_ms": self._clock(),
+                "reason": None if status == "RECORDED" else "evaluation_interrupted",
+                "rows": None if counts is None else sum(row[0] for row in counts.values()),
+                "byte_count": None if counts is None else sum(row[1] for row in counts.values()),
+            })
+            with self._write() as connection:
+                connection.execute("INSERT INTO access_events VALUES (NULL, ?, ?, ?)", (
+                    freeze.freeze_id, event.canonical_bytes, None if counts is None else canonical_json(counts),
+                ))
+
+    def _log_denial(self, freeze_id: str, reason: str) -> None:
+        event = AccessEvent(access_id=uuid4().hex, state="DENIED", utc_ms=self._clock(), reason=reason,
+                            rows=0, byte_count=0)
+        with self._write() as connection:
+            connection.execute(
+                "INSERT INTO access_events (freeze_id, body) SELECT id, ? FROM freezes WHERE id=?",
+                (event.canonical_bytes, freeze_id),
+            )
+
+    def mark_frozen_interrupted(self, freeze_id: str) -> None:
+        """Recover a dead evaluation without claiming a final payload count."""
+        with self._write() as connection:
+            row = connection.execute("SELECT access_id FROM consumed WHERE freeze_id=?", (freeze_id,)).fetchone()
+            if row is None:
+                raise ResearchError("freeze_mismatch")
+            events = [decode(AccessEvent, body) for body, in connection.execute(
+                "SELECT body FROM access_events WHERE freeze_id=? ORDER BY sequence", (freeze_id,),
+            )]
+            if any(event.access_id == row[0] and event.state != "STARTED" for event in events):
+                return
+            event = AccessEvent(access_id=row[0], state="INTERRUPTED", utc_ms=self._clock(),
+                                reason="worker_interrupted")
+            connection.execute("INSERT INTO access_events (freeze_id, body) VALUES (?, ?)",
+                               (freeze_id, event.canonical_bytes))
+
+    def access_events(self, freeze_id: str) -> tuple[AccessEvent, ...]:
+        with self._connection() as connection:
+            return tuple(decode(AccessEvent, body) for body, in connection.execute(
+                "SELECT body FROM access_events WHERE freeze_id=? ORDER BY sequence", (freeze_id,),
+            ))

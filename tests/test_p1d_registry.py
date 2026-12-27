@@ -54,11 +54,11 @@ def test_registration_immutable_and_canonical(tmp_path: Path) -> None:
 
 def test_concurrent_attempts_cannot_overspend_and_exposed_error_keeps_charge(tmp_path: Path) -> None:
     path = tmp_path / "registry.sqlite"
-    Registry(path).register(registration())
+    Registry(path, clock=lambda: W).register(registration())
     barrier = Barrier(2)
 
     def allocate(index: int) -> str:
-        registry = Registry(path)
+        registry = Registry(path, clock=lambda: W)
         plan = TrialPlan(trial_id=f"trial{index}", registration_id="study", configuration_sha256=PIN,
                          kind="candidate", units=Budget(configurations=1, fits=1, evaluations=1))
         barrier.wait(timeout=5)
@@ -99,7 +99,7 @@ def test_prospective_access_is_journaled_once_and_cannot_retry_after_failure(tmp
         grant_id=grant.grant_id, grant_sha256=grant.sha256, requester="evaluator",
         source=source, purpose=grant.purpose, markets=grant.markets, evaluation=scope, windows=(window,),
     )
-    policy = ActivePolicy(grants=(grant,), protected=(scope,))
+    policy = ActivePolicy(requester="evaluator", grants=(grant,), protected=(scope,))
     lease = authorize(plan, lambda: policy, "evaluate-frozen", clock=lambda: 9 * W)
     with pytest.raises(ResearchError, match="freeze_required"):
         lease.read(window, lambda _: pytest.fail("premature read"))
@@ -109,4 +109,7 @@ def test_prospective_access_is_journaled_once_and_cannot_retry_after_failure(tmp
         raise RuntimeError("interrupted")
     with pytest.raises(ResearchError, match="grant_consumed"), registry.frozen_access(lease, freeze):
         pytest.fail("interrupted frozen attempt was retried")
-    assert [row.state for row in registry.access_events(freeze.freeze_id)] == ["STARTED", "INTERRUPTED"]
+    assert [row.state for row in registry.access_events(freeze.freeze_id)] == ["STARTED", "INTERRUPTED", "DENIED"]
+    assert registry.access_events(freeze.freeze_id)[-1].reason == "grant_consumed"
+    with pytest.raises(ResearchError, match="freeze_required"):
+        frozen.read(window, lambda _: pytest.fail("expired evaluation capability"))

@@ -1,7 +1,5 @@
 """Independent boundary cases for the W10 coordinator."""
 
-from collections.abc import Callable
-
 import pytest
 
 from research.access import authorize
@@ -40,7 +38,8 @@ def development() -> tuple[ScopeGrant, ReadPlan, ActivePolicy]:
         source=source, purpose=grant.purpose, markets=("AAA",),
         evaluation=grant.evaluation, windows=windows,
     )
-    policy = ActivePolicy(grants=(grant,), protected=(Span(start=authorized.end, end=10 * W),))
+    policy = ActivePolicy(requester="researcher", grants=(grant,),
+                          protected=(Span(start=authorized.end, end=10 * W),))
     return grant, plan, policy
 
 
@@ -75,9 +74,8 @@ def test_complete_candle_and_evidence_bounds_precede_payload_reads() -> None:
 def test_recheck_policy_revocation_before_open() -> None:
     _, plan, policy = development()
     current = [policy]
-    active: Callable[[], ActivePolicy] = lambda: current[0]  # noqa: E731
-    lease = authorize(plan, active, "snapshot", clock=lambda: W)
-    current[0] = ActivePolicy(grants=(), protected=policy.protected)
+    lease = authorize(plan, lambda: current[0], "snapshot", clock=lambda: W)
+    current[0] = ActivePolicy(requester="researcher", grants=(), protected=policy.protected)
     with pytest.raises(ResearchError, match="scope_denied"):
         lease.read(lease.windows[0], _not_called)
 
