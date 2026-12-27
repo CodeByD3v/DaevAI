@@ -93,6 +93,8 @@ application tables cannot serve as an implicit as-of source.
 | `40db773` | One active replay worker per coordinator registry | 6 registry and runner tests passed in 2.47 s. Before the fix the worker reservation API was absent. The concurrency fixture checked that a second coordinator cannot read inputs or consume a trial while the worker is busy. The durable study ledger stays readable. |
 | `0026573` | Required mask before strategy callbacks and bounded execution revision aliases | Both cases reproduced defects before the fix. The denied callback attempted to observe a required-missing feature, and the alias created a false conflict despite a valid parent. The post-fix cases passed, including future and contradictory versions, independent reversed arrivals and an invalid later parent. |
 | `4b75b6c` | Direct replay arm resource enforcement | The deliberately oversized input reached iteration before the guard. The fix measures trade plus mark rows before iteration. All 12 replay and coordinator tests passed, as did scoped Ruff and MyPy. |
+| `ba5401a` | Six-comparison economic gates, failed report promotion, and concurrent snapshot publishers | 10 reporting/snapshot tests passed in 1.85 s. Ruff and scoped MyPy passed. A blocked second publisher never opened its source. A failed report manifest promotion left no verifiable partial result. |
+| `030a1e3` | Read-only write rejection, statement timeout and subsequent source reuse | The first write probe observed the adapter's redacted `source_read_failed`. The adjusted probe verified PostgreSQL SQLSTATE `25006` inside the read-only transaction. A locked synthetic source verified the 30 s default and short test deadline, typed `statement_timeout` and subsequent read. All three focused PostgreSQL tests passed in 1.05 s against a fresh disposable instance after the adjustment. |
 
 ## Complete regression suites
 
@@ -166,6 +168,18 @@ replications.
 The unchanged seven-workload P1-C matrix was started at
 `4da1c5099d7b98cb52e7f8b41d97d10f99de964d`, with seed `20261221` and five scored
 repeats per applicable variant. This checkpoint leaves that matrix in progress.
+
+## Independent arithmetic
+
+The retained standard-library oracle was rerun from the repository root under
+CPython 3.11.9 at the `030a1e3` checkpoint. Exact integer binomial tails gave
+0.039708105234 as the programme bound for blocking an acceptable programme and
+0.014581628261 for admitting an unacceptable one. The one-sided 95% endpoints
+were 0.093289150314 for 44 null rejections and 0.726112166310 for 454 detections
+out of 600. In the declared toy Gaussian power fixture, 100 periods gave MDE
+0.004853401550, rejection probability 0.8 at MDE and materiality probability
+0.461072433340 at the separate 0.005 threshold.
+[Independent executable arithmetic](evidence/p1d_specification_remediation_math.md)
 
 ## Module and document inventory
 
