@@ -13,3 +13,11 @@ def test_supervisor_distinguishes_deadline_and_memory_failures(tmp_path: Path) -
                                 stderr=tmp_path / f"{reason}.err")
         assert result.state == reason
         assert result.exit_code != 0
+
+
+def test_supervisor_counts_python_worker_memory(tmp_path: Path) -> None:
+    result = measure_module("tools.benchmark_p1d", ("--worker", "overflow"), seconds=15, rss=REPLAY_RSS,
+                            directory=Path.cwd(), stdout=tmp_path / "out", stderr=tmp_path / "err")
+    assert result.state == "completed"
+    # The Windows virtual environment launcher alone uses much less than this.
+    assert result.peak_rss_bytes > 16 << 20

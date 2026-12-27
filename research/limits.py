@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -40,6 +41,15 @@ class WorkerMetrics:
     exit_code: int
 
 
+def _stop_worker(child: subprocess.Popen[bytes], observed: psutil.Process) -> None:
+    with suppress(psutil.NoSuchProcess):
+        for process in reversed(observed.children(recursive=True)):
+            with suppress(psutil.NoSuchProcess):
+                process.kill()
+    child.kill()
+    child.wait()
+
+
 def measure_module(
     module: str, arguments: tuple[str, ...], *, seconds: float, rss: int,
     directory: Path, stdout: Path, stderr: Path,
@@ -60,12 +70,19 @@ def measure_module(
         try:
             while child.poll() is None:
                 try:
-                    peak = max(peak, observed.memory_info().rss)
+                    # On Windows a virtual environment launcher owns the subprocess
+                    # handle, while the actual interpreter runs in its child.
+                    sample = 0
+                    for process in (observed, *observed.children(recursive=True)):
+                        with suppress(psutil.NoSuchProcess):
+                            info = process.memory_info()
+                            sample += getattr(info, "peak_wset", info.rss)
+                    peak = max(peak, sample)
                 except psutil.NoSuchProcess:
                     break
                 if monotonic() - started > seconds or peak > rss:
                     state = "timeout" if peak <= rss else "rss_limit"
-                    child.kill()
+                    _stop_worker(child, observed)
                     break
                 try:
                     child.wait(.025)
@@ -73,8 +90,7 @@ def measure_module(
                     pass
             status = child.wait()
         except BaseException:
-            child.kill()
-            child.wait()
+            _stop_worker(child, observed)
             raise
     if status and state == "completed":
         state = "error"
