@@ -109,8 +109,17 @@ on Windows and CPython 3.11.9. Both suites used
 
 The subsequent change to the P1-D coordinator and execution bridge is at
 `4b75b6cb73ad21e5084736f5d024cda28244cb72`. Its focused results are recorded
-above. The earlier suite counts remain tied to their exact revision. W10-31 also
-requires the affected P1-C resource matrix.
+above. The earlier suite counts remain tied to their exact revision.
+
+The final source and fixture suite was rerun at
+`584aeab42d57f6f9ac4b8c252d7f44dd38c1da9c`, on the same Windows/CPython 3.11.9
+environment and with the same pytest command.
+
+| Suite | Result |
+| --- | --- |
+| Standard | 1,094 passed, 25 PostgreSQL-only skips, 74.41 s. |
+| Fresh loopback PostgreSQL 18 at Alembic head `d7e2b4f9a601` | 1,119 passed, zero skips, 106.07 s. The disposable cluster was stopped after testing. |
+| Static and whitespace at source-equivalent `e5ad2a6` | `ruff check --no-cache .` passed. `mypy --explicit-package-bases .` passed on all 186 files. `git diff --check 36cc63f..HEAD` passed. |
 
 ## Financial compatibility
 
@@ -179,11 +188,29 @@ unverified. [Lifecycle fixture](../../tests/test_p1d_runner.py)
 
 The unchanged seven-workload P1-C matrix was started at
 `4da1c5099d7b98cb52e7f8b41d97d10f99de964d`, with seed `20261221` and five scored
-repeats per applicable variant. The representative workload returned
-13,051.64 decisions/s for compute and 5,994.47 decisions/s for encoding.
-Its encoded gate failed against the original 6,000 decisions/s limit. Its compute,
-latency, memory, deterministic byte and identical input gates passed. This
-checkpoint leaves the other workloads in progress.
+repeats per applicable variant. It completed all 126 workers using
+`python -B -m tools.benchmark_p1c --out <new-dir> --shapes representative stress small cap scale_1x scale_2x long`.
+The feature source and harness are identical to the final source revision.
+
+| P1-C workload | Observed check |
+| --- | --- |
+| Representative | 13,051.64 decisions/s compute and 5,994.47 encoded. The 6,000 encoded gate failed. Latency, RSS, canonical bytes and input checks passed. |
+| Stress | 15,772.72 decisions/s compute and 7,777.04 encoded. All stress gates passed. |
+| Small | 0.597 s median compute. All small gates passed. |
+| Cap | Retained state per key and input checks passed. |
+| Scale 1× / 2× | Time ratio 2.1022, heap ratio 1.9785. Both scaling gates passed. |
+| Long | State growth and memory gate passed, with 0.047 MiB RSS uplift. |
+
+[Raw P1-C resource matrix](evidence/p1d_2026-12-27_p1c_resource_matrix.json)
+
+After adding the direct replay arm guard, the affected P1-D workloads were
+repeated at `584aeab42d57f6f9ac4b8c252d7f44dd38c1da9c` with seed `20261227`.
+Both 249,660-candle arms matched the earlier equity digest and took 1.009 and
+0.971 s with peak RSS of 101.36 and 101.42 MiB. Both 2,538,948-row overflow
+attempts failed before replay as designed. Each control pilot used 18 engine
+calls and ran no programme replicates. Projected time was 8,732–9,227 s, subject
+to the generator and retention limitations above.
+[Final affected resource rerun](evidence/p1d_2026-12-27_affected_resource_rerun.json)
 
 ## Independent arithmetic
 
