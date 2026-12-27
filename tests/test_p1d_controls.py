@@ -1,6 +1,7 @@
 """Exact Monte Carlo arithmetic and immutable control acceptance fixtures."""
 
 from fractions import Fraction
+from math import comb
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,25 @@ def test_known_edge_detection_does_not_require_economic_pass() -> None:
     assert exact_binomial_limits(10, 10)[0] == pytest.approx(.05**.1, abs=1e-13)
     assert not screen(scenario, tuple(Replication(index=i, detected=i < 453) for i in range(600)),
                       activated=True).accepted
+
+
+def test_legacy_and_approved_operating_characteristics_against_integer_oracle() -> None:
+    def cdf(trials: int, count: int, rate: Fraction) -> Fraction:
+        num, den = rate.as_integer_ratio()
+        return Fraction(sum(comb(trials, i) * num**i * (den - num)**(trials - i)
+                            for i in range(count + 1)), den**trials)
+
+    good_null, bad_null = Fraction(1, 20), Fraction(1, 10)
+    good_edge, bad_edge = Fraction(4, 5), Fraction(7, 10)
+    false_block, false_accept = Fraction(8, 1000), Fraction(25, 1000)
+    assert 1 - cdf(400, 30, good_null) > false_block >= 1 - cdf(400, 31, good_null)
+    assert cdf(400, 28, bad_null) <= false_accept < cdf(400, 29, bad_null)
+    for trials, count, rate in ((400, 20, good_null), (400, 319, good_edge), (600, 44, good_null),
+                                (600, 44, bad_null), (600, 453, good_edge), (600, 453, bad_edge)):
+        assert null_acceptance_probability(trials, count, rate) == pytest.approx(float(cdf(trials, count, rate)),
+                                                                                abs=1e-14)
+    assert 3 * (1 - cdf(600, 44, good_null)) + 6 * cdf(600, 453, good_edge) <= Fraction(1, 20)
+    assert max(cdf(600, 44, bad_null), 1 - cdf(600, 453, bad_edge)) <= false_accept
 
 
 def test_exact_policy_activation_does_not_authorize_compute(tmp_path: Path) -> None:

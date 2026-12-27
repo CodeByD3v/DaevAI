@@ -14,8 +14,10 @@ from research.contracts import BAR_MS, Span
 from research.datasets import DatasetStore
 from research.registry import Registry
 from research.replay import (
+    EmaReference,
     ExecutionProjection,
     ReleaseBridge,
+    decisions,
     run_fold_arm,
     seal_decisions,
     snapshot_decisions,
@@ -23,6 +25,7 @@ from research.replay import (
 )
 from shared.models import Direction
 from strategy.base import Bar, TradeIntent
+from strategy.ema_cross import EmaCrossStrategy
 from tests.p1c_cases import authorized, candle, feed
 from tests.test_p1d_snapshots import FixtureSource, lease, trade
 
@@ -48,6 +51,33 @@ def test_after_cutoff_repair_changes_only_a_separately_admitted_lag() -> None:
     assert second[0].candle is not None and second[0].candle.bar.close == 100
     assert lagged[0].candle is not None and lagged[0].candle.bar.close == 120
     assert lagged[0].cutoff_ms == W + 1
+
+
+def test_ema_atr_uses_the_sealed_warmup_and_rewarms_after_a_gap() -> None:
+    scope, raw_request = authorized(A)
+    request = replace(raw_request, start_ms=W, end_ms=11 * W, warmup_start_ms=W)
+    stream = StreamKey(A, "candle")
+    profile = FeatureProfile("no-mask", ())
+    validation = Span(start=3 * W, end=11 * W)
+    flat = (100, 100, 100, 100, 100)
+    rising = (100, 105, 99, 104, 100)
+    bars = [candle(request, i, key=A, values=flat if i % 5 != 3 else rising, record_id=f"bar{i}")
+            for i in (0, 1, 2, 3, 5, 6, 7, 8)]
+    repair = candle(request, 0, key=A, values=(100, 121, 99, 120, 100),
+                    record_id="repair", supersedes="bar0", available=W + 1)
+
+    def collect(observations):
+        policy = EmaReference()
+        policy.strategy = EmaCrossStrategy(fast=2, slow=3, atr_period=2)
+        sealed = seal_decisions(scope, request, feed(request, {stream: observations}), profile)
+        return tuple(decisions(sealed, policy, validation))
+
+    baseline = collect(bars)
+    assert collect([bars[0], repair, *bars[1:]]) == baseline
+    assert baseline[3].intent == TradeIntent(Direction.LONG, 98, 113, 48, rationale="EMA2/3 cross, ATR2=3")
+    assert baseline[4].reason == "decision_candle_unavailable"
+    assert all(item.intent is None for item in baseline[4:8])
+    assert baseline[8].intent == baseline[3].intent
 
 
 def test_release_bridge_is_time_only_and_engine_retains_price_validation() -> None:
