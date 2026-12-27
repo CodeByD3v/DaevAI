@@ -12,7 +12,7 @@ from backtest.models import BacktestConfig
 from features.contracts import MarketKey, StreamKey
 from features.manifest import feature_manifest, snapshot_bytes
 from features.registry import DEFAULT_PARAMETERS, FeatureProfile
-from research.contracts import BAR_MS, ResearchError, Span
+from research.contracts import BAR_MS, MAX_ARM_CANDLES, ResearchError, Span
 from research.datasets import DatasetStore
 from research.registry import Registry
 from research.replay import (
@@ -228,3 +228,16 @@ def test_cost_stress_reruns_sizing_and_preserves_funding_and_liquidation_fees() 
         assert result.equity_curve[-1][1] == pytest.approx(1000 + record.net_pnl)
     assert stressed_cfg.liquidation_fee == cfg.liquidation_fee
     assert one.funding == two.funding
+
+
+def test_direct_replay_arm_overflow_is_rejected_before_candle_iteration() -> None:
+    class OversizedBars(list[Bar]):
+        def __len__(self) -> int:
+            return MAX_ARM_CANDLES + 1
+
+        def __iter__(self):
+            pytest.fail("overflowing arm started reading candle payloads")
+
+    execution = ExecutionProjection({"A": OversizedBars()}, {}, FundingSchedule(0), Span(start=0, end=W))
+    with pytest.raises(ResearchError, match="replay_candle_limit"):
+        run_fold_arm(BacktestConfig(timeframe="4h"), execution, (), name="oversized")

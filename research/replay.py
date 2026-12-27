@@ -322,6 +322,15 @@ def run_fold_arm(
     name: str, diagnostics: bool = False,
 ) -> BacktestResult:
     """Replay the existing shared financial engine, never a second portfolio."""
+    if config.liquidation_source != "mark" and execution.marks:
+        raise ResearchError("trade_projection_has_mark_input")
+    rows = sum(len(series) for series in execution.trade.values()) + sum(
+        len(series) for series in execution.marks.values()
+    )
+    if rows > MAX_ARM_CANDLES or len(execution.trade) > MAX_MARKETS:
+        raise ResearchError("replay_candle_limit")
+    guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
+    guard.check()
     start, end = execution.window.start, execution.window.end
     periods = (end - start) // BAR_MS
     if (config.timeframe != "4h" or not execution.trade or start % BAR_MS or end % BAR_MS
@@ -334,7 +343,6 @@ def run_fold_arm(
                                                    for symbol in execution.trade):
         raise ResearchError("mark_coverage")
     marks = MarkHistory("4h", start, end, execution.marks, end) if config.liquidation_source == "mark" else None
-    guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
     guard.check()
     engine = Backtester(config, ReleaseBridge(orders, execution.window, name=name, guard=guard), execution.funding)
     result = engine.run(execution.trade, trade_from_ms=start, mark_history=marks, capture_diagnostics=diagnostics)
