@@ -59,7 +59,8 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
     if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
         pytest.skip("opt-in disposable PostgreSQL snapshot transaction test")
     url = make_url(os.environ["DATABASE_URL"])
-    if url.host != "127.0.0.1" or not (url.database or "").startswith("daevai_p1d_"):
+    if (url.host != "127.0.0.1" or url.database is None or not url.database.startswith("daevai_p1d_")
+            or url.port is None):
         pytest.skip("requires a disposable loopback database explicitly named for P1-D")
     engine = create_async_engine(url)
     span = Span(start=0, end=2 * W)

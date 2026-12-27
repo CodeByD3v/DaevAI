@@ -9,6 +9,7 @@ from research.access import ReadLease, authorize
 from research.contracts import (
     BAR_MS,
     ActivePolicy,
+    Operation,
     ReadPlan,
     ReadWindow,
     ResearchError,
@@ -46,7 +47,7 @@ def trade(close: int = 101, opened: int = 0) -> SourceRow:
                                  "fixture", False, None, None))
 
 
-def lease(operation: str = "snapshot", reference: SnapshotRef | None = None, who: str = "owner") -> ReadLease:
+def lease(operation: Operation = "snapshot", reference: SnapshotRef | None = None, who: str = "owner") -> ReadLease:
     source = SourceIdentity(name="fixture", venue="synthetic", network="testnet", retained_root="research-root")
     scope = Span(start=0, end=2 * W)
     window = ReadWindow(family="trade", event=scope, evidence=Span(start=0, end=3 * W))
@@ -103,13 +104,18 @@ async def test_repeated_coverage_audits_bind_the_same_snapshot_after_restart(tmp
     before = store.audit(replay, first)
     restarted = DatasetStore(Registry(location), tmp_path, "research-root", quota_bytes=1 << 31)
     after = restarted.audit(replay, first)
-    assert before["audit_id"] != after["audit_id"] != embedded["audit_id"]
+    audit_id = before["audit_id"]
+    coverage = before["coverage"]
+    assert isinstance(audit_id, str)
+    assert isinstance(coverage, dict) and isinstance(embedded, dict)
+    assert audit_id != after["audit_id"] != embedded["audit_id"]
     assert before["snapshot"] == after["snapshot"] == first.model_dump(mode="json")
     assert before["coverage"] == after["coverage"]
-    assert before["coverage"]["candle_coverage"] == embedded["candle_coverage"]
-    assert restarted.read_audit(replay, first, before["audit_id"]) == before
+    assert coverage["candle_coverage"] == embedded["candle_coverage"]
+    assert restarted.read_audit(replay, first, audit_id) == before
+    assert restarted.read_audit(replay, first, embedded["audit_id"]) == embedded
     with pytest.raises(ResearchError, match="scope_denied"):
-        restarted.read_audit(lease("run-development"), first, before["audit_id"])
+        restarted.read_audit(lease("run-development"), first, audit_id)
     repaired = await restarted.extract(lease("snapshot", first),
                                       FixtureSource(grant.grant.source, (trade(102), trade(opened=W))),
                                       tmp_path / "repaired", parent=first)

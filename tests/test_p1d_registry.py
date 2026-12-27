@@ -12,6 +12,7 @@ from research.contracts import (
     ActivePolicy,
     Budget,
     Freeze,
+    Purpose,
     ReadPlan,
     ReadWindow,
     Registration,
@@ -28,7 +29,7 @@ PIN = "1" * 64
 W = BAR_MS
 
 
-def registration(*, purpose: str = "synthetic") -> Registration:
+def registration(*, purpose: Purpose = "synthetic") -> Registration:
     return Registration(
         registration_id="study", owner_approval="directive", independent_reviewer="reviewer",
         hypothesis="candidate exceeds comparator", registered_ms=W, purpose=purpose,

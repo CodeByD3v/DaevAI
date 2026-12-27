@@ -113,7 +113,9 @@ def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path:
                               quota_bytes=1 << 30, clock=lambda: 9 * W)
     run = coordinator.evaluate_frozen("one-shot", tmp_path / "release")
     manifest = coordinator.verify("frozen-study", run.run_id)
-    assert set(manifest["artifacts"]) == {"decision.json"}
+    artifacts = manifest["artifacts"]
+    assert isinstance(artifacts, dict)
+    assert set(artifacts) == {"decision.json"}
     with pytest.raises(ResearchError, match="grant_consumed"):
         coordinator.evaluate_frozen("one-shot", tmp_path / "second")
     assert [item.state for item in registry.access_events("one-shot")] == ["STARTED", "RECORDED", "DENIED"]
