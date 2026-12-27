@@ -207,9 +207,26 @@ A paired local diagnostic ran `python -B -m tools.benchmark_p1c --worker represe
 once in the pinned baseline tree `e4c39afb41fead829a39d82d731c6df253eae58a` and
 once at `1479737ca1213cbb00e018cc531062a991364ddf`. Baseline and candidate
 measured 7,830.86 and 7,845.69 decisions/s with identical stream digests and
-record counts. This diagnostic is a one-sample comparison. The five-repeat
-representative rerun applies the original gates.
+record counts. This diagnostic is a one-sample comparison.
 [Paired timing evidence](evidence/p1d_2026-12-27_p1c_paired_diagnostic.json)
+
+The unchanged five-repeat representative rerun at
+`1479737ca1213cbb00e018cc531062a991364ddf` returned 11,455.83 compute and
+5,716.75 encoded decisions/s. Both throughput gates failed against the
+original 12,000 and 6,000 decisions/s thresholds. P95/P99 latency was
+160/268 µs. RSS uplift was 7.56 MiB. Latency, memory, deterministic bytes
+and input checks passed. Retain both scored attempts. The representative
+resource gate remains open.
+[Raw representative rerun](evidence/p1d_2026-12-27_p1c_representative_retry.json)
+
+One baseline worker per missed variant ran immediately after the rerun, using
+the same `--worker representative encoded` and `--worker representative compute`
+commands in `e4c39afb41fead829a39d82d731c6df253eae58a`. Baseline samples
+measured 11,196.12 compute and 5,636.31 encoded decisions/s. The encoded
+digest and input counts matched. The baseline also fell below both original
+thresholds in these samples, so the timing evidence does not isolate a change
+caused by P1-D. These single samples leave the scored representative gate failed.
+[Post-rerun baseline samples](evidence/p1d_2026-12-27_p1c_post_retry_baseline.json)
 
 After adding the direct replay arm guard, the affected P1-D workloads were
 repeated at `584aeab42d57f6f9ac4b8c252d7f44dd38c1da9c` with seed `20261227`.
