@@ -1,0 +1,32 @@
+[
+  {
+    "label": "baseline",
+    "revision": "e4c39afb41fead829a39d82d731c6df253eae58a",
+    "shape": "representative",
+    "variant": "encoded",
+    "sample": {
+      "decisions": 1136610,
+      "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+      "seconds": 145.14490449998993,
+      "setup_seconds": 0.003113200073130429,
+      "decisions_per_second": 7830.863948793179,
+      "records_read": 1220169,
+      "peak_rss_mib": 41.48828125
+    }
+  },
+  {
+    "label": "candidate",
+    "revision": "1479737ca1213cbb00e018cc531062a991364ddf",
+    "shape": "representative",
+    "variant": "encoded",
+    "sample": {
+      "decisions": 1136610,
+      "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+      "seconds": 144.8706583000021,
+      "setup_seconds": 0.002758299931883812,
+      "decisions_per_second": 7845.68810094227,
+      "records_read": 1220169,
+      "peak_rss_mib": 41.4765625
+    }
+  }
+]

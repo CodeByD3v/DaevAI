@@ -203,6 +203,14 @@ The feature source and harness are identical to the final source revision.
 
 [Raw P1-C resource matrix](evidence/p1d_2026-12-27_p1c_resource_matrix.json)
 
+A paired local diagnostic ran `python -B -m tools.benchmark_p1c --worker representative encoded`
+once in the pinned baseline tree `e4c39afb41fead829a39d82d731c6df253eae58a` and
+once at `1479737ca1213cbb00e018cc531062a991364ddf`. Baseline and candidate
+measured 7,830.86 and 7,845.69 decisions/s with identical stream digests and
+record counts. This diagnostic is a one-sample comparison. The five-repeat
+representative rerun applies the original gates.
+[Paired timing evidence](evidence/p1d_2026-12-27_p1c_paired_diagnostic.json)
+
 After adding the direct replay arm guard, the affected P1-D workloads were
 repeated at `584aeab42d57f6f9ac4b8c252d7f44dd38c1da9c` with seed `20261227`.
 Both 249,660-candle arms matched the earlier equity digest and took 1.009 and
