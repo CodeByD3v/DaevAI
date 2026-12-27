@@ -6,13 +6,21 @@ from pathlib import Path
 import pytest
 
 from backtest.engine import Backtester
+from backtest.funding import FundingSchedule
 from backtest.models import BacktestConfig
 from features.contracts import MarketKey, StreamKey
 from features.registry import FeatureProfile
 from research.contracts import BAR_MS, Span
 from research.datasets import DatasetStore
 from research.registry import Registry
-from research.replay import ReleaseBridge, seal_decisions, snapshot_decisions
+from research.replay import (
+    ExecutionProjection,
+    ReleaseBridge,
+    run_fold_arm,
+    seal_decisions,
+    snapshot_decisions,
+    stress_costs,
+)
 from shared.models import Direction
 from strategy.base import Bar, TradeIntent
 from tests.p1c_cases import authorized, candle, feed
@@ -85,3 +93,29 @@ async def test_retained_availability_index_does_not_replace_an_earlier_close(tmp
                                          private_root=tmp_path))
     assert len(sealed) == 1 and sealed[0].candle is not None
     assert sealed[0].candle.bar.close == 101 and sealed[0].candle.evidence.record_id == original.record_id
+
+
+def test_cost_stress_reruns_sizing_and_preserves_funding_and_liquidation_fees() -> None:
+    cfg = BacktestConfig(timeframe="4h", initial_equity=1000, slippage=.001, maker_fee=.002, taker_fee=.002,
+                         assumed_funding_8h=0)
+    data = ExecutionProjection(
+        {"A": [Bar(0, 100, 101, 99, 100, 10), Bar(W, 100, 102, 99, 101, 10),
+               Bar(2 * W, 101, 111, 100, 110, 10)]},
+        {}, FundingSchedule(0), Span(start=0, end=3 * W),
+    )
+    plan = ((W, "A", TradeIntent(Direction.LONG, 95, 110, 4)),)
+    base = run_fold_arm(cfg, data, plan, name="synthetic")
+    stressed_cfg = stress_costs(cfg, 1.5)
+    stressed = run_fold_arm(stressed_cfg, data, plan, name="synthetic")
+    one, = base.trades
+    two, = stressed.trades
+    assert one.entry_price == pytest.approx(100.1)
+    assert two.entry_price == pytest.approx(100.15)
+    assert one.quantity != two.quantity
+    for record, result, active in ((one, base, cfg), (two, stressed, stressed_cfg)):
+        gross = (110 - record.entry_price) * record.quantity
+        fee = (110 + record.entry_price) * record.quantity * active.taker_fee
+        assert record.net_pnl == pytest.approx(gross - fee)
+        assert result.equity_curve[-1][1] == pytest.approx(1000 + record.net_pnl)
+    assert stressed_cfg.liquidation_fee == cfg.liquidation_fee
+    assert one.funding == two.funding
