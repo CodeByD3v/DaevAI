@@ -11,7 +11,7 @@ from strategy.base import Bar
 if TYPE_CHECKING:
     from features.manifest import BoundManifest
 
-EvidenceClass: TypeAlias = Literal["synthetic", "qualified_development", "exploratory_development"]
+EvidenceClass: TypeAlias = Literal["synthetic", "qualified_development", "exploratory_development", "qualified_prospective"]
 Family: TypeAlias = Literal["candle", "funding", "lifetime"]
 
 

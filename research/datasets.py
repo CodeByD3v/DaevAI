@@ -63,7 +63,8 @@ _KINDS: dict[Family, tuple[str, ...]] = {
 _PAYLOAD: dict[Family, tuple[str, ...]] = {
     "trade": ("d", "d", "d", "d", "d", "d", "d?", "d?", "i", "s", "i?", "i?", "s", "b", "s?", "s?"),
     "mark": ("d", "d", "d", "d", "s", "s?", "s?"),
-    "funding": ("d?", "d?", "s?", "s", "i?", "s?", "s?"),
+    # Funding is keyed by due time; its attestation may be known before that event.
+    "funding": ("d?", "d?", "s?", "s", "i?", "i", "s?", "s?"),
     "lifetime": ("i?", "i?", "s", "s", "s?", "s?"),
     "quality": ("i?", "s", "s", "s?", "s?"),
     "metadata": ("s", "s", "s", "s?", "s?"),
@@ -124,7 +125,16 @@ class SourceRow:
         for stamp in clocks:
             if stamp is not None and (not _stamp(stamp) or not window.evidence.start <= stamp < window.evidence.end):
                 raise ResearchError("source_outside_read_window")
-        known = [self.event_ms + (BAR_MS if bar else 0), *(stamp for stamp in clocks if stamp is not None)]
+        attested = self.event_ms + (BAR_MS if bar else 0)
+        if self.family == "funding":
+            if len(self.payload) != len(_PAYLOAD["funding"]):
+                raise ResearchError("invalid_record")
+            event = self.payload[5]
+            if (type(event) is not int or not window.evidence.start <= event < window.evidence.end
+                    or self.kind == "regular" and event != self.event_ms):
+                raise ResearchError("source_outside_read_window")
+            attested = event
+        known = [attested, *(stamp for stamp in clocks if stamp is not None)]
         if (self.kind not in _KINDS[self.family] or not _text(self.record_id)
                 or (self.availability_ref is not None and not _text(self.availability_ref))
                 or any(left > right for left, right in pairwise(known))
@@ -291,11 +301,39 @@ class VerifiedSnapshot:
         self.manifest = manifest
         self._scratch = scratch
         self._lease = lease
+        self._ids = {market: index for index, market in enumerate(manifest.markets)}
+
+    @property
+    def lease(self) -> ReadLease:
+        return self._lease
 
     def rows(self) -> Iterator[SourceRow]:
         for shard in self.manifest.shards:
             self._lease.require_window(shard.window)
             yield from _read_lines(Path(self._scratch.name) / shard.name, shard.window, self.manifest.markets)
+
+    def references(self, families: frozenset[Family]) -> Iterator[tuple[int, int, SourceRow]]:
+        for index, shard in enumerate(self.manifest.shards):
+            if shard.window.family not in families:
+                continue
+            self._lease.require_window(shard.window)
+            path = Path(self._scratch.name) / shard.name
+            with path.open("rb") as source:
+                offset = 0
+                while line := source.readline(MAX_RECORD_BYTES + 1):
+                    yield index, offset, _decode_row(line, shard.window, self.manifest.markets, self._ids)
+                    offset += len(line)
+
+    def reference_reader(self, shard_index: int) -> BinaryIO:
+        if not 0 <= shard_index < len(self.manifest.shards):
+            raise ResearchError("invalid_availability_index")
+        shard = self.manifest.shards[shard_index]
+        self._lease.require_window(shard.window)
+        return (Path(self._scratch.name) / shard.name).open("rb")
+
+    def decode_reference(self, shard_index: int, raw: bytes) -> SourceRow:
+        shard = self.manifest.shards[shard_index]
+        return _decode_row(raw, shard.window, self.manifest.markets, self._ids)
 
     def __enter__(self) -> Self:
         return self

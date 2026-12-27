@@ -1,0 +1,87 @@
+"""Causal replay regression fixtures with independently chosen price domains."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from backtest.engine import Backtester
+from backtest.models import BacktestConfig
+from features.contracts import MarketKey, StreamKey
+from features.registry import FeatureProfile
+from research.contracts import BAR_MS, Span
+from research.datasets import DatasetStore
+from research.registry import Registry
+from research.replay import ReleaseBridge, seal_decisions, snapshot_decisions
+from shared.models import Direction
+from strategy.base import Bar, TradeIntent
+from tests.p1c_cases import authorized, candle, feed
+from tests.test_p1d_snapshots import FixtureSource, lease, trade
+
+W = BAR_MS
+A = MarketKey("A", "4h")
+
+
+def test_after_cutoff_repair_changes_only_a_separately_admitted_lag() -> None:
+    scope, raw_request = authorized(A)
+    request = replace(raw_request, start_ms=W, end_ms=4 * W, warmup_start_ms=W)
+    original = candle(request, 0, key=A, record_id="original")
+    repair = candle(request, 0, key=A, record_id="repair", supersedes="original",
+                    available=W + 1, values=(100, 121, 99, 120, 100))
+    tail = [candle(request, 1, key=A), candle(request, 2, key=A)]
+    stream = StreamKey(A, "candle")
+    first = tuple(seal_decisions(scope, request, feed(request, {stream: (original, *tail)}),
+                                 FeatureProfile("no-mask", ())))
+    second = tuple(seal_decisions(scope, request, feed(request, {stream: (original, repair, *tail)}),
+                                  FeatureProfile("no-mask", ())))
+    lagged = tuple(seal_decisions(scope, request, feed(request, {stream: (original, repair, *tail)}),
+                                  FeatureProfile("delayed", (), decision_lag_ms=1)))
+    assert first == second
+    assert second[0].candle is not None and second[0].candle.bar.close == 100
+    assert lagged[0].candle is not None and lagged[0].candle.bar.close == 120
+    assert lagged[0].cutoff_ms == W + 1
+
+
+def test_release_bridge_is_time_only_and_engine_retains_price_validation() -> None:
+    intent = TradeIntent(Direction.LONG, 95, 110, 4)
+    planned = ((W, "A", intent),)
+    normal = [
+        Bar(0, 100, 101, 99, 100, 10), Bar(W, 100, 105, 99, 103, 10),
+        Bar(2 * W, 104, 105, 100, 104, 10),
+    ]
+    repaired = [replace(normal[0], high=121, close=120), *normal[1:]]
+    span = Span(start=0, end=3 * W)
+    # The stable decision intent is returned even when execution OHLC changes.
+    assert ReleaseBridge(iter(planned), span).on_bar("A", normal[0]) == intent
+    assert ReleaseBridge(iter(planned), span).on_bar("A", repaired[0]) == intent
+    cfg = BacktestConfig(timeframe="4h")
+    normal_run = Backtester(cfg, ReleaseBridge(iter(planned), span)).run({"A": normal}, trade_from_ms=0)
+    repair_run = Backtester(cfg, ReleaseBridge(iter(planned), span)).run({"A": repaired}, trade_from_ms=0)
+    assert len(normal_run.trades) == 1 and normal_run.trades[0].entry_time_ms == W
+    assert not repair_run.trades and repair_run.skipped["invalid_target"] == 1
+
+
+def test_first_validation_callback_and_end_are_non_executable() -> None:
+    intent = TradeIntent(Direction.LONG, 95, 110, 4)
+    validation = Span(start=W, end=3 * W)
+    bridge = ReleaseBridge(iter(((W, "A", intent), (2 * W, "A", intent), (3 * W, "A", intent))), validation)
+    assert bridge.on_bar("A", Bar(0, 100, 101, 99, 100, 10)) is None
+    assert bridge.on_bar("A", Bar(W, 100, 101, 99, 100, 10)) == intent
+    assert bridge.on_bar("A", Bar(2 * W, 100, 101, 99, 100, 10)) is None
+
+
+@pytest.mark.asyncio
+async def test_retained_availability_index_does_not_replace_an_earlier_close(tmp_path: Path) -> None:
+    store = DatasetStore(Registry(tmp_path / "index.sqlite"), tmp_path, "research-root", quota_bytes=1 << 31)
+    binder = lease()
+    original = trade()
+    # Same event, newer proved version available one millisecond after the original decision.
+    repair = replace(trade(102), record_id="repaired", received_ms=W + 1, available_ms=W + 1,
+                     payload=(*trade(102).payload[:-2], original.record_id, None))
+    ref = await store.extract(binder, FixtureSource(binder.grant.source, (original, repair)), tmp_path / "run")
+    with store.open_snapshot(lease("run-development", ref), ref) as verified:
+        sealed = list(snapshot_decisions(verified, Span(start=0, end=2 * W), warmup_start_ms=0,
+                                         funding_start_ms=0, profile=FeatureProfile("empty", ()),
+                                         private_root=tmp_path))
+    assert len(sealed) == 1 and sealed[0].candle is not None
+    assert sealed[0].candle.bar.close == 101 and sealed[0].candle.evidence.record_id == original.record_id

@@ -41,13 +41,14 @@ def scope_sha256(scope: DatasetScope) -> str:
     return fingerprint(canonical_bytes(body))
 
 
-def feature_manifest(profile: FeatureProfile, parameters: Parameters) -> bytes:
+def feature_manifest(profile: FeatureProfile, parameters: Parameters, *, prospective: bool = False) -> bytes:
+    evidence_classes = ("synthetic", "qualified_development", "exploratory_development")
     return canonical_bytes({
-        "schema_version": 1, "feature_set_version": FEATURE_SET_VERSION, "registry": REGISTRY,
+        "schema_version": 2 if prospective else 1, "feature_set_version": FEATURE_SET_VERSION, "registry": REGISTRY,
         "parameters": asdict(parameters), "profile": asdict(profile), "timeframes": TIMEFRAMES,
         "availability_policy": "consumer_visible_sealed.v1", "quality_policy": "complete_closed.v1",
         "numeric_policy": "binary64_exact_volume.v1",
-        "evidence_classes": ("synthetic", "qualified_development", "exploratory_development"),
+        "evidence_classes": (*evidence_classes, "qualified_prospective") if prospective else evidence_classes,
     })
 
 
@@ -55,13 +56,15 @@ def feature_manifest(profile: FeatureProfile, parameters: Parameters) -> bytes:
 class BoundManifest:
     profile: FeatureProfile
     parameters: Parameters
+    prospective: bool = False
     sha256: str = field(init=False)
     required_indices: tuple[int, ...] = field(init=False)
 
     def __post_init__(self) -> None:
         if type(self.profile.require_lifetime) is not bool:
             raise FeatureSnapshotRejected("invalid_snapshot_mask")
-        object.__setattr__(self, "sha256", fingerprint(feature_manifest(self.profile, self.parameters)))
+        object.__setattr__(self, "sha256",
+                           fingerprint(feature_manifest(self.profile, self.parameters, prospective=self.prospective)))
         object.__setattr__(self, "required_indices", tuple(FEATURE_NAMES.index(name) for name in self.profile.required))
 
     def missing(self, reasons: tuple[str | None, ...], lifetime: Dependency | None) -> tuple[str, ...]:
@@ -113,7 +116,8 @@ def _validate_snapshot(snapshot: FeatureSnapshot) -> None:
     if maximum != (actual if actual >= 0 else None):
         raise FeatureSnapshotRejected("snapshot_availability_mismatch")
     manifest = snapshot.bound_manifest
-    if type(manifest) is not BoundManifest or manifest.sha256 != snapshot.manifest_sha256:
+    if (type(manifest) is not BoundManifest or manifest.sha256 != snapshot.manifest_sha256
+            or manifest.prospective != (snapshot.evidence_class == "qualified_prospective")):
         raise FeatureSnapshotRejected("feature_manifest_mismatch")
     if (type(snapshot.quality_flags) is not tuple or snapshot.required_missing != manifest.missing(reasons, lifetime)
             or ("lifetime_unverified" in snapshot.quality_flags) != (lifetime is None)):

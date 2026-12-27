@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import NamedTuple, cast
 
@@ -148,10 +148,15 @@ class _CandleSlot:
         return (self.single,) if self.single is not None else ()
 
 
+CandleObserver = Callable[[CandleObservation, str | None], None]
+
+
 class _Market:
     def __init__(self, key: MarketKey, parameters: Parameters, first: int, source: str,
-                 candle_stream: _Stream, funding_stream: _Stream, lifetime_stream: _Stream) -> None:
+                 candle_stream: _Stream, funding_stream: _Stream, lifetime_stream: _Stream, *,
+                 candle_observer: CandleObserver | None = None) -> None:
         self.key, self.parameters, self.next_decision, self.source = key, parameters, first, source
+        self.candle_observer = candle_observer
         self.width = TIMEFRAMES[key.timeframe]
         self.candle_stream = candle_stream
         self.funding_stream = funding_stream
@@ -264,6 +269,9 @@ class _Market:
                     self.prior_volume.clear()
                     self.prior_volume.append(local)
                 segment = self._append_price(local)
+                if self.candle_observer is not None:
+                    generation = self.lifetime.generation if self.lifetime is not None else None
+                    self.candle_observer(record, generation)
                 return metrics, (
                     self._return_dependency(segment, 2), self._return_dependency(segment, 7),
                     segment, segment, segment, segment,
@@ -293,10 +301,15 @@ class FeatureEngine:
     """Bind one authorized update stream to a versioned feature provider."""
 
     def __init__(self, scope: DatasetScope, request: ResearchRequest, profile: FeatureProfile = CANDLE_ONLY,
-                 parameters: Parameters = DEFAULT_PARAMETERS, *, expected_manifest: str | None = None) -> None:
-        self.windows = admit(scope, request, profile)
+                 parameters: Parameters = DEFAULT_PARAMETERS, *, expected_manifest: str | None = None,
+                 candle_observer: CandleObserver | None = None,
+                 prospective_guard: Callable[[], None] | None = None) -> None:
+        prospective = request.purpose == "qualified_prospective"
+        if prospective and prospective_guard is not None:
+            prospective_guard()
+        self.windows = admit(scope, request, profile, prospective=prospective_guard is not None)
         self.scope, self.request, self.profile = scope, request, profile
-        self._manifest = BoundManifest(profile, parameters)
+        self._manifest = BoundManifest(profile, parameters, prospective=prospective)
         self.manifest_sha256 = self._manifest.sha256
         if expected_manifest is not None and expected_manifest != self.manifest_sha256:
             raise FeatureSnapshotRejected("feature_manifest_mismatch")
@@ -312,7 +325,8 @@ class FeatureEngine:
             first = first_decision(request.warmup_start_ms, width, profile.decision_lag_ms)
             if first < request.end_ms:
                 self._markets[key] = _Market(key, parameters, first, scope.source,
-                                             *(self._streams[StreamKey(key, family)] for family in FAMILIES))
+                                             *(self._streams[StreamKey(key, family)] for family in FAMILIES),
+                                             candle_observer=candle_observer)
                 self._calendar[width] = first
                 grouped.setdefault(width, []).append(key)
         self._timeframe_keys = {width: tuple(keys) for width, keys in grouped.items()}
@@ -672,13 +686,18 @@ class _Cursor:
 
 def replay(scope: DatasetScope, request: ResearchRequest, inputs: ApprovedInputs,
            profile: FeatureProfile = CANDLE_ONLY, parameters: Parameters = DEFAULT_PARAMETERS, *,
-           expected_manifest: str | None = None) -> Iterator[FeatureSnapshot]:
+           expected_manifest: str | None = None, candle_observer: CandleObserver | None = None,
+           prospective_guard: Callable[[], None] | None = None,
+           ) -> Iterator[FeatureSnapshot]:
     """Adapt ordered historical sources to the incremental provider."""
-    engine = FeatureEngine(scope, request, profile, parameters, expected_manifest=expected_manifest)
+    engine = FeatureEngine(scope, request, profile, parameters, expected_manifest=expected_manifest,
+                           candle_observer=candle_observer, prospective_guard=prospective_guard)
     authorize_source(inputs, request)
     cursors: dict[StreamKey, _Cursor] = {}
     try:
         for key, window in engine.windows.items():
+            if request.purpose == "qualified_prospective" and prospective_guard is not None:
+                prospective_guard()
             records = inputs.open(window) if window.start_ms < window.end_ms else iter(())
             cursors[key] = _Cursor(window, engine._streams[key], records)
         per_market = {

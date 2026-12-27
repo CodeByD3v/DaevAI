@@ -29,7 +29,7 @@ _QUERY = text("""
 SELECT symbol, event_ms,
        CASE WHEN octet_length(kind) <= 256 THEN kind END AS kind,
        CASE WHEN octet_length(record_id) <= 256 THEN record_id END AS record_id,
-       observed_ms, received_ms, available_ms,
+       observed_ms, received_ms, available_ms, attestation_ms,
        CASE WHEN octet_length(availability_ref) <= 256 THEN availability_ref END AS availability_ref,
        CASE WHEN octet_length(payload::text) <= :row_bytes THEN payload END AS payload
   FROM research_evidence_v1
@@ -39,6 +39,7 @@ SELECT symbol, event_ms,
    AND (observed_ms IS NULL OR observed_ms >= :evidence_start AND observed_ms < :evidence_end)
    AND (received_ms IS NULL OR received_ms >= :evidence_start AND received_ms < :evidence_end)
    AND (available_ms IS NULL OR available_ms >= :evidence_start AND available_ms < :evidence_end)
+   AND (family <> 'funding' OR attestation_ms >= :evidence_start AND attestation_ms < :evidence_end)
  ORDER BY event_ms, symbol COLLATE "C", kind COLLATE "C", available_ms NULLS FIRST,
           record_id COLLATE "C", payload::text COLLATE "C", observed_ms, received_ms, availability_ref COLLATE "C"
 """).execution_options(yield_per=_PAGE)
@@ -74,6 +75,8 @@ class PostgresRead:
                     self._lease.require_window(window)
                     for item in partition:
                         if (not isinstance(item.payload, list) or item.kind is None or item.record_id is None):
+                            raise ResearchError("invalid_source_record")
+                        if window.family == "funding" and (len(item.payload) < 6 or item.payload[5] != item.attestation_ms):
                             raise ResearchError("invalid_source_record")
                         yield SourceRow(window.family, item.symbol, item.event_ms, item.kind, item.record_id,
                                         item.observed_ms, item.received_ms, item.available_ms, item.availability_ref,

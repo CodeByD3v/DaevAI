@@ -43,11 +43,13 @@ def first_decision(time_ms: int, width: int, lag: int) -> int:
     return -((lag - time_ms) // width) * width + lag
 
 
-def admit(scope: DatasetScope, request: ResearchRequest, profile: FeatureProfile) -> dict[StreamKey, ReadWindow]:
+def admit(scope: DatasetScope, request: ResearchRequest, profile: FeatureProfile, *,
+          prospective: bool = False) -> dict[StreamKey, ReadWindow]:
     identity = scope_sha256(scope)
     if ((request.scope_sha256, request.network, request.source, request.purpose)
             != (identity, scope.network, scope.source, scope.evidence_class)
-            or request.purpose not in EVIDENCE_CLASSES or scope.network not in ("mainnet", "testnet")
+            or (request.purpose not in EVIDENCE_CLASSES and not (prospective and request.purpose == "qualified_prospective"))
+            or scope.network not in ("mainnet", "testnet")
             or not all((scope.dataset_id, scope.authorization_id, scope.venue, scope.source, scope.provenance_policy))):
         raise FeatureSnapshotRejected("unauthorized_scope")
     markets = set(request.markets)

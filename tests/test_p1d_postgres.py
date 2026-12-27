@@ -48,17 +48,18 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
                 CREATE TABLE research_evidence_v1 (
                     family text, symbol text, event_ms bigint, kind text, record_id text,
                     venue text, network text, source text,
-                    observed_ms bigint, received_ms bigint, available_ms bigint, availability_ref text, payload jsonb
+                    observed_ms bigint, received_ms bigint, available_ms bigint, attestation_ms bigint,
+                    availability_ref text, payload jsonb
                 )
             """))
             await connection.execute(text("""
                 INSERT INTO research_evidence_v1 VALUES
-                    ('trade','AAA',0,'candle','t','synthetic','testnet','disposable',14400000,14400000,14400000,
+                    ('trade','AAA',0,'candle','t','synthetic','testnet','disposable',14400000,14400000,14400000,NULL,
                      'visible','[100,103,99,101,2,200,null,null,1,"COMPLETE",1,1,"fixture",false,null,null]'),
-                    ('mark','AAA',0,'candle','m','synthetic','testnet','disposable',14400000,14400000,14400000,
+                    ('mark','AAA',0,'candle','m','synthetic','testnet','disposable',14400000,14400000,14400000,NULL,
                      'visible','[100,103,99,101,"native",null,null]'),
                     ('trade','AAA',14400000,'candle','protected','synthetic','testnet','disposable',28800000,28800000,
-                     28800000,'visible','null')
+                     28800000,NULL,'visible','null')
             """))
         source = PostgresSource(engine, identity, source_revision="fixture", schema_revision="fixture")
         async with source.open(lease) as reader:
