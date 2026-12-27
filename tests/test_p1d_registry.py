@@ -134,3 +134,20 @@ def test_prospective_access_is_journaled_once_and_cannot_retry_after_failure(tmp
     assert registry.access_events(freeze.freeze_id)[-1].reason == "grant_consumed"
     with pytest.raises(ResearchError, match="freeze_required"):
         frozen.read(window, lambda _: pytest.fail("expired evaluation capability"))
+
+
+def test_one_replay_worker_per_registry_without_losing_the_ledger(tmp_path: Path) -> None:
+    path = tmp_path / "registry.sqlite"
+    registry = Registry(path)
+    registry.register(registration())
+
+    def compete() -> None:
+        contender = Registry(path)
+        assert contender.registration("study") == registration()
+        with pytest.raises(ResearchError, match="replay_worker_busy"), contender.replay_worker():
+            pytest.fail("two coordinators entered the replay worker together")
+
+    with registry.replay_worker(), ThreadPoolExecutor(1) as worker:
+        worker.submit(compete).result(timeout=5)
+    with Registry(path).replay_worker():
+        assert registry.registration("study") == registration()

@@ -35,6 +35,7 @@ from research.contracts import (
     SnapshotRef,
     Span,
     Stamp,
+    TrialPlan,
 )
 from research.datasets import DatasetStore, Scalar, SourceRow, VerifiedSnapshot
 from research.folds import (
@@ -239,6 +240,14 @@ class Coordinator:
         trial = self.registry.trial(registration_id, trial_id)
         if trial.kind != "candidate" or trial.units.evaluations != 9 * len(plan.folds) or trial.units.fits != 0:
             raise ResearchError("trial_work_mismatch")
+        with self.registry.replay_worker():
+            return self._run_development(record, trial, lease, reference, plan, spec, out)
+
+    def _run_development(
+        self, record: Registration, trial: TrialPlan, lease: ReadLease,
+        reference: SnapshotRef, plan: FoldPlan, spec: StudyDesign, out: Path,
+    ) -> RunRef:
+        registration_id = record.registration_id
         attempt = self.registry.reserve(trial)
         try:
             with self.store.open_snapshot(lease, reference) as snapshot:
@@ -257,7 +266,7 @@ class Coordinator:
                 "snapshot": reference.model_dump(mode="json"), "access_scope_sha256": lease.plan.sha256,
             }, max_bytes=spec.max_report_bytes)
             projection = str(manifest["projection_sha256"])
-            self.registry.record_release(attempt, registration_id, grant.requester, out.name, projection)
+            self.registry.record_release(attempt, registration_id, lease.grant.requester, out.name, projection)
         except Exception as error:
             self.registry.finish(attempt, "ERROR", error.reason if isinstance(error, ResearchError) else "execution_error")
             raise

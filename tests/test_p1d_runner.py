@@ -78,6 +78,11 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(tmp_path: 
                                        configuration_sha256=design.sha256, kind="candidate",
                                        units=Budget(configurations=1, fits=0, evaluations=27)))
     assert len(coordinator.plan("fixture").folds) == 3
+    with monkeypatch.context() as patch, registry.replay_worker():
+        patch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("busy worker opened an input"))
+        with pytest.raises(ResearchError, match="replay_worker_busy"):
+            coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
+        assert registry.trials("fixture") == ()
     first = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
     second = coordinator.run_development("fixture", "trial1", snapshot.acquisition_id, tmp_path / "run1")
     assert first.projection_sha256 == second.projection_sha256

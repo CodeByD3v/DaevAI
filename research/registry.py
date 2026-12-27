@@ -181,6 +181,24 @@ class Registry:
             connection.execute("BEGIN IMMEDIATE")
             yield connection
 
+    @contextmanager
+    def replay_worker(self) -> Iterator[None]:
+        """Reserve one replay slot without blocking the audit or trial ledger."""
+        location = self.path.resolve()
+        lock_file = location.with_name(location.name + ".replay-lock")
+        try:
+            connection = sqlite3.connect(lock_file, timeout=0, isolation_level=None)
+        except sqlite3.Error:
+            raise ResearchError("registry_unavailable") from None
+        with closing(connection):
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.Error as error:
+                reason = ("replay_worker_busy" if error.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                          else "registry_unavailable")
+                raise ResearchError(reason) from None
+            yield
+
     @staticmethod
     def _registration(connection: sqlite3.Connection, registration_id: str) -> Registration:
         row = connection.execute("SELECT sha, body FROM registrations WHERE id = ?", (registration_id,)).fetchone()
