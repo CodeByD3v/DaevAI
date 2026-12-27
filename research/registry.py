@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from research.access import ReadLease, _FrozenRead, utc_ms
@@ -23,6 +24,9 @@ from research.contracts import (
     TrialPlan,
 )
 from research.manifest import canonical_json, decode, digest
+
+if TYPE_CHECKING:
+    from research.controls import ControlProgramme, PolicyActivation, ProgrammeBudget
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS registrations (
@@ -93,6 +97,38 @@ CREATE TABLE IF NOT EXISTS acquisition_events (
     utc_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS acquisition_history ON acquisition_events(id, sequence);
+CREATE TABLE IF NOT EXISTS control_policy (
+    sha TEXT PRIMARY KEY,
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS control_budgets (
+    programme_sha TEXT PRIMARY KEY,
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS control_programmes (
+    id TEXT PRIMARY KEY,
+    sha TEXT NOT NULL UNIQUE REFERENCES control_budgets(programme_sha),
+    body BLOB NOT NULL,
+    utc_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS control_attempts (
+    programme_id TEXT NOT NULL REFERENCES control_programmes(id),
+    scenario_id TEXT NOT NULL,
+    replication INTEGER NOT NULL,
+    seed TEXT NOT NULL,
+    utc_ms INTEGER NOT NULL,
+    PRIMARY KEY(programme_id, scenario_id, replication)
+);
+CREATE TABLE IF NOT EXISTS control_results (
+    programme_id TEXT NOT NULL,
+    scenario_id TEXT NOT NULL,
+    replication INTEGER NOT NULL,
+    detected INTEGER,
+    utc_ms INTEGER NOT NULL,
+    PRIMARY KEY(programme_id, scenario_id, replication),
+    FOREIGN KEY(programme_id, scenario_id, replication)
+        REFERENCES control_attempts(programme_id, scenario_id, replication)
+);
 """
 
 
@@ -453,3 +489,79 @@ class Registry:
                                for saved in plan.windows)):
                 raise ResearchError("scope_denied")
             return str(row[0])
+
+    def activate_control_policy(self, transition: PolicyActivation) -> None:
+        from research.controls import PolicyActivation
+
+        record = decode(PolicyActivation, transition.canonical_bytes)
+        with self._write() as connection:
+            connection.execute("INSERT OR IGNORE INTO control_policy VALUES (?, ?)", (record.sha256, record.canonical_bytes))
+            body, = connection.execute("SELECT body FROM control_policy WHERE sha=?", (record.sha256,)).fetchone()
+            if body != record.canonical_bytes:
+                raise ResearchError("registry_integrity")
+
+    def approve_control_budget(self, budget: ProgrammeBudget) -> None:
+        from research.controls import ProgrammeBudget
+
+        record = decode(ProgrammeBudget, budget.canonical_bytes)
+        with self._write() as connection:
+            connection.execute("INSERT OR IGNORE INTO control_budgets VALUES (?, ?)",
+                               (record.programme_sha256, record.canonical_bytes))
+            body, = connection.execute("SELECT body FROM control_budgets WHERE programme_sha=?",
+                                       (record.programme_sha256,)).fetchone()
+            if body != record.canonical_bytes:
+                raise ResearchError("control_budget_conflict")
+
+    def begin_controls(self, programme: ControlProgramme) -> ProgrammeBudget:
+        from research.controls import (
+            CONTROL_SCENARIOS,
+            REPLICATIONS,
+            ControlProgramme,
+            PolicyActivation,
+            ProgrammeBudget,
+        )
+
+        plan = decode(ControlProgramme, programme.canonical_bytes)
+        with self._write() as connection:
+            approval = connection.execute("SELECT body FROM control_policy WHERE sha=?",
+                                          (plan.activated_policy_sha256,)).fetchone()
+            if approval is None or decode(PolicyActivation, approval[0]).sha256 != plan.activated_policy_sha256:
+                raise ResearchError("control_policy_unapproved")
+            saved = connection.execute("SELECT body FROM control_budgets WHERE programme_sha=?", (plan.sha256,)).fetchone()
+            if saved is None:
+                raise ResearchError("control_budget_unapproved")
+            budget = decode(ProgrammeBudget, saved[0])
+            if (budget.programme_sha256 != plan.sha256 or budget.engine_calls < plan.engine_calls
+                    or budget.elapsed_ms < plan.estimated_ms
+                    or budget.artifact_bytes < CONTROL_SCENARIOS * REPLICATIONS * plan.measured_bytes_per_replication):
+                raise ResearchError("control_budget_exhausted")
+            if connection.execute("SELECT 1 FROM control_programmes WHERE id=? OR sha=?",
+                                  (plan.programme_id, plan.sha256)).fetchone():
+                raise ResearchError("control_programme_consumed")
+            connection.execute("INSERT INTO control_programmes VALUES (?, ?, ?, ?)",
+                               (plan.programme_id, plan.sha256, plan.canonical_bytes, self._clock()))
+        return budget
+
+    def log_control_attempt(self, programme_id: str, scenario: str, index: int, seed: int) -> None:
+        from research.controls import REPLICATIONS, ControlProgramme
+        from research.robustness import seed_for
+
+        with self._write() as connection:
+            saved = connection.execute("SELECT body FROM control_programmes WHERE id=?", (programme_id,)).fetchone()
+            if saved is None:
+                raise ResearchError("control_programme_unregistered")
+            plan = decode(ControlProgramme, saved[0])
+            if (not 0 <= index < REPLICATIONS or not any(row.scenario_id == scenario for row in plan.scenarios)
+                    or seed != seed_for(plan.seed, f"control-{scenario}", index)):
+                raise ResearchError("control_attempt_mismatch")
+            outcome = connection.execute("INSERT OR IGNORE INTO control_attempts VALUES (?, ?, ?, ?, ?)",
+                                         (programme_id, scenario, index, f"{seed:064x}", self._clock()))
+            if not outcome.rowcount:
+                raise ResearchError("control_attempt_consumed")
+
+    def complete_control_attempt(self, programme_id: str, scenario: str, index: int, detected: bool | None) -> None:
+        with self._write() as connection:
+            outcome = connection.execute("INSERT OR IGNORE INTO control_results VALUES (?, ?, ?, ?, ?)",
+                                         (programme_id, scenario, index, detected, self._clock()))
+            if not outcome.rowcount:
+                raise ResearchError("control_attempt_consumed")
