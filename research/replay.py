@@ -32,7 +32,7 @@ from features.registry import (
 )
 from research.availability import AvailabilityIndex
 from research.contracts import BAR_MS, MAX_ARM_CANDLES, MAX_MARKETS, ResearchError, Span
-from research.datasets import SourceRow, VerifiedSnapshot
+from research.datasets import Scalar, SourceRow, VerifiedSnapshot
 from research.limits import REPLAY_RSS, REPLAY_SECONDS, WorkerGuard
 from strategy.base import Bar, TradeIntent
 from strategy.ema_cross import EmaCrossStrategy
@@ -144,7 +144,7 @@ def decisions(
             raise ResearchError("decision_order")
         last = key
         prior = predecessor.get(item.symbol)
-        if (item.candle is None or prior is not None
+        if (item.candle is None or item.snapshot.abstain or prior is not None
                 and prior != (item.close_ms - BAR_MS, item.generation)):
             policy.reset(item.symbol)
         release = ((item.cutoff_ms + BAR_MS - 1) // BAR_MS) * BAR_MS
@@ -152,16 +152,18 @@ def decisions(
             predecessor.pop(item.symbol, None)
             yield DecisionRecord(item.symbol, item.cutoff_ms, release, None, None, "decision_candle_unavailable")
             continue
+        close = item.candle.bar.close
+        if item.snapshot.abstain:
+            predecessor.pop(item.symbol, None)
+            yield DecisionRecord(item.symbol, item.cutoff_ms, release, close, None, "required_features_unavailable")
+            continue
         predecessor[item.symbol] = (item.close_ms, item.generation)
         intent = policy.observe(item)
-        close = item.candle.bar.close
         reason: str | None = None
         if item.cutoff_ms < trading.start or release <= trading.start:
             reason = "fold_start_warmup_only"
         elif release >= trading.end:
             reason = "no_next_bar"
-        elif item.snapshot.abstain:
-            reason = "required_features_unavailable"
         elif intent is not None:
             reason = validate_trade_intent(intent.direction, close, intent.stop_loss, intent.take_profit, intent.max_bars)
         yield DecisionRecord(item.symbol, item.cutoff_ms, release, close, None if reason else intent, reason)
@@ -217,34 +219,52 @@ class ExecutionProjection:
     window: Span
 
 
+def _adjudication_proof(row: SourceRow) -> tuple[int, str, int, int, str]:
+    assert row.available_ms is not None
+    return row.available_ms, row.record_id, row.observed_ms or 0, row.received_ms or 0, row.availability_ref or ""
+
+
 def _choose_adjudicated(items: Iterable[SourceRow], cutoff: int) -> SourceRow | None:
-    candidates: dict[str, SourceRow] = {}
+    candidates: dict[tuple[Scalar, ...], SourceRow] = {}
+    identities: dict[str, SourceRow] = {}
     for row in items:
         if row.available_ms is None or row.available_ms > cutoff:
             continue
-        old = candidates.get(row.record_id)
+        old = identities.get(row.record_id)
         if old is not None and row.payload != old.payload:
             raise ResearchError("execution_conflict")
-        if old is None or (row.available_ms, row.availability_ref or "") < (
-                old.available_ms if old.available_ms is not None else cutoff, old.availability_ref or ""):
-            candidates[row.record_id] = row
-        if len(candidates) > 4:
+        if old is None or _adjudication_proof(row) < _adjudication_proof(old):
+            identities[row.record_id] = row
+        if len(identities) > 4:
             raise ResearchError("execution_revision_limit")
+        copy = candidates.get(row.payload)
+        if copy is None or _adjudication_proof(row) < _adjudication_proof(copy):
+            candidates[row.payload] = row
     if not candidates:
         return None
-    parents = {record.payload[-2] for record in candidates.values() if record.payload[-2] is not None}
-    heads = [record for record in candidates.values() if record.record_id not in parents]
+    predecessors: dict[tuple[Scalar, ...], tuple[Scalar, ...]] = {}
+    for payload, row in candidates.items():
+        parent_id = payload[-2]
+        if parent_id is None:
+            continue
+        parent = identities.get(parent_id) if isinstance(parent_id, str) else None
+        if (parent is None or parent.payload == payload
+                or _adjudication_proof(parent)[0] > _adjudication_proof(row)[0]):
+            raise ResearchError("execution_conflict")
+        predecessors[payload] = parent.payload
+    heads = candidates.keys() - predecessors.values()
     if len(heads) != 1:
         raise ResearchError("execution_conflict")
-    head = heads[0]
-    parent = head.payload[-2]
+    selected, = heads
+    cursor = selected
     for _ in range(len(candidates) - 1):
-        if not isinstance(parent, str) or parent not in candidates:
+        parent_payload = predecessors.get(cursor)
+        if parent_payload is None:
             raise ResearchError("execution_conflict")
-        parent = candidates[parent].payload[-2]
-    if parent is not None:
+        cursor = parent_payload
+    if cursor in predecessors:
         raise ResearchError("execution_conflict")
-    return head
+    return candidates[selected]
 
 
 def execution_projection(

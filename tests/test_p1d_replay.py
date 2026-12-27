@@ -20,6 +20,7 @@ from research.replay import (
     ExecutionProjection,
     ReleaseBridge,
     decisions,
+    execution_projection,
     run_fold_arm,
     seal_decisions,
     snapshot_decisions,
@@ -113,6 +114,24 @@ def test_prospective_feature_manifest_requires_the_research_guard_before_reads()
     assert json.loads(feature_manifest(profile, DEFAULT_PARAMETERS, prospective=True))["schema_version"] == 2
 
 
+def test_required_feature_abstention_precedes_the_strategy_callback() -> None:
+    class NoMissingInputs:
+        def observe(self, _item):
+            pytest.fail("strategy callback received an input with a missing required feature")
+
+        def reset(self, _symbol: str) -> None:
+            pass
+
+    scope, raw_request = authorized(A)
+    request = replace(raw_request, start_ms=W, end_ms=2 * W, warmup_start_ms=W)
+    inputs = feed(request, {StreamKey(A, "candle"): (candle(request, 0, key=A),)})
+    sealed, = seal_decisions(scope, request, inputs, FeatureProfile("require-atr", ("atr.v1",)))
+    assert sealed.candle is not None and sealed.snapshot.abstain
+    record, = decisions((sealed,), NoMissingInputs(), Span(start=0, end=2 * W))
+    assert record.reason == "required_features_unavailable"
+    assert record.intent is None and record.close_price == 100
+
+
 def test_release_bridge_is_time_only_and_engine_retains_price_validation() -> None:
     intent = TradeIntent(Direction.LONG, 95, 110, 4)
     planned = ((W, "A", intent),)
@@ -130,6 +149,33 @@ def test_release_bridge_is_time_only_and_engine_retains_price_validation() -> No
     repair_run = Backtester(cfg, ReleaseBridge(iter(planned), span)).run({"A": repaired}, trade_from_ms=0)
     assert len(normal_run.trades) == 1 and normal_run.trades[0].entry_time_ms == W
     assert not repair_run.trades and repair_run.skipped["invalid_target"] == 1
+
+
+def test_adjudication_collapses_aliases_and_rejects_conflicting_or_future_proof() -> None:
+    original = replace(trade(), record_id="real")
+    alias = replace(original, record_id="alias")
+    repair = replace(trade(102), record_id="repair", received_ms=W + 1, available_ms=W + 1,
+                     payload=(*trade(102).payload[:-2], original.record_id, None))
+    future = replace(trade(103), record_id="future", received_ms=W + 2, available_ms=W + 2,
+                     payload=(*trade(103).payload[:-2], repair.record_id, None))
+    config = BacktestConfig(timeframe="4h")
+
+    def close(rows) -> float:
+        projection = execution_projection(rows, ("AAA",), Span(start=0, end=W), config,
+                                          adjudication_ms=W + 1, warmup_start_ms=0)
+        return projection.trade["AAA"][0].close
+
+    assert close((original, repair)) == 102
+    assert close((alias, original, repair, future)) == close((future, repair, original, alias)) == 102
+    conflicting = replace(original, payload=trade(102).payload)
+    with pytest.raises(ResearchError, match="execution_conflict"):
+        close((original, conflicting, repair))
+    late_parent = replace(original, available_ms=W + 2, received_ms=W + 2)
+    with pytest.raises(ResearchError, match="execution_conflict"):
+        close((repair, late_parent))
+    early_child = replace(repair, available_ms=W, received_ms=W)
+    with pytest.raises(ResearchError, match="execution_conflict"):
+        close((replace(late_parent, available_ms=W + 1, received_ms=W + 1), early_child))
 
 
 def test_first_validation_callback_and_end_are_non_executable() -> None:
