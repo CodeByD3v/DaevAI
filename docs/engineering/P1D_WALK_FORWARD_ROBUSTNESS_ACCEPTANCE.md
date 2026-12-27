@@ -90,6 +90,9 @@ application tables cannot serve as an implicit as-of source.
 | `ff603ea` | Resource accounting for the actual Windows worker process | The new regression reproduced a 4,407,296-byte launcher-only measurement. After measuring the Python subprocess and launcher, both resource-supervisor tests passed in 2.61 s. |
 | `89d70c3` | Additional causal EMA warmup and exact control-design assertions | The four control tests passed in 1.16 s. The independent EMA/ATR bridge fixture passed with targets 98/113, an unchanged late-repair decision path and rewarm after a missing candle. Ruff and MyPy passed across all 186 source files including the new fixtures. |
 | `4da1c50` | Additional scope, freeze and prospective manifest fixtures | 27 focused cases passed in 8.58 s, including the four frozen P1-B projections. In a separate fresh loopback PostgreSQL 18 run, all six registry and SQL tests passed in 2.05 s on the same fixture contents before commit. The configured/connected identity split and off-grid candle interval were verified against actual SQL. |
+| `40db773` | One active replay worker per coordinator registry | 6 registry and runner tests passed in 2.47 s. Before the fix the worker reservation API was absent. The concurrency fixture checked that a second coordinator cannot read inputs or consume a trial while the worker is busy. The durable study ledger stays readable. |
+| `0026573` | Required mask before strategy callbacks and bounded execution revision aliases | Both cases reproduced defects before the fix. The denied callback attempted to observe a required-missing feature, and the alias created a false conflict despite a valid parent. The post-fix cases passed, including future and contradictory versions, independent reversed arrivals and an invalid later parent. |
+| `4b75b6c` | Direct replay arm resource enforcement | The deliberately oversized input reached iteration before the guard. The fix measures trade plus mark rows before iteration. All 12 replay and coordinator tests passed, as did scoped Ruff and MyPy. |
 
 ## Complete regression suites
 
@@ -102,10 +105,10 @@ on Windows and CPython 3.11.9. Both suites used
 | Standard, PostgreSQL opt-in disabled | 1,084 passed, 25 PostgreSQL-only skips, 73.32 s. |
 | Fresh loopback PostgreSQL 18, existing Alembic head `d7e2b4f9a601`, opt-in enabled | 1,109 passed, no skips, 91.10 s. The cluster used dummy venue settings and was stopped after testing. |
 
-The later `89d70c38f8ded22813c06e4db34cfd3ab5f3cb94` and
-`4da1c5099d7b98cb52e7f8b41d97d10f99de964d` commits add acceptance assertions
-without changing any application file. Their focused results are recorded above.
-W10-31 also requires the affected P1-C resource matrix.
+The subsequent change to the P1-D coordinator and execution bridge is at
+`4b75b6cb73ad21e5084736f5d024cda28244cb72`. Its focused results are recorded
+above. The earlier suite counts remain tied to their exact revision. W10-31 also
+requires the affected P1-C resource matrix.
 
 ## Financial compatibility
 
@@ -198,3 +201,8 @@ engine/inference pilot do not provide full statistical calibration. The pilot ra
 
 Full-universe P1-E capacity, F07/F12 owner sign-off, venue qualification, prospective
 qualification and economic qualification remain open.
+
+Replay currently applies the existing P1-A strict settlement coverage policy. The
+snapshot retains funding schedule proof as a separate evidence family record.
+Independent expected-schedule reconciliation and price sensitivity across realistic
+funding regimes are still open.

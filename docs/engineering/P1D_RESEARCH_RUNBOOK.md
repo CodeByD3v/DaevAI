@@ -48,6 +48,9 @@ hashes. Snapshot coverage is bound to the retained data. The local `DatasetStore
 API can recompute coverage after restart, using a scoped development lease and a fresh
 audit ID. Repeating an audit leaves the original coverage and snapshot unchanged.
 
+Each coordinator registry allows one active replay. A concurrent request returns
+`replay_worker_busy` before opening inputs or consuming its enrolled trial.
+
 The `evaluate-frozen` entry point currently releases only the registered synthetic
 metadata fixture. It consumes the freeze once and reports `INSUFFICIENT`. Actual
 prospective replay requires a separately approved source, isolated permissions and release
