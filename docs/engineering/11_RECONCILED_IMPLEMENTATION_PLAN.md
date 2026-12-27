@@ -147,6 +147,12 @@ and [traceability](P1D_WALK_FORWARD_ROBUSTNESS_TRACEABILITY.md) propose a persis
 bound to F12 retained inputs, bounded read authorization and 4h replay. F07 and F12 remain open
 pending accepted evidence. Independent review and explicit owner approval are required before coding.
 
+**Implementation checkpoint.** The reviewed specification merged in PR #26 at
+`36cc63f08977904231fa20e8ab5689dd532b64f9`, and the owner subsequently approved D1–D7.
+The engineering implementation and evidence are in draft PR #27. The control design
+still requires an approved aggregate execution budget. F07/F12 closure and any real
+experiment approvals are separate milestones. [W10 acceptance](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
+
 **P1-E  Three candidates (W10; M each).** Donchian breakout, regime-filtered trend, cross-sectional momentum, each with a pre-registered hypothesis and parameter range; EMA control unchanged. A rejection is a valid result. Report on both the whole universe and liquid subset; include no-trade and take-every-trade baselines.
 
 #### Full-universe replay prerequisite for P1-E

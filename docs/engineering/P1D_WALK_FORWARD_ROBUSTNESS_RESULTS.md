@@ -1,0 +1,63 @@
+# P1-D / W10 executed traceability
+
+These rows record evidence from synthetic fixtures and disposable loopback PostgreSQL.
+Partial means the stated assertion ran successfully, with at least one approved subcase
+still open. The [planned traceability](P1D_WALK_FORWARD_ROBUSTNESS_TRACEABILITY.md) defines
+the complete scope. The [acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
+identifies full-suite revisions, platform and commands.
+
+## Requirement results
+
+Test names are under `tests/`. Revisions apply to the executed evidence in each row.
+
+| Scenario | Executed evidence | Result | Revision | Remaining limitation |
+| --- | --- | --- | --- | --- |
+| W10-01 | `test_p1d_access.py` denial and metadata cases, `test_p1d_postgres.py` offline access guard | Partial | `73719c9`, `7fa67b2` | Complete per-backend callback trace and OS boundary absent. |
+| W10-02 | `test_complete_candle_and_evidence_bounds_precede_payload_reads`, out-of-window source rejection, PostgreSQL malformed-row sentinel | Partial | `73719c9`, `a53e989` | Combined lag, funding padding and protected physical lookahead oracle incomplete. |
+| W10-03 | `test_repair_between_family_queries_is_one_read_only_view`, configured mismatch before connect | Partial | `a53e989`, `7fa67b2` | Separate connected identity mismatch, Unix socket and forged registry integration not executed. |
+| W10-04 | `test_prospective_access_is_journaled_once_and_cannot_retry_after_failure`, CLI frozen synthetic release fixture | Partial | `73719c9`, `b5e6759` | Frozen CLI is a metadata-only fixture. Full authorized synthetic prospective replay and concurrent complete fixture are open. |
+| W10-05 | Registry freeze consumption and interruption fixture | Partial | `73719c9` | No hard process crash at every journal boundary or full contamination cycle executed. |
+| W10-06 | Immutable-store corruption, wrong source and equivalent-content authorization in `test_p1d_snapshots.py` | Partial | `a53e989` | Full symlink/reparse and protected shared-shard adversarial matrix open. |
+| W10-07 | `test_old_gap_and_partial_repair_leave_unknown_quality`; `test_repeated_coverage_audits_bind_the_same_snapshot_after_restart` | Partial | `a53e989`, `7fa67b2` | Restart and repair coverage are synthetic. The combined F07 coverage-and-repair fixture through disposable PostgreSQL is still open. |
+| W10-08 | Coverage interval oracle and two-domain synthetic benchmark | Partial | `a53e989`, `b5e6759` | Integrated historical funding, lifetime generations and per-arm exclusion reconciliation incomplete. |
+| W10-09 | P1-C qualification regression and `test_after_cutoff_repair_changes_only_a_separately_admitted_lag` | Partial | `b48699a` | No actual latest-row historical dataset is eligible. The combined retained coverage and abstention fixture is open. |
+| W10-10 | Disposable PostgreSQL writer changes native mark from 101 to 102 between reads. Existing reader retains 101, next reader sees 102. | Partial | `a53e989` | Fixture checks read-only status. Direct write rejection and progress-fault teardown were not asserted. |
+| W10-11 | Exact independent trade line bytes, stable content ID, and invalid scope row rejection in `test_p1d_snapshots.py` | Partial | `a53e989` | Decimal, signed zero, reversed equal-time order and independent two-market byte fixture incomplete. |
+| W10-12 | Synthetic source abort, hash corruption and interrupted publication recovery | Partial | `a53e989` | All shard mutation, index tampering and flush/rename fault points were not exercised. |
+| W10-13 | `test_synthetic_lifecycle_reproduces_without_source_fallback` compares offline semantic digest twice with source poisoned | Partial | `b5e6759` | Separate process/hash seed and every family mutation not verified. |
+| W10-14 | `test_registration_immutable_and_canonical` | Partial | `73719c9` | Full missing-field and amended lineage combinations not run. |
+| W10-15 | Concurrent trial reservation plus exposed failure keeps the charge after restart | Partial | `73719c9` | Local thread concurrency passed. Independent process, cancellation and retry matrices incomplete. |
+| W10-16 | `test_three_ordered_folds_and_pre_read_scope` | Partial | `5f18cb9` | The full expanding/rolling membership and simultaneous two-market partition oracle is open. |
+| W10-17 | `test_purge_and_embargo_use_footprint_and_independent_visibility` | Partial | `5f18cb9` | All ambiguous stop/target and terminal label cases through trusted fit/calibrate hooks remain open. |
+| W10-18 | First-validation and end-boundary replay fixture and P1-C consumer mask tests | Partial | `b48699a` | Combined positive lag, warmup fit and per-market mask orchestration fixture open. |
+| W10-19 | Release bridge, strict funding/fee stress and coordinator replay, `test_p1d_replay.py`, `test_p1d_runner.py` | Partial | `b48699a`, `b5e6759` | Direct-engine parity across all proposed terminal, mark liquidation and pending-order scenarios remains open. |
+| W10-20 | `test_p1b_differential.py`, P1-C acceptance/review suites, existing trade, mark, manifest and paper regressions, 20 audited-main artifact projections | Passed | `ff603ea` | Comparison covers the retained synthetic cases. |
+| W10-21 | `test_paired_cash_period_and_terminal_equity_are_retained` | Partial | `61a5db8` | Separate undefined-Sharpe and all invalid alignment variants not exercised at the coordinator boundary. |
+| W10-22 | Conditional moving-block centering and truncated-block arithmetic, seeded paired replication | Partial | `61a5db8` | Every segment/gap and correlation-support fixture was not executed. |
+| W10-23 | Exact Holm fixture, seeded family cannot shrink, full inference workload | Partial | `61a5db8`, `b5e6759` | No independent tied-bound and sensitivity-veto end-to-end oracle. |
+| W10-24 | MDE and effective-period arithmetic, independently ranged fold plans | Partial | `5f18cb9`, `61a5db8` | Protected-callback spy is separate from power. All power failure subcases were not executed. |
+| W10-25 | Count oracles, control-policy/compute gate, 18-engine-call pilots | Blocked | `272e47e`, `b5e6759` | No separately approved compute budget or independently validated joined null/edge portfolio generator. Zero programme replicates. |
+| W10-26 | `test_cost_stress_reruns_sizing_and_preserves_funding_and_liquidation_fees` | Partial | `b48699a` | Actual sized path checked. Full estimated settlement price and sensitivity disclosure fixture open. |
+| W10-27 | `test_inference_materiality_and_release_statuses_are_independent`, frozen synthetic insufficient publication | Partial | `4efa797`, `b5e6759` | Exhaustive status causes and a supported frozen pass/fail through the full pipeline are open. |
+| W10-28 | `test_manifest_last_and_semantic_reproduction`, deterministic offline lifecycle | Partial | `4efa797`, `b5e6759` | Integrated optional diagnostic fault injection and all release crash boundaries remain open. |
+| W10-29 | Supervisor deadline and RSS tests, decoded scope rejection and offline quotas | Partial | `cc2b706`, `ff603ea` | PostgreSQL statement-timeout fault and complete iterator and diagnostic failure matrix open. |
+| W10-30 | `tools/benchmark_p1d.py` snapshot, joint arm, inference and overflow; control pilots | Blocked | `cc2b706`, `b5e6759` | First export timed out, corrected export passed. Earlier RSS sampled the launcher only. Full controls blocked as in W10-25. |
+| W10-31 | Standard/PostgreSQL suites, frozen comparisons, Ruff, MyPy, cross-reference and whitespace checks | Partial | `ff603ea`, `89d70c3` | Affected P1-C resource matrix still in progress. |
+| W10-32 | `test_after_cutoff_repair_changes_only_a_separately_admitted_lag` plus existing P1-C conflicting revisions | Partial | `b48699a` | Combined recursive-state and conflict-order intent digest still open. |
+| W10-33 | `test_ema_atr_uses_the_sealed_warmup_and_rewarms_after_a_gap` verifies stop/target 98/113, late-repair equality and rewarm | Partial | `89d70c3` | UNKNOWN and conflict rewarm through both candidate and EMA were not asserted in this fixture. |
+| W10-34 | `test_release_bridge_is_time_only_and_engine_retains_price_validation` | Partial | `b48699a` | The same intent is rejected by the changed release-side price. All subsequent fill and adjudication fault cases remain open. |
+| W10-35 | `test_first_validation_callback_and_end_are_non_executable` | Partial | `b48699a` | Combined poisoned outcome history and complete positive-lag queue replay not run. |
+| W10-36 | Release receives slot identity only, interface review and poisoned source fixture | Partial | `b48699a`, `b5e6759` | Independent worker OS isolation and multi-market provenance permutation fixture absent. |
+| W10-37 | Exact endpoints, 44/45 and 453/454 screens, and integer oracle for historical 400-count and approved 600-count programme bounds | Passed | `89d70c3` | Arithmetic only. Empirical calibration remains W10-25. |
+| W10-38 | Exact count acceptance and independent designated known-edge vs economic gates | Partial | `272e47e` | No observed frequency or systematic-miscalibration finding from a completed programme. |
+| W10-39 | Incomplete advertised count blocks qualification, exact schedule and immutable ledger implemented | Partial | `272e47e` | No executed interruption/duplicate matrix over the fixed full seed schedule. |
+| W10-40 | `test_exact_policy_activation_does_not_authorize_compute` and two engine/inference preflight pilots | Partial | `272e47e`, `b5e6759` | Policy approval and compute approval are separate. Full measured budget and generator remain open. |
+| W10-41 | Independent MDE/effective sample arithmetic and known-edge detection gate | Partial | `61a5db8`, `272e47e` | All planning margin cases and joint-power interpretation not exercised through one run. |
+| W10-42 | Report materiality and adverse-risk fixtures | Partial | `4efa797` | Full six-column threshold, stressed evidence and support table not executed. |
+| W10-43 | Reporting engine and synthetic development release | Partial | `4efa797`, `b5e6759` | Toy margin plus full-pipeline strong synthetic alternative remains open. |
+| W10-44 | Independent 250,000 cap boundary and 2,538,948-row rejection, full-size synthetic storage benchmark | Partial | `5f18cb9`, `b5e6759` | Additional asymmetric warmup/funding padding cases and capacity factors remain open. |
+| W10-45 | Joint replay preflight and 249,660-row arm evidence | Downstream | `5f18cb9`, `b5e6759` | Full-universe P1-E capacity, parity and qualification remain separate prerequisites. |
+| W10-46 | Distinct equal-content acquisitions and independent repeated audit IDs which survive restart | Partial | `7fa67b2` | Independent grant-time/UTC permutation oracle still open. |
+| W10-47 | One valid price mutation changes content, original/child lineage survives repair, corrupt shard rejected | Partial | `a53e989`, `7fa67b2` | PostgreSQL repair coherence and retained parent are separate tests. |
+| W10-48 | Prepared publication recovery after interruption, no second source read, no overwrite | Partial | `a53e989` | Two concurrent publishers and all promotion/restart fault windows not executed. |
+| W10-49 | Cross-acquisition pin and audit mismatch denied; separate retained bundles and audit quota accounting | Partial | `a53e989`, `7fa67b2` | Full protected equal-content, parent and direct-path lookups under OS restrictions not tested. |

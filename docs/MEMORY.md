@@ -26,10 +26,16 @@ and holdout enforcement are proposed. Independent review and explicit owner appr
 implementation. Experiment and protected-data access require separate approval under protocol 12.
 [P1-D specification](engineering/P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md) · [Proposed acceptance matrix](engineering/P1D_WALK_FORWARD_ROBUSTNESS_TRACEABILITY.md)
 
-**P1-D independent-review follow-up.** PR #26 stays draft. The proposed amendments separate
+**P1-D independent-review follow-up.** Draft PR #26 recorded amendments separating
 causal strategy inputs from adjudicated outcomes, and acquisition identity from retained content.
 The alternate placebo count gate awaits explicit approval of the protocol 12 §5A amendment.
 Whole-universe P1-E execution has an open joint-replay capacity prerequisite. [Control policy proposal](engineering/12_RESEARCH_PREREGISTRATION_PROTOCOL.md#proposed-p1-d-placebo-amendment-awaiting-owner-approval) · [W10 handoff](engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md#full-universe-replay-prerequisite-for-p1-e)
+
+**P1-D implementation checkpoint.** PR #26 merged at `36cc63f08977904231fa20e8ab5689dd532b64f9`.
+The owner approved D1–D7 and the §5A count policy. Draft PR #27 tracks implementation and
+synthetic/disposable-database evidence. The fixed control programme awaits separate
+aggregate compute-budget approval. P1-E replay scalability is still open.
+[W10 acceptance](engineering/P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
 
 **2026-12-18 P1-A closeout.** PR #22 merged on 2026-12-17 at 13:17 UTC as `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. P1-A and the tested F04 remediation are merged and locally verified. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files on the merge revision. The mark replay workflow uses independently reviewed dataset and scope pins on an authorized research database. [P1-A acceptance](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md) · [Runbook](RUNBOOK.md#p1-a-historical-replay-on-a-research-database)
 

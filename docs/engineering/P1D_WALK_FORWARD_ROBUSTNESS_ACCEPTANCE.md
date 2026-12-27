@@ -1,6 +1,8 @@
 # P1-D / W10 implementation and acceptance
 
-**Status** Implementation in progress. Independent acceptance and owner sign-off remain open.
+**2026-12-27 · Draft PR #27** The local synthetic infrastructure is implemented in stages.
+Acceptance remains open for the scenarios and qualification dependencies listed in the
+[executed traceability](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md).
 
 ## Baseline and authorization
 
@@ -71,3 +73,106 @@ with the next-stage test file excluded. It passed 1,060 tests with 25
 PostgreSQL-only skips in 72.59 s. The database fixture uses a typed evidence
 relation created only in the disposable test database. Existing latest-row
 application tables cannot serve as an implicit as-of source.
+
+## Implementation checkpoints
+
+| Revision | Component | Executed verification |
+| --- | --- | --- |
+| `5f18cb9` | Fold planning and label admission with raw UTC cutoffs, purge, embargo, and joint-arm preflight | 136 passed across folds, P1-C acceptance/review and backtest engine checks. Scoped Ruff and MyPy passed. |
+| `b48699a` | P1-C selected-candle observer, private availability index, and release-only use of the existing Backtester | 141 focused checks passed with the P1-C oracles. A separate 128 passed covered paper behavior, mark replay, manifest compatibility and the four frozen P1-B projections. The 20 audited-main base artifacts and their manifest projections matched exactly. |
+| `61a5db8` | Return alignment, moving-block resampling, Holm, confidence bounds and development-only power | 15 tests passed including the backtest metrics and independent numerical fixtures. |
+| `272e47e` | Fixed Monte Carlo gates, explicit protocol transition, programme ledger and separate compute preflight | 10 focused tests passed. Count fixtures checked exact binomial tails, confidence limits, and the alternate policy and compute gates. They were not programme replications. |
+| `4efa797` | Full-path cost settings, synthetic/frozen qualification and retained output | 21 focused tests passed across reporting, replay, control math and existing metrics. |
+| `cc2b706` | Bounded worker benchmark harness | 9 focused tests passed for worker limits, fold admission and replay. The two 519-market extraction attempts hit the 180 s gate during the second coverage pass. Smaller resource workloads completed. |
+| `b5e6759` | Synthetic coordinator workflow and one-pass coverage acquisition, without changing the cap | 14 focused tests passed. One synthetic lifecycle produced two matching offline projections, with independent trial accounting. Frozen fixture output was limited to its registered release fields. Ruff and MyPy passed on the scoped files. |
+| `7fa67b2` | Restart-safe coverage re-audits, initial audit-to-manifest binding and offline SQL denial | 9 passed and one PostgreSQL-only skip in 3.56 s. Before the fix the repeated audit failed because there was no API, and the offline SQL guard allowed a connection attempt. |
+| `d3394e9` | Whole-repository test typing | Initial MyPy across the repository identified nine typing errors in four new test files. After correction, Ruff passed and MyPy checked 186 source files without errors. Standard suite on this revision passed 1,083 with 25 PostgreSQL-only skips in 73.40 s. |
+| `ff603ea` | Resource accounting for the actual Windows worker process | The new regression reproduced a 4,407,296-byte launcher-only measurement. After measuring the Python subprocess and launcher, both resource-supervisor tests passed in 2.61 s. |
+| `89d70c3` | Additional causal EMA warmup and exact control-design assertions | The four control tests passed in 1.16 s. The independent EMA/ATR bridge fixture passed with targets 98/113, an unchanged late-repair decision path and rewarm after a missing candle. Ruff and MyPy passed across all 186 source files including the new fixtures. |
+
+## Complete regression suites
+
+The exact application revision was `ff603ea570338b55e29f8d671f6a52ea463bd914`,
+on Windows and CPython 3.11.9. Both suites used
+`python -B -m pytest -p no:cacheprovider -q -rs -o faulthandler_timeout=25`.
+
+| Suite | Result |
+| --- | --- |
+| Standard, PostgreSQL opt-in disabled | 1,084 passed, 25 PostgreSQL-only skips, 73.32 s. |
+| Fresh loopback PostgreSQL 18, existing Alembic head `d7e2b4f9a601`, opt-in enabled | 1,109 passed, no skips, 91.10 s. The cluster used dummy venue settings and was stopped after testing. |
+
+The later `89d70c38f8ded22813c06e4db34cfd3ab5f3cb94` commit adds two test
+fixtures without changing any application file. Its results are recorded separately
+above. W10-31 also requires the affected P1-C resource matrix.
+
+## Financial compatibility
+
+The audited-main baseline is `d076cceb6ab38268f739bb61ca225272976d398e`. At
+`ff603ea570338b55e29f8d671f6a52ea463bd914`, all 20 artifact byte counts and SHA-256
+digests matched across four trade/mark × diagnostics on/off cases. Manifest v3,
+configuration, normalized inputs and scope projections also matched. The same
+comparison passed at the earlier observer checkpoint `b48699a`. Existing legacy
+compatibility tests cover the four frozen P1-B projections, trade-mode mark read guard,
+mark liquidation, and paper behavior.
+[Executable probe](evidence/p1d_2026-12-27_replay_probe.md) ·
+[Raw projection](evidence/p1d_2026-12-27_early_resource_and_replay.json)
+
+## Resource attempts and control compute
+
+For the representative workload the previous two-pass acquisition at `cc2b706`
+hit the 180 s export cap twice. At `b5e6759`, one-pass coverage produced the
+same digest across both 519-market × 2,190-period runs. The 2,273,739 rows include
+2,273,220 trade/mark candles and 519 lifetime rows. Export took 103.00 and 114.27 s
+(22,075 and 19,898 records/s), verification 59.22 and 60.44 s, and availability
+indexing 62.46 and 66.59 s. Retained shard and coverage bytes were 349,333,709,
+excluding the manifest. Both spill indexes were 61,845,504 bytes.
+
+The 249,660-row joint arm took 1.55 and 1.40 s to replay, and the 960-period,
+4,999-draw, six-comparison inference runs took 2.29 s each. The 2,538,948-row
+over-cap plan was rejected as `replay_candle_limit`. The early matrix RSS
+figures track the Windows launcher alone and cannot substantiate the worker memory
+gate. Timings and failures are retained in the
+[raw early records](evidence/p1d_2026-12-27_early_resource_and_replay.json).
+
+Two control pilots executed 18 synthetic engine arms each and one full inference
+call apiece. The illustrative 5,400-replicate programme calls the engine 97,200
+times. The two wall-time projections from these pilots were 9,461–10,032 s
+(2.63–2.79 h), excluding independently validated generator work, artifact
+publication and retries. These values are a pilot estimate and do not establish
+approved compute or retention budgets. The full control programme executed zero
+replications.
+
+## Module and document inventory
+
+| Files | Responsibility |
+| --- | --- |
+| `research/__init__.py`, `contracts.py`, `manifest.py` | Scoped, typed coordinator records, canonical encoding and commitments. |
+| `research/access.py`, `registry.py` | Authorization, access journaling, registration/trial accounting, immutable acquisition and coverage bindings, and control budget prerequisites. |
+| `research/datasets.py`, `coverage.py`, `postgres.py`, `availability.py` | Verified source, snapshot retention and offline load, coverage inventory and private availability index. PostgreSQL qualification uses a test-only evidence relation. |
+| `research/folds.py`, `replay.py`, `robustness.py`, `controls.py` | Chronological admission and purge, selected-candle adapter and financial replay, paired inference and power, and control primitives. |
+| `research/reports.py`, `runner.py`, `limits.py`, `tools/benchmark_p1d.py` | Deterministic publication, synthetic entry points and resource measurement. |
+| `features/contracts.py`, `engine.py`, `inputs.py`, `manifest.py` | Optional selected-candle observation and separately versioned prospective feature provenance. Existing feature manifest v1 kept its bytes. |
+| `tests/test_p1d_access.py`, `test_p1d_registry.py`, `test_p1d_postgres.py`, `test_p1d_snapshots.py`, `test_p1d_coverage.py` | Scope, retention, transaction isolation and audit fixtures. |
+| `tests/test_p1d_folds.py`, `test_p1d_replay.py`, `test_p1d_robustness.py`, `test_p1d_controls.py`, `test_p1d_reports.py`, `test_p1d_runner.py`, `test_p1d_limits.py` | Fold, accounting, numerical oracle, publication, lifecycle and bound checks. |
+| Roadmap, memory, engineering plans 11 and 12, P1-D runbook, acceptance and traceability, linked evidence | Approval state, exact baseline, executable fixture, qualification limitations and retained results. |
+
+The application Backtester, strategy, collector, paper, persistence schema and dependency
+files are unchanged. The [PR file list](https://github.com/CodeByD3v/DaevAI/pull/27/files)
+contains the complete diff. See the [synthetic runbook](P1D_RESEARCH_RUNBOOK.md).
+
+## Data and control boundaries
+
+The current CLI source adapter is synthetic. `PostgresSource` expects an already enrolled,
+typed evidence relation and has a disposable integration fixture. No migration creates
+that relation in the application schema. Existing latest-row storage has no implied
+availability proof. Real data acquisition, independently held production permissions,
+and protected research remain outside current authorization.
+
+The alternate §5A count policy is approved and represented by an immutable coordinator
+activation record. Full control execution requires an independently approved programme
+budget and pinned synthetic generator evidence. Engineering count oracles and the
+engine/inference pilot do not provide full statistical calibration. The pilot ran
+18 portfolio arm calls and zero of the 5,400 programme replications.
+
+Full-universe P1-E capacity, F07/F12 owner sign-off, venue qualification, prospective
+qualification and economic qualification remain open.
