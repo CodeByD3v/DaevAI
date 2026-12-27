@@ -124,6 +124,10 @@ mark liquidation, and paper behavior.
 [Executable probe](evidence/p1d_2026-12-27_replay_probe.md) ·
 [Raw projection](evidence/p1d_2026-12-27_early_resource_and_replay.json)
 
+The projection was repeated at `e5ad2a69790d07fc6ee8adcd61edf117a7a87cfb`
+after the P1-D callback and arm-admission follow-ups. All 20 byte counts and digests
+matched again. [Final replay projection](evidence/p1d_2026-12-27_final_replay.json)
+
 ## Resource attempts and control compute
 
 For the representative workload the previous two-pass acquisition at `cc2b706`
@@ -165,9 +169,21 @@ publication and retries. These times are pilot estimates and do not establish
 approved compute or retention budgets. The full control programme executed zero
 replications.
 
+An offline lifecycle rerun at `e5ad2a69790d07fc6ee8adcd61edf117a7a87cfb` produced
+two ten-file synthetic report bundles of 55,385 bytes each, with matching semantic
+projection `53663cf2aab83d71beb028ea15a59e9439481fc866916bf90feef458aec5aa6a`.
+That observed volume implies 299,079,000 bytes for 5,400 same-size reports before
+any raw generator records, candidate variants, retained source data or ledger bytes.
+The per-replication format and volume of the joined calibration controls remain
+unverified. [Lifecycle fixture](../../tests/test_p1d_runner.py)
+
 The unchanged seven-workload P1-C matrix was started at
 `4da1c5099d7b98cb52e7f8b41d97d10f99de964d`, with seed `20261221` and five scored
-repeats per applicable variant. This checkpoint leaves that matrix in progress.
+repeats per applicable variant. The representative workload returned
+13,051.64 decisions/s for compute and 5,994.47 decisions/s for encoding.
+Its encoded gate failed against the original 6,000 decisions/s limit. Its compute,
+latency, memory, deterministic byte and identical input gates passed. This
+checkpoint leaves the other workloads in progress.
 
 ## Independent arithmetic
 
