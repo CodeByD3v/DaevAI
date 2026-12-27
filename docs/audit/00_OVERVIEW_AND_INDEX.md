@@ -72,6 +72,8 @@ Every claim across `docs/audit/` carries one or more evidence tags:
 | [09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md](./09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md) | `TASK-DOC-*` | Full ledger of ~20 cross-doc contradictions, stale status tables, and canonical source-of-truth rules |
 | [10_MASTER_TASK_BOARD_AND_EXECUTION_SEQUENCE.md](./10_MASTER_TASK_BOARD_AND_EXECUTION_SEQUENCE.md) | Master Board | All `TASK-*` IDs ordered into Waves 0–5 with critical path, dependencies, effort, and "Do NOT Build Yet" list |
 | [11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md](./11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md) | `TASK-REF-*` | Audit of 22 external URLs (+ nested links), `Scifi-ally/Mimir` benchmark, 2026-12-22 handoff reconciliation |
+| [12_SYSTEM_DESIGN_AND_ADR_LOG.md](./12_SYSTEM_DESIGN_AND_ADR_LOG.md) | System Design | Runtime/deployment/sequence/state Mermaid diagrams + `ADR-01`–`ADR-18` (why chosen vs rejected/deferred) |
+| [13_ML_AND_AI_ARCHITECTURE.md](./13_ML_AND_AI_ARCHITECTURE.md) | ML & AI Arch | Pipeline, causal clock, `E00`–`E07` tree & AI safety diagrams + `ML-ADR-01`–`ML-ADR-14`, GPU matrix, loss table |
 
 ---
 

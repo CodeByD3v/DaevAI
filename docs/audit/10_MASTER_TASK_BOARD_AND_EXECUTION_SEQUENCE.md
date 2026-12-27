@@ -1,6 +1,6 @@
 # 10 — Master Task Board & Execution Sequence
 
-Single consolidated execution plan ordering every `TASK-*` ID from [01](./01_COMPUTE_AND_STORAGE_REALITY.md)–[09](./09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md) and [11](./11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md) into **Waves 0–5**, respecting dependencies, risk reduction, and hardware capacity.
+Single consolidated execution plan ordering every `TASK-*` ID from [01](./01_COMPUTE_AND_STORAGE_REALITY.md)–[09](./09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md) and [11](./11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md) into **Waves 0–5**, respecting dependencies, risk reduction, and hardware capacity. For consolidated architecture diagrams and decision rationale, see [12_SYSTEM_DESIGN_AND_ADR_LOG.md](./12_SYSTEM_DESIGN_AND_ADR_LOG.md) and [13_ML_AND_AI_ARCHITECTURE.md](./13_ML_AND_AI_ARCHITECTURE.md).
 
 ---
 
