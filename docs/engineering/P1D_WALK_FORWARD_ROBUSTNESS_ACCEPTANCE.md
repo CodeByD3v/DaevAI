@@ -89,6 +89,7 @@ application tables cannot serve as an implicit as-of source.
 | `d3394e9` | Whole-repository test typing | Initial MyPy across the repository identified nine typing errors in four new test files. After correction, Ruff passed and MyPy checked 186 source files without errors. Standard suite on this revision passed 1,083 with 25 PostgreSQL-only skips in 73.40 s. |
 | `ff603ea` | Resource accounting for the actual Windows worker process | The new regression reproduced a 4,407,296-byte launcher-only measurement. After measuring the Python subprocess and launcher, both resource-supervisor tests passed in 2.61 s. |
 | `89d70c3` | Additional causal EMA warmup and exact control-design assertions | The four control tests passed in 1.16 s. The independent EMA/ATR bridge fixture passed with targets 98/113, an unchanged late-repair decision path and rewarm after a missing candle. Ruff and MyPy passed across all 186 source files including the new fixtures. |
+| `4da1c50` | Additional scope, freeze and prospective manifest fixtures | 27 focused cases passed in 8.58 s, including the four frozen P1-B projections. In a separate fresh loopback PostgreSQL 18 run, all six registry and SQL tests passed in 2.05 s on the same fixture contents before commit. The configured/connected identity split and off-grid candle interval were verified against actual SQL. |
 
 ## Complete regression suites
 
@@ -101,9 +102,10 @@ on Windows and CPython 3.11.9. Both suites used
 | Standard, PostgreSQL opt-in disabled | 1,084 passed, 25 PostgreSQL-only skips, 73.32 s. |
 | Fresh loopback PostgreSQL 18, existing Alembic head `d7e2b4f9a601`, opt-in enabled | 1,109 passed, no skips, 91.10 s. The cluster used dummy venue settings and was stopped after testing. |
 
-The later `89d70c38f8ded22813c06e4db34cfd3ab5f3cb94` commit adds two test
-fixtures without changing any application file. Its results are recorded separately
-above. W10-31 also requires the affected P1-C resource matrix.
+The later `89d70c38f8ded22813c06e4db34cfd3ab5f3cb94` and
+`4da1c5099d7b98cb52e7f8b41d97d10f99de964d` commits add acceptance assertions
+without changing any application file. Their focused results are recorded above.
+W10-31 also requires the affected P1-C resource matrix.
 
 ## Financial compatibility
 
@@ -134,13 +136,33 @@ figures track the Windows launcher alone and cannot substantiate the worker memo
 gate. Timings and failures are retained in the
 [raw early records](evidence/p1d_2026-12-27_early_resource_and_replay.json).
 
+The corrected matrix at `ff603ea570338b55e29f8d671f6a52ea463bd914` used seed
+`20261227`, CPython 3.11.9, Windows, two fresh processes per workload, and
+`python -B -m tools.benchmark_p1d --out <new-dir> --workloads controls-pilot overflow small-snapshot joint-arm inference representative --repeats 2`.
+
+| Workload | Corrected observed results |
+| --- | --- |
+| Representative snapshot, coverage and verified reload | Both 2,273,739-row acquisitions matched their content ID. Export 126.03 / 96.13 s and 18,041 / 23,653 rows/s under the 180 s cap. Offline verification 66.06 / 60.88 s, index 66.94 / 61.77 s. 349,333,709 shard/coverage bytes and 61,845,504 index bytes per run. Peak worker RSS 72.96 / 73.11 MiB. |
+| Small synthetic snapshot | 774 rows, matching content ID, export 0.073 / 0.076 s. 114,522 shard/coverage bytes, index 28,672 bytes and 70.00 / 70.14 MiB RSS. |
+| Joint replay arm | 249,660 candles, matching equity digest, 0.913 / 0.931 s, 273,378 / 268,168 candles/s. Peak RSS 101.38 / 101.63 MiB. |
+| Six-comparison inference | 960 periods, 4,999 resamples, matching inference digest, 1.55 / 1.66 s. Peak RSS 63.26 / 63.31 MiB. |
+| Overflow and deadline | Each over-cap workload rejected 2,538,948 candles before replay as `replay_candle_limit`. Supervisor deadline and RSS overflows have separate passing fixtures. |
+| Control pilots | 18 engine calls per pilot, 1.43 / 1.42 s for inference, peak RSS 63.11 / 62.70 MiB. Zero full-programme replicates. |
+
+[Corrected raw resource matrix](evidence/p1d_2026-12-27_resource_matrix.json)
+
 Two control pilots executed 18 synthetic engine arms each and one full inference
 call apiece. The illustrative 5,400-replicate programme calls the engine 97,200
 times. The two wall-time projections from these pilots were 9,461–10,032 s
-(2.63–2.79 h), excluding independently validated generator work, artifact
-publication and retries. These values are a pilot estimate and do not establish
+(2.63–2.79 h) at `b5e6759`. The corrected runs projected 8,063–8,085 s
+(2.24–2.25 h), excluding independently validated generator work, artifact
+publication and retries. These times are pilot estimates and do not establish
 approved compute or retention budgets. The full control programme executed zero
 replications.
+
+The unchanged seven-workload P1-C matrix was started at
+`4da1c5099d7b98cb52e7f8b41d97d10f99de964d`, with seed `20261221` and five scored
+repeats per applicable variant. This checkpoint leaves that matrix in progress.
 
 ## Module and document inventory
 
