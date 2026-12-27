@@ -33,6 +33,7 @@ from features.registry import (
 from research.availability import AvailabilityIndex
 from research.contracts import BAR_MS, MAX_ARM_CANDLES, MAX_MARKETS, ResearchError, Span
 from research.datasets import SourceRow, VerifiedSnapshot
+from research.limits import REPLAY_RSS, REPLAY_SECONDS, WorkerGuard
 from strategy.base import Bar, TradeIntent
 from strategy.ema_cross import EmaCrossStrategy
 from strategy.validate import validate_trade_intent
@@ -169,7 +170,10 @@ def decisions(
 class ReleaseBridge:
     """The existing engine exposes only its callback key to the intent cursor."""
 
-    def __init__(self, orders: Iterable[tuple[int, str, TradeIntent]], trading: Span, *, name: str = "research") -> None:
+    def __init__(
+        self, orders: Iterable[tuple[int, str, TradeIntent]], trading: Span, *,
+        name: str = "research", guard: WorkerGuard | None = None,
+    ) -> None:
         self._orders = iter(orders)
         self._head = next(self._orders, None)
         self._trading = trading
@@ -177,6 +181,7 @@ class ReleaseBridge:
         self._last: tuple[int, bytes] | None = None
         self._cohort: dict[str, TradeIntent] = {}
         self.name = name
+        self._guard = guard
 
     def on_bar(self, symbol: str, bar: Bar) -> TradeIntent | None:
         release = bar.open_time_ms + BAR_MS
@@ -186,6 +191,8 @@ class ReleaseBridge:
         if release < self._release:
             raise ResearchError("execution_order")
         if release != self._release:
+            if self._guard is not None:
+                self._guard.check()
             self._release = release
             self._cohort.clear()
             while self._head is not None and self._head[0] <= release:
@@ -307,8 +314,11 @@ def run_fold_arm(
                                                    for symbol in execution.trade):
         raise ResearchError("mark_coverage")
     marks = MarkHistory("4h", start, end, execution.marks, end) if config.liquidation_source == "mark" else None
-    engine = Backtester(config, ReleaseBridge(orders, execution.window, name=name), execution.funding)
+    guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
+    guard.check()
+    engine = Backtester(config, ReleaseBridge(orders, execution.window, name=name, guard=guard), execution.funding)
     result = engine.run(execution.trade, trade_from_ms=start, mark_history=marks, capture_diagnostics=diagnostics)
+    guard.check()
     if result.insufficient_data or set(result.replayed_symbols) != set(execution.trade):
         raise ResearchError("execution_coverage")
     return result
