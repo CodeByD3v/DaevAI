@@ -129,6 +129,23 @@ CREATE TABLE IF NOT EXISTS control_results (
     FOREIGN KEY(programme_id, scenario_id, replication)
         REFERENCES control_attempts(programme_id, scenario_id, replication)
 );
+CREATE TABLE IF NOT EXISTS study_designs (
+    registration_id TEXT PRIMARY KEY REFERENCES registrations(id),
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trial_plans (
+    id TEXT PRIMARY KEY,
+    registration_id TEXT NOT NULL REFERENCES registrations(id),
+    sha TEXT NOT NULL,
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS released_runs (
+    id TEXT PRIMARY KEY,
+    registration_id TEXT NOT NULL REFERENCES registrations(id),
+    requester TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    projection_sha TEXT NOT NULL
+);
 """
 
 
@@ -565,3 +582,69 @@ class Registry:
                                          (programme_id, scenario, index, detected, self._clock()))
             if not outcome.rowcount:
                 raise ResearchError("control_attempt_consumed")
+
+    def enroll_design(self, registration_id: str, body: bytes) -> None:
+        from research.contracts import REGISTRATION_BYTES
+
+        if len(body) > REGISTRATION_BYTES:
+            raise ResearchError("contract_size_limit")
+        with self._write() as connection:
+            registration = self._registration(connection, registration_id)
+            if digest(body) != registration.replay_sha256:
+                raise ResearchError("design_mismatch")
+            connection.execute("INSERT OR IGNORE INTO study_designs VALUES (?, ?)", (registration_id, body))
+            saved, = connection.execute("SELECT body FROM study_designs WHERE registration_id=?",
+                                        (registration_id,)).fetchone()
+            if saved != body:
+                raise ResearchError("registry_integrity")
+
+    def design(self, registration: Registration) -> bytes:
+        with self._connection() as connection:
+            row = connection.execute("SELECT body FROM study_designs WHERE registration_id=?",
+                                     (registration.registration_id,)).fetchone()
+            if row is None or digest(row[0]) != registration.replay_sha256:
+                raise ResearchError("design_mismatch")
+            return bytes(row[0])
+
+    def enroll_trial(self, plan: TrialPlan) -> None:
+        record = decode(TrialPlan, plan.canonical_bytes)
+        with self._write() as connection:
+            registration = self._registration(connection, record.registration_id)
+            if record.configuration_sha256 != registration.replay_sha256:
+                raise ResearchError("trial_configuration_mismatch")
+            connection.execute("INSERT OR IGNORE INTO trial_plans VALUES (?, ?, ?, ?)",
+                               (record.trial_id, record.registration_id, record.sha256, record.canonical_bytes))
+            existing = connection.execute("SELECT registration_id, sha, body FROM trial_plans WHERE id=?",
+                                          (record.trial_id,)).fetchone()
+            if existing != (record.registration_id, record.sha256, record.canonical_bytes):
+                raise ResearchError("trial_plan_conflict")
+
+    def trial(self, registration_id: str, trial_id: str) -> TrialPlan:
+        with self._connection() as connection:
+            row = connection.execute("SELECT sha, body FROM trial_plans WHERE id=? AND registration_id=?",
+                                     (trial_id, registration_id)).fetchone()
+            if row is None or digest(row[1]) != row[0]:
+                raise ResearchError("unknown_trial")
+            return decode(TrialPlan, row[1])
+
+    def freeze(self, freeze_id: str) -> Freeze:
+        with self._connection() as connection:
+            row = connection.execute("SELECT sha, body FROM freezes WHERE id=?", (freeze_id,)).fetchone()
+            if row is None or digest(row[1]) != row[0]:
+                raise ResearchError("freeze_mismatch")
+            return decode(Freeze, row[1])
+
+    def record_release(self, run_id: str, registration_id: str, requester: str, path: str, projection: str) -> None:
+        with self._write() as connection:
+            connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
+                               (run_id, registration_id, requester, path, projection))
+
+    def released_run(self, run_id: str, registration_id: str, requester: str) -> tuple[str, str]:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT path, projection_sha FROM released_runs WHERE id=? AND registration_id=? AND requester=?",
+                (run_id, registration_id, requester),
+            ).fetchone()
+            if row is None:
+                raise ResearchError("scope_denied")
+            return str(row[0]), str(row[1])

@@ -25,6 +25,7 @@ from research.contracts import (
     ResearchError,
 )
 from research.datasets import SourceRow, VerifiedSnapshot
+from research.limits import REPLAY_RSS, REPLAY_SECONDS, WorkerGuard
 from strategy.base import Bar
 
 _INDEX_BYTES = 512 << 20
@@ -45,6 +46,7 @@ class AvailabilityIndex:
         self._directory = TemporaryDirectory(prefix="availability-", dir=private_root)
         self._db = sqlite3.connect(Path(self._directory.name) / "index.sqlite")
         self._files: OrderedDict[int, BinaryIO] = OrderedDict()
+        self._guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
         try:
             self._db.execute("PRAGMA journal_mode=OFF")
             self._db.execute("PRAGMA temp_store=MEMORY")
@@ -55,6 +57,7 @@ class AvailabilityIndex:
                              " PRIMARY KEY(market,family,available,record,event,shard,offset)) WITHOUT ROWID")
             self._db.executemany("INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?)", self._positions())
             self._db.commit()
+            self._guard.check()
         except BaseException as error:
             self.close()
             if isinstance(error, sqlite3.Error):
@@ -63,12 +66,18 @@ class AvailabilityIndex:
 
     def _positions(self) -> Iterator[tuple[str, str, int, str, int, int, int]]:
         for count, (index, offset, row) in enumerate(self.snapshot.references(_FEATURE_FAMILIES), 1):
+            if count % 4096 == 0:
+                self._guard.check()
             if count > MAX_RECORDS:
                 raise ResearchError("availability_index_limit")
             if row.available_ms is not None:
                 family = "candle" if row.family == "trade" else row.family
                 event = row.event_ms if family == "candle" else _event(row)
                 yield row.symbol, family, row.available_ms, row.record_id, event, index, offset
+
+    @property
+    def size_bytes(self) -> int:
+        return (Path(self._directory.name) / "index.sqlite").stat().st_size
 
     def _file(self, index: int) -> BinaryIO:
         existing = self._files.pop(index, None)

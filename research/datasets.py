@@ -19,7 +19,7 @@ from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import BinaryIO, Protocol, Self, TypeAlias
+from typing import BinaryIO, Protocol, Self, TypeAlias, cast
 from uuid import uuid4
 
 from research.access import ReadLease, utc_ms
@@ -42,7 +42,8 @@ from research.contracts import (
     SourceIdentity,
     Span,
 )
-from research.coverage import CoverageBuilder
+from research.coverage import CoverageBuilder, WindowCoverage
+from research.limits import REPLAY_RSS, REPLAY_SECONDS, WorkerGuard
 from research.manifest import canonical_json, decode, digest
 from research.registry import Registry
 
@@ -84,7 +85,7 @@ def _stamp(value: object) -> bool:
 def _number(value: object) -> bool:
     if type(value) in (int, float):
         try:
-            return isfinite(float(str(value)))
+            return isfinite(cast(float, value))
         except OverflowError:
             return False
     if isinstance(value, str) and 0 < len(value) <= 80 and re.fullmatch(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?", value):
@@ -95,10 +96,11 @@ def _number(value: object) -> bool:
     return False
 
 
+_FIELD_CHECKS = {"d": _number, "i": _stamp, "s": _text, "b": lambda item: type(item) is bool}
+
+
 def _field(kind: str, value: Scalar) -> bool:
-    if kind.endswith("?") and value is None:
-        return True
-    return {"d": _number, "i": _stamp, "s": _text, "b": lambda item: type(item) is bool}[kind[0]](value)
+    return value is None and kind.endswith("?") or _FIELD_CHECKS[kind[0]](value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,9 +158,32 @@ class SourceRow:
             raise ResearchError("record_size_limit")
         return line
 
-    def sort_key(self, line: bytes) -> tuple[int, bytes, str, int, bytes, bytes, bytes]:
+    def sort_prefix(self) -> tuple[int, bytes, str, int, bytes]:
         return (self.event_ms, self.symbol.encode(), self.kind, -1 if self.available_ms is None else self.available_ms,
-                self.record_id.encode(), canonical_json(self.payload), line)
+                self.record_id.encode())
+
+
+class _Ordering:
+    """Full canonical bytes break ties only when the indexed columns tie."""
+
+    def __init__(self) -> None:
+        self.prefix: tuple[int, bytes, str, int, bytes] | None = None
+        self.item: SourceRow | None = None
+        self.line = b""
+
+    def offer(self, row: SourceRow, line: bytes, reason: str) -> bool:
+        prefix = row.sort_prefix()
+        if self.prefix is not None:
+            if prefix < self.prefix:
+                raise ResearchError(reason)
+            if prefix == self.prefix:
+                if line == self.line:
+                    return False
+                assert self.item is not None
+                if (canonical_json(row.payload), line) < (canonical_json(self.item.payload), self.line):
+                    raise ResearchError(reason)
+        self.prefix, self.item, self.line = prefix, row, line
+        return True
 
 
 def _decode_row(raw: bytes, window: ReadWindow, markets: tuple[str, ...], ids: dict[str, int]) -> SourceRow:
@@ -209,16 +234,14 @@ def _write(path: Path, data: bytes) -> None:
 
 def _read_lines(path: Path, window: ReadWindow, markets: tuple[str, ...]) -> Iterator[SourceRow]:
     ids = {market: index for index, market in enumerate(markets)}
-    previous = None
+    ordering = _Ordering()
     with path.open("rb") as stream:
         while raw := stream.readline(MAX_RECORD_BYTES + 1):
             if len(raw) > MAX_RECORD_BYTES:
                 raise ResearchError("snapshot_integrity")
             row = _decode_row(raw, window, markets, ids)
-            key = row.sort_key(raw)
-            if previous is not None and key <= previous:
+            if not ordering.offer(row, raw, "snapshot_integrity"):
                 raise ResearchError("snapshot_integrity")
-            previous = key
             yield row
 
 
@@ -252,9 +275,10 @@ class _ShardWriter:
 
     async def consume(
         self, lease: ReadLease, source: SourceSession, segment: int, window: ReadWindow, ids: dict[str, int],
+        coverage: WindowCoverage,
     ) -> None:
         lease.require_window(window)
-        previous = None
+        ordering = _Ordering()
         bucket = part = 0
         try:
             async for row in source.rows(window):
@@ -262,12 +286,8 @@ class _ShardWriter:
                     raise ResearchError("snapshot_timeout")
                 row.verify(window, ids)
                 line = row.encode(ids[row.symbol])
-                key = row.sort_key(line)
-                if previous is not None and key < previous:
-                    raise ResearchError("source_order")
-                if key == previous:
+                if not ordering.offer(row, line, "source_order"):
                     continue
-                previous = key
                 next_bucket = row.event_ms // _BUCKET_MS
                 if (self.file is None or bucket != next_bucket or self._size + len(line) > MAX_SHARD_BYTES
                         or self._rows == MAX_SHARD_RECORDS):
@@ -286,7 +306,9 @@ class _ShardWriter:
                 self._rows += 1
                 self._size += len(line)
                 self._last = row.event_ms
+                coverage.consume(row)
             self.finish(segment, bucket, part, window)
+            coverage.finish()
         finally:
             if self.file is not None:
                 self.file.close()
@@ -306,6 +328,10 @@ class VerifiedSnapshot:
     @property
     def lease(self) -> ReadLease:
         return self._lease
+
+    def coverage(self) -> object:
+        self._lease.require_payload()
+        return json.loads((Path(self._scratch.name) / "coverage.json").read_bytes())
 
     def rows(self) -> Iterator[SourceRow]:
         for shard in self.manifest.shards:
@@ -411,23 +437,13 @@ class DatasetStore:
         ids = {market: index for index, market in enumerate(markets)}
         deadline = monotonic() + _EXPORT_SECONDS
         writer = _ShardWriter(staging, limit, deadline)
+        audit = CoverageBuilder(markets)
         lease.require_payload()
         async with source.open(lease) as session:
             for segment, window in enumerate(windows):
-                await writer.consume(lease, session, segment, window, ids)
-
-        audit = CoverageBuilder(markets)
-        for segment, window in enumerate(windows):
-            lease.require_window(window)
-
-            def rows(index: int = segment) -> Iterator[SourceRow]:
-                for shard in writer.shards:
-                    if shard.segment == index:
-                        yield from _read_lines(staging / shard.name, shard.window, markets)
-                        if monotonic() > deadline:
-                            raise ResearchError("snapshot_timeout")
-
-            audit.scan(window, rows())
+                await writer.consume(lease, session, segment, window, ids, audit.window(window))
+                if monotonic() > deadline:
+                    raise ResearchError("snapshot_timeout")
         audit_id = uuid4().hex
         manifest = SnapshotManifest(
             acquisition_id=key, content_id="0" * 64, source=source.identity,
@@ -495,6 +511,8 @@ class DatasetStore:
         return reference
 
     def _verify(self, lease: ReadLease, reference: SnapshotRef, folder: Path, scratch: Path) -> SnapshotManifest:
+        guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
+        guard.check()
         _safe_stat(folder.parent, directory=True)
         _safe_stat(folder, directory=True)
         meta = folder / "snapshot-manifest.json"
@@ -531,6 +549,7 @@ class DatasetStore:
             self._checked_copy(folder / shard.name, target, shard.size, shard.sha256_hex)
             if sum(1 for _ in _read_lines(target, shard.window, manifest.markets)) != shard.rows:
                 raise ResearchError("snapshot_integrity")
+            guard.check()
         return manifest
 
     @staticmethod

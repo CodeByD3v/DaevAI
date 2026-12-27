@@ -19,6 +19,7 @@ from backtest.funding import FundingSchedule, RateSource, Settlement
 from backtest.mark import MarkBar
 from backtest.models import BacktestConfig
 from research.access import ReadLease, authorize
+from research.availability import AvailabilityIndex
 from research.contracts import (
     BAR_MS,
     ActivePolicy,
@@ -49,8 +50,8 @@ from strategy.base import Bar, TradeIntent
 W = BAR_MS
 SEED = 20261227
 WORKLOADS = {
-    "small-snapshot": (360, REPLAY_RSS),
-    "representative": (360, REPLAY_RSS),
+    "small-snapshot": (540, REPLAY_RSS),
+    "representative": (540, REPLAY_RSS),
     "joint-arm": (REPLAY_SECONDS, REPLAY_RSS),
     "inference": (INFERENCE_SECONDS, INFERENCE_RSS),
     "controls-pilot": (REPLAY_SECONDS, REPLAY_RSS),
@@ -123,10 +124,15 @@ async def _snapshot(workload: str) -> dict[str, object]:
             rows = sum(shard.rows for shard in result.manifest.shards)
             size = sum(shard.size for shard in result.manifest.shards) + result.manifest.coverage_bytes
             count = len(result.manifest.shards)
+            index_started = perf_counter()
+            with AvailabilityIndex(result, root) as index:
+                index_bytes = index.size_bytes
+            index_elapsed = perf_counter() - index_started
         assert rows == markets * (periods * 2 + 1)
         return {"markets": markets, "periods": periods, "rows": rows, "export_seconds": exported,
                 "verify_seconds": verified, "rows_per_second": rows / exported, "bundle_bytes": size,
-                "shards": count, "content_id": reference.content_id, "export_gate": exported <= 180}
+                "shards": count, "content_id": reference.content_id, "export_gate": exported <= 180,
+                "index_seconds": index_elapsed, "index_bytes": index_bytes}
 
 
 def _portfolio(markets: int, periods: int) -> tuple[BacktestConfig, ExecutionProjection]:

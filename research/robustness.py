@@ -23,6 +23,7 @@ from research.contracts import (
     Span,
     Stamp,
 )
+from research.limits import INFERENCE_RSS, INFERENCE_SECONDS, WorkerGuard
 from research.manifest import canonical_json, digest
 
 MAX_HYPOTHESES = 48
@@ -162,6 +163,8 @@ def _fold_arrays(folds: Sequence[PairedFold], family: tuple[str, ...]) -> tuple[
 
 
 def infer(folds: Sequence[PairedFold], spec: BootstrapSpec) -> Inference:
+    guard = WorkerGuard(INFERENCE_SECONDS, INFERENCE_RSS)
+    guard.check()
     spec = BootstrapSpec.model_validate(spec)
     n = sum(len(item.rows) for item in folds)
     m = len(spec.family)
@@ -184,6 +187,8 @@ def infer(folds: Sequence[PairedFold], spec: BootstrapSpec) -> Inference:
         centered = np.empty((spec.resamples, m), dtype=np.float64)
         schedule = hashlib.sha256()
         for replicate in range(spec.resamples):
+            if replicate % 128 == 0:
+                guard.check()
             rng = np.random.Generator(np.random.PCG64(seed_for(spec.seed, f"block-{length}", replicate)))
             estimate = np.zeros(m)
             for item, (full, partial, _), count in zip(data, blocks, counts, strict=True):
@@ -206,6 +211,7 @@ def infer(folds: Sequence[PairedFold], spec: BootstrapSpec) -> Inference:
             for idx, key in enumerate(spec.family)
         )
         results.append(LengthInference(length, comparisons, schedule.hexdigest()))
+    guard.check()
     return Inference(n, spec.resamples, spec.alpha, spec.seed, np.__version__, tuple(results))
 
 

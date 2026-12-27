@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from itertools import groupby
 from typing import TYPE_CHECKING
 
 from research.contracts import BAR_MS, Family, ReadWindow, ResearchError
@@ -57,7 +56,8 @@ class _CandleCoverage:
         self.next_ms = stop
 
     def add(self, opened: int, versions: tuple[SourceRow, ...]) -> None:
-        self.gap(opened)
+        if opened != self.next_ms:
+            self.gap(opened)
         if self.life is None:
             state = "unknown_boundary"
         elif not self.life[0] <= opened < self.life[1]:
@@ -133,43 +133,74 @@ class CoverageBuilder:
             self.lifetimes[row.symbol] = life
 
     def scan(self, window: ReadWindow, rows: Iterable[SourceRow]) -> None:
-        trackers = {market: _CandleCoverage(window, self.lifetimes.get(market)) for market in self.markets}
-        for (opened, market), items in groupby(rows, key=lambda row: (row.event_ms, row.symbol)):
-            versions: list[SourceRow] = []
-            overflow = False
-            for row in items:
-                self.seen[row.family] += 1
-                if row.family == "lifetime":
-                    self.add_lifetime(row)
-                elif row.family == "funding":
-                    self.funding[row.kind] += 1
-                    if row.kind == "regular":
-                        self.funding["estimated_price" if row.payload[2] == "estimated" else "reported_price"] += 1
-                elif row.family in ("trade", "mark"):
-                    if len(versions) < 5:
-                        versions.append(row)
-                    else:
-                        overflow = True
-            if versions:
-                tracker = trackers[market]
-                before = len(tracker.intervals)
-                tracker.gap(opened)
-                if overflow or len(versions) == 5:
-                    tracker.append(opened, opened + BAR_MS, "conflict")
-                    tracker.next_ms = opened + BAR_MS
-                else:
-                    tracker.add(opened, tuple(versions))
-                self.interval_count += len(tracker.intervals) - before
-                if self.interval_count > MAX_INTERVALS:
-                    raise ResearchError("coverage_interval_limit")
-        if window.family in ("trade", "mark"):
-            for market, tracker in trackers.items():
-                before = len(tracker.intervals)
-                self.reports.append({"market": market, "window": window.model_dump(mode="json"), **tracker.finish()})
-                self.interval_count += len(tracker.intervals) - before
-                if self.interval_count > MAX_INTERVALS:
-                    raise ResearchError("coverage_interval_limit")
+        view = self.window(window)
+        for row in rows:
+            view.consume(row)
+        view.finish()
+
+    def window(self, window: ReadWindow) -> WindowCoverage:
+        return WindowCoverage(self, window)
 
     def report(self) -> dict[str, object]:
         return {"schema_version": "daevai.research.coverage.v1", "candle_coverage": self.reports,
                 "records": dict(self.seen), "funding_evidence": dict(self.funding)}
+
+
+class WindowCoverage:
+    """Track a single canonical read window in the same pass that writes it."""
+
+    def __init__(self, audit: CoverageBuilder, window: ReadWindow) -> None:
+        self.audit, self.window = audit, window
+        self.trackers = ({key: _CandleCoverage(window, audit.lifetimes.get(key)) for key in audit.markets}
+                         if window.family in ("trade", "mark") else {})
+        self.key: tuple[int, str] | None = None
+        self.versions: list[SourceRow] = []
+
+    def consume(self, row: SourceRow) -> None:
+        self.audit.seen[row.family] += 1
+        if self.trackers:
+            key = row.event_ms, row.symbol
+            if key != self.key:
+                self._flush()
+                self.key = key
+            if len(self.versions) < 5:
+                self.versions.append(row)
+        elif row.family == "lifetime":
+            self.audit.add_lifetime(row)
+        elif row.family == "funding":
+            self.audit.funding[row.kind] += 1
+            if row.kind == "regular":
+                price = row.payload[2]
+                category = price if price in ("estimated", "reported") else "unavailable"
+                self.audit.funding[f"{category}_price"] += 1
+
+    def _count_intervals(self, before: int, after: int) -> None:
+        self.audit.interval_count += after - before
+        if self.audit.interval_count > MAX_INTERVALS:
+            raise ResearchError("coverage_interval_limit")
+
+    def _flush(self) -> None:
+        if self.key is None:
+            return
+        opened, market = self.key
+        tracker = self.trackers[market]
+        before = len(tracker.intervals)
+        if len(self.versions) == 5:
+            tracker.gap(opened)
+            tracker.append(opened, opened + BAR_MS, "conflict")
+            tracker.next_ms = opened + BAR_MS
+        else:
+            tracker.add(opened, tuple(self.versions))
+        self._count_intervals(before, len(tracker.intervals))
+        self.versions.clear()
+        self.key = None
+
+    def finish(self) -> None:
+        self._flush()
+        if not self.trackers:
+            return
+        scope = self.window.model_dump(mode="json")
+        for market, tracker in self.trackers.items():
+            before = len(tracker.intervals)
+            self.audit.reports.append({"market": market, "window": scope, **tracker.finish()})
+            self._count_intervals(before, len(tracker.intervals))
