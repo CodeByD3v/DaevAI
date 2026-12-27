@@ -51,10 +51,22 @@ audit ID. Repeating an audit leaves the original coverage and snapshot unchanged
 Each coordinator registry allows one active replay. A concurrent request returns
 `replay_worker_busy` before opening inputs or consuming its enrolled trial.
 
-The `evaluate-frozen` entry point currently releases only the registered synthetic
-metadata fixture. It consumes the freeze once and reports `INSUFFICIENT`. Actual
-prospective replay requires a separately approved source, isolated permissions and release
-workflow. Current latest-row tables cannot supply missing point-in-time evidence.
+For the separately enrolled full synthetic prospective fixture, the owner pins the
+registration and freeze, exact synthetic content commitment, replay code, candidate,
+and release policy. The approved command consumes the freeze once.
+
+```powershell
+python -B -m research.runner evaluate-frozen --freeze '<enrolled-synthetic-freeze-id>' --out (Join-Path $env:DAEVAI_RESEARCH_ROOT 'fixture-frozen')
+python -B -m research.runner verify --registration '<registered-synthetic-freeze-study-id>' --run '<returned-run-id>'
+```
+
+The full fixture returns `RECORDED` and releases only `decision.json` and its
+manifest. The retained metadata-only fixture still reports `INSUFFICIENT`.
+A consumed or contaminated freeze requires a new approval and interval. The verifier
+checks both registry commitments and requires an exact complete manifest digest.
+Historical reports without that digest require independent evidence before reuse.
+Actual prospective replay requires a separately approved source and tested OS
+permissions. Current latest-row tables cannot supply missing point-in-time evidence.
 Economic and venue qualification remain open.
 
 See the [implementation acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)

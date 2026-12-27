@@ -6,6 +6,10 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+The [IR27 remediation record](P1D_IR27_REMEDIATION.md) reports the review findings,
+new synthetic evidence, and open verification since the `8c62ec0` checkpoint.
+The original acceptance checks below keep their recorded revision and result.
+
 Fetched main `36cc63f08977904231fa20e8ab5689dd532b64f9` is the PR #26 merge. Its tree is
 identical to the independently reviewed head `e4c39afb41fead829a39d82d731c6df253eae58a`.
 PR #25 merged at `803247334741b919ddedb011ec29e726bec4b1fa`. The implementation branch

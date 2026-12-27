@@ -1,0 +1,87 @@
+# PR #27 implementation remediation
+
+The independently reviewed starting head was
+`8c62ec0a300bc2d9591022dc27ca0cfe150984b9`. The local branch and remote draft
+matched after fetching. The governing specification remains the PR #26 merge at
+`36cc63f08977904231fa20e8ab5689dd532b64f9`.
+The [acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md) preserves
+the historical counts. The [W10 matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
+records each executed requirement and remaining limitation.
+
+## Findings
+
+| Finding | Root cause and change | Executed regression and scope |
+| --- | --- | --- |
+| IR27-01 · W10-13, 28, 49 | The released-run ledger stored the semantic digest only. The additive local SQLite `release_manifest_pins_v1` table commits the canonical complete manifest in the same transaction as its release. Historical rows stay intact and verification refuses an unpinned release. | The operational acquisition mutation originally passed verification. `test_p1d_runner.py` and `test_p1d_reports.py` now cover equal projections with different exact manifests, altered operational inputs, wrong pins, full substitution, artifact corruption, interruption before and after registry commitment, and offline verification. Focused report/runner run passed eight cases before the subsequent frozen expansion. |
+| IR27-02 · W10-01, 02, 16, 18, 44 | A single bounding span conflated event, evidence and family permissions. Planning now sweeps authorized event slices by family and checks the corresponding union of evidence windows, evaluation, protection and registered padding before opening inputs. | The coordinator originally accepted a trade-window gap. `test_p1d_folds.py` and `test_p1d_runner.py` exercise allowed adjacent windows, disjoint trade and evidence gaps, mark absence, warmup, funding and positive-lag boundaries, and an input-open spy. Historical fitted-label pathways still require their own acceptance. |
+| IR27-03 · W10-01–03, 09, 12 | Nullable SQL clocks admitted old event keys without version proof. The enrolled v1 relation must carry the actual per-version observation and receipt within scope. A proved receipt with null consumer visibility is retained with its absence reason and is ineligible for causal features. Source-row validation also rejects unproved version clocks. | The disposable SQL red fixture reached a malformed protected-version payload. The corrected predicate retained exactly the authorized original and the separately proved receipt, excluding unproved clocks, an out-of-order clock, and revisions at the protected evidence boundary. The final fixture also exercises absent enrolled evidence and no fallback. No alternate source contract or latest-row proof was inferred. |
+| IR27-04 · W10-06–08, 11–13, 32–34, 47 | Physical segment order was not logical order. Overlapping segments now use a bounded streaming merge after envelope validation. Coverage and execution use the same bounded identity/alias resolver. Jobs with nonoverlapping segments retain the streaming extraction path. | The red fixture reported a false conflict for a correction in another evidence segment. `test_cross_segment_candle_has_one_execution_version_and_coherent_coverage` compares early and late financial cutoffs, original causal selection, and a restart-safe coverage audit. Existing replay regressions cover contradictory aliases and invalid ancestry. Broader segment and resource cases remain listed in the W10 matrix. |
+| IR27-05 · W10-25, 29–30, 38–41 | A free-form evaluator could run work outside the registered estimates. The entry point no longer accepts callbacks. Versioned preflight checks the separate aggregate approval. The bounded engineering pilot charges actual replay and inference calls, bytes, wall time and RSS. The durable ledger rejects competing or repeated reservations, seed changes and replacement of invalid work. | `test_p1d_controls.py` and `test_p1d_limits.py` exercise preflight, actual arm and output caps, timeout inside the last arm, memory, competing reservation, retained failure and restart denial. Programme admission fails closed at `control_generator_unverified` even with synthetic approval fixtures. Full joined generator execution and complete calibration verification remain open. |
+
+## Synthetic frozen evaluation
+
+The full synthetic release at `24544d3` pins the exact registration, candidate,
+runtime, synthetic input content ID and release policy. It checks the fixed
+validation interval before access, records durable access intent, consumes once,
+and captures the invented data in a private verified snapshot. It then runs three
+folds, matched controls, binding cost stress and inference before releasing the
+decision and its provenance. The restricted output contains one decision file
+and the full manifest. The synthetic status is `RECORDED`.
+
+`test_full_synthetic_frozen_replay_has_only_a_verified_approved_release`
+independently encodes the fixture input commitment and verifies 77 accessed
+records. The same test covers contamination denial, changed input commitment,
+worker interruption, cleanup, recovery of the release by digest alone, and
+refusal to consume twice. The existing concurrent registry tests exercise
+same-grant contenders. The Windows test process was outside the Administrator
+role and had no enrolled second synthetic OS identity. Separate-identity
+filesystem and database isolation remain unverified.
+No actual protected data or production service was used.
+
+## Control readiness
+
+The finite flat-market oracle proves the complete null for six comparisons in
+that fixture. Zero-rate settlements and matched opportunities are explicit,
+and transaction costs never improve the candidate over cash or the EMA. The
+matched take-all arm has identical executions. A separate independent
+cash-accounting oracle uses fixed stop and target hits to verify a stronger
+synthetic edge and a base-cost success with binding stressed-cost failure.
+The placebo fixture independently checks counts, masks, whole blocks and tails.
+[Finite fixture source](../../tests/test_p1d_control_oracles.py)
+
+The engineering pilot scores six comparisons on the actual 18 engine-arm
+results from three synthetic folds and two binding costs. Its inference output
+is a resource measurement. The finite truth fixtures do not validate three
+independent stochastic complete-null generators or six MDE-calibrated
+alternatives. The approved programme remains at **0 of 5,400** replications and
+requires both an independently reviewed joined generator and separate compute
+approval. The 600-per-scenario design, count thresholds and nominal alpha
+remain pinned. A full execution budget cannot be proposed as qualified from an
+engineering pilot alone.
+
+### Measured pilot and provisional budget
+
+Two isolated pilots at `fa8ea62d312523ee26112aca11ab30e5414341a8` used seed
+`20261227`. Each scheduled, started and completed one engineering replication.
+Each consumed 18 engine calls, one inference call, zero fits and 12,794 canonical
+retained bytes. The worker supervisor recorded 66,646,016 and 66,109,440 bytes
+peak RSS. Individual replay arms took 2.50–7.09 ms and inference took 1.877 and
+2.070 s. End-to-end retained output was 15,243 and 15,236 bytes.
+
+The independently calculated plan requires 97,200 engine calls and 5,400
+inference calls if the joined generator uses three folds, three financial arms,
+and two binding costs. Extrapolation from the slower measured pilot gives
+11,869.50 s and at least 82,312,200 bytes at the observed full record size.
+Generation, durable ledger, retained inputs and operating overhead are additional.
+These are provisional inputs to a future aggregate budget. There is no approved
+full-programme budget, and the integrated generator proof is incomplete.
+
+## Timing and handoff
+
+The controlled representative work follows the [preregistered timing plan](evidence/p1d_ir27_performance_plan.md).
+Its results and any failed gates are recorded separately from the earlier seven
+workloads. The [PR diff](https://github.com/CodeByD3v/DaevAI/pull/27/files)
+shows the exact source/test changes. The [commit list](https://github.com/CodeByD3v/DaevAI/pull/27/commits)
+keeps the evidence attributable to the relevant implementation revisions.
+F07 and F12 remain open pending independent implementation acceptance and owner
+sign-off. W10-45 remains a downstream P1-E prerequisite.
