@@ -1,5 +1,6 @@
 """Independent outcome, full-path cost and artifact publication checks."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,25 @@ def test_inference_materiality_and_release_statuses_are_independent() -> None:
     check("RECORDED", synthetic=True)
 
 
+def test_all_six_binding_comparisons_and_evidence_gates_are_required() -> None:
+    family = tuple(f"{arm}-{cost}" for cost in ("base", "stress") for arm in ("cash", "ema", "take-all"))
+    checks = tuple(QualificationCheck(key, .005, .01, .001, .012, .005, .004) for key in family)
+    evidence = GateEvidence(False, True, PIN, True, True, True)
+    assert qualify(evidence, checks, family, alpha=.05).status == "PASS"
+    assert qualify(replace(evidence, approval_sha256=None), checks, family, alpha=.05).status == "REJECTED"
+    assert qualify(replace(evidence, frozen=False), checks, family, alpha=.05).status == "RECORDED"
+    assert qualify(replace(evidence, risk_veto=True), checks, family, alpha=.05).reason == "registered_risk_veto"
+    for incomplete in (replace(evidence, coverage=False), replace(evidence, controls=False),
+                       replace(evidence, power=False), replace(evidence, sensitivity=False)):
+        assert qualify(incomplete, checks, family, alpha=.05).status == "INSUFFICIENT"
+    assert qualify(evidence, checks[:-1], family, alpha=.05).reason == "missing_inference_family"
+    for last in (replace(checks[-1], estimate=.004999), replace(checks[-1], lower=0),
+                 replace(checks[-1], estimate=-.003999, lower=-.012, upper=0)):
+        assert qualify(evidence, (*checks[:-1], last), family, alpha=.05).status == "INSUFFICIENT"
+    adverse = replace(checks[-1], estimate=-.004, lower=-.012, upper=0)
+    assert qualify(evidence, (*checks[:-1], adverse), family, alpha=.05).reason == "adverse_binding_comparison"
+
+
 def test_manifest_last_and_semantic_reproduction(tmp_path: Path) -> None:
     payload = {"fold_metrics.json": {"net": 4, "count": 2}, "trades.csv": b"symbol,net\nA,4\n"}
     first = publish(tmp_path / "one", {"registration_sha256": PIN}, payload,
@@ -41,3 +61,20 @@ def test_manifest_last_and_semantic_reproduction(tmp_path: Path) -> None:
     (tmp_path / "one" / "trades.csv").write_bytes(b"changed")
     with pytest.raises(ResearchError, match="report_integrity"):
         verify(tmp_path / "one", max_bytes=4096)
+
+
+def test_manifest_promotion_failure_leaves_no_verifiable_partial_result(tmp_path: Path, monkeypatch) -> None:
+    original = Path.rename
+
+    def interrupted(path: Path, target: Path):
+        if path.name == "run-manifest.json":
+            raise OSError("synthetic promotion failure")
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "rename", interrupted)
+    output = tmp_path / "interrupted"
+    with pytest.raises(ResearchError, match="report_publication"):
+        publish(output, {}, {"decision.json": {"status": "RECORDED"}}, operation={}, max_bytes=4096)
+    assert not (output / "run-manifest.json").is_file()
+    with pytest.raises(ResearchError, match="report_integrity"):
+        verify(output, max_bytes=4096)

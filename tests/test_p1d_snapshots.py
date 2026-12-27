@@ -1,5 +1,6 @@
 """Independent byte and permission assertions for retained synthetic data."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -144,6 +145,41 @@ async def test_wrong_source_is_rejected_before_open(tmp_path: Path) -> None:
     with pytest.raises(ResearchError, match="source_binding_mismatch"):
         await store.extract(grant, source, tmp_path / "rejected")
     assert source.opens == 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_publishers_cannot_open_the_same_destination(tmp_path: Path) -> None:
+    path = tmp_path / "index.sqlite"
+    first = DatasetStore(Registry(path), tmp_path, "research-root", quota_bytes=1 << 31)
+    second = DatasetStore(Registry(path), tmp_path, "research-root", quota_bytes=1 << 31)
+    grant = lease()
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class PausedSource(FixtureSource):
+        @asynccontextmanager
+        async def open(self, approved):
+            async with super().open(approved) as session:
+                started.set()
+                await resume.wait()
+                yield session
+
+    source = PausedSource(grant.grant.source, (trade(),))
+    competitor = FixtureSource(grant.grant.source, (trade(102),))
+    destination = tmp_path / "same"
+    running = asyncio.create_task(first.extract(grant, source, destination))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        with pytest.raises(ResearchError, match="acquisition_in_progress"):
+            await second.extract(grant, competitor, destination)
+        assert competitor.opens == 0 and not destination.exists()
+    finally:
+        resume.set()
+        reference = await asyncio.wait_for(running, timeout=5)
+    with second.open_snapshot(lease("run-development", reference), reference) as verified:
+        assert [item.payload[3] for item in verified.rows()] == [101]
+    with pytest.raises(ResearchError, match="destination_reserved"):
+        await second.extract(grant, competitor, destination)
+    assert competitor.opens == 0
 
 
 @pytest.mark.asyncio
