@@ -122,7 +122,9 @@ def publish(
             raise ResearchError("report_publication") from None
 
 
-def verify(out: Path, *, max_bytes: int, expected_projection: str | None = None) -> dict[str, object]:
+def verify(
+    out: Path, *, max_bytes: int, expected_projection: str | None = None, expected_manifest: str | None = None,
+) -> dict[str, object]:
     """Verify released report artifacts without accessing the source snapshot."""
     try:
         _safe_stat(out, directory=True)
@@ -132,6 +134,8 @@ def verify(out: Path, *, max_bytes: int, expected_projection: str | None = None)
             raise ResearchError("report_integrity")
         with manifest.open("rb") as stream:
             raw = stream.read(length + 1)
+        if len(raw) != length or (expected_manifest is not None and digest(raw) != expected_manifest):
+            raise ResearchError("report_integrity")
         document = json.loads(raw)
         if (not isinstance(document, dict) or set(document) != {
             "schema_version", "semantic", "operation", "projection_sha256", "artifacts",

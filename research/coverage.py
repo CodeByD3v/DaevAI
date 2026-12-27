@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from research.contracts import BAR_MS, Family, ReadWindow, ResearchError
 from research.manifest import canonical_json, digest
+from research.revisions import RevisionChain
 
 if TYPE_CHECKING:
     from research.datasets import SourceRow
@@ -55,7 +56,7 @@ class _CandleCoverage:
             self.append(max(self.next_ms, last), stop, "out_of_lifetime")
         self.next_ms = stop
 
-    def add(self, opened: int, versions: tuple[SourceRow, ...]) -> None:
+    def add(self, opened: int, selected: SourceRow | None, proof_ids: tuple[str, ...], *, conflict: bool) -> None:
         if opened != self.next_ms:
             self.gap(opened)
         if self.life is None:
@@ -63,15 +64,14 @@ class _CandleCoverage:
         elif not self.life[0] <= opened < self.life[1]:
             state = "out_of_lifetime"
         else:
-            state = self._state(versions)
-        proof = digest(canonical_json(tuple(item.record_id for item in versions)))
+            state = "conflict" if conflict else self._state(selected)
+        proof = digest(canonical_json(proof_ids))
         self.append(opened, opened + BAR_MS, state, proof)
         self.next_ms = opened + BAR_MS
 
-    def _state(self, versions: tuple[SourceRow, ...]) -> str:
-        selected = _selected(versions)
+    def _state(self, selected: SourceRow | None) -> str:
         if selected is None:
-            return "conflict"
+            return "unknown_quality"
         try:
             opened, high, low, close = (float(str(value)) for value in selected.payload[:4])
         except (ValueError, OverflowError):
@@ -92,23 +92,6 @@ class _CandleCoverage:
             totals[item.state] += item.count
         expected = None if self.life is None else sum(totals.values()) - totals["out_of_lifetime"]
         return {"expected": expected, "totals": dict(totals), "intervals": [asdict(item) for item in self.intervals]}
-
-
-def _selected(versions: tuple[SourceRow, ...]) -> SourceRow | None:
-    if len(versions) == 1:
-        return versions[0]
-    parents = {item.payload[-2] for item in versions if item.payload[-2] is not None}
-    ids = {item.record_id for item in versions}
-    terminal = [item for item in versions if item.record_id not in parents]
-    if len(ids) != len(versions) or len(terminal) != 1 or not parents.issubset(ids):
-        return None
-    by_id = {item.record_id: item for item in versions}
-    parent = terminal[0].payload[-2]
-    for _ in range(len(versions) - 1):
-        if not isinstance(parent, str) or parent not in by_id:
-            return None
-        parent = by_id[parent].payload[-2]
-    return terminal[0] if parent is None else None
 
 
 class CoverageBuilder:
@@ -138,8 +121,8 @@ class CoverageBuilder:
             view.consume(row)
         view.finish()
 
-    def window(self, window: ReadWindow) -> WindowCoverage:
-        return WindowCoverage(self, window)
+    def window(self, window: ReadWindow, segments: tuple[ReadWindow, ...] = ()) -> WindowCoverage:
+        return WindowCoverage(self, window, segments)
 
     def report(self) -> dict[str, object]:
         return {"schema_version": "daevai.research.coverage.v1", "candle_coverage": self.reports,
@@ -149,12 +132,14 @@ class CoverageBuilder:
 class WindowCoverage:
     """Track a single canonical read window in the same pass that writes it."""
 
-    def __init__(self, audit: CoverageBuilder, window: ReadWindow) -> None:
+    def __init__(self, audit: CoverageBuilder, window: ReadWindow, segments: tuple[ReadWindow, ...]) -> None:
         self.audit, self.window = audit, window
+        self.segments = segments
         self.trackers = ({key: _CandleCoverage(window, audit.lifetimes.get(key)) for key in audit.markets}
                          if window.family in ("trade", "mark") else {})
         self.key: tuple[int, str] | None = None
-        self.versions: list[SourceRow] = []
+        self.first: SourceRow | None = None
+        self.versions: RevisionChain | None = None
 
     def consume(self, row: SourceRow) -> None:
         self.audit.seen[row.family] += 1
@@ -163,8 +148,14 @@ class WindowCoverage:
             if key != self.key:
                 self._flush()
                 self.key = key
-            if len(self.versions) < 5:
-                self.versions.append(row)
+            if self.first is None:
+                self.first = row
+            elif self.versions is not None:
+                self.versions.add(row)
+            else:
+                self.versions = RevisionChain()
+                self.versions.add(self.first)
+                self.versions.add(row)
         elif row.family == "lifetime":
             self.audit.add_lifetime(row)
         elif row.family == "funding":
@@ -180,19 +171,26 @@ class WindowCoverage:
             raise ResearchError("coverage_interval_limit")
 
     def _flush(self) -> None:
-        if self.key is None:
+        if self.key is None or self.first is None:
             return
         opened, market = self.key
         tracker = self.trackers[market]
         before = len(tracker.intervals)
-        if len(self.versions) == 5:
-            tracker.gap(opened)
-            tracker.append(opened, opened + BAR_MS, "conflict")
-            tracker.next_ms = opened + BAR_MS
+        conflict = False
+        proof_ids: tuple[str, ...]
+        if self.versions is None:
+            selected = self.first if self.first.available_ms is not None else None
+            conflict = selected is not None and selected.payload[-2] is not None
+            proof_ids = (self.first.record_id,)
         else:
-            tracker.add(opened, tuple(self.versions))
+            proof_ids = tuple(sorted(self.versions.identities))
+            try:
+                selected = self.versions.select()
+            except ResearchError:
+                selected, conflict = None, True
+        tracker.add(opened, selected, proof_ids, conflict=conflict)
         self._count_intervals(before, len(tracker.intervals))
-        self.versions.clear()
+        self.first = self.versions = None
         self.key = None
 
     def finish(self) -> None:
@@ -200,7 +198,11 @@ class WindowCoverage:
         if not self.trackers:
             return
         scope = self.window.model_dump(mode="json")
+        footprint: dict[str, object] = {"window": scope}
+        if self.segments:
+            scope.pop("evidence")
+            footprint["authorization_windows"] = [item.model_dump(mode="json") for item in self.segments]
         for market, tracker in self.trackers.items():
             before = len(tracker.intervals)
-            self.audit.reports.append({"market": market, "window": scope, **tracker.finish()})
+            self.audit.reports.append({"market": market, **footprint, **tracker.finish()})
             self._count_intervals(before, len(tracker.intervals))

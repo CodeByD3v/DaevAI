@@ -2,7 +2,7 @@
 
 import pytest
 
-from research.contracts import BAR_MS, Fold, FoldDesign, ResearchError, Span
+from research.contracts import BAR_MS, Fold, FoldDesign, ReadWindow, ResearchError, Span
 from research.folds import (
     IndexedLabel,
     PlanningScope,
@@ -28,9 +28,18 @@ def design() -> FoldDesign:
     )
 
 
+def planning_scope() -> PlanningScope:
+    return PlanningScope(
+        evaluation=span(0, 32), markets=("AAA", "BBB"), protected=(), development_end_ms=40 * W,
+        windows=(ReadWindow(family="trade", event=span(0, 32), evidence=span(0, 33)),
+                 ReadWindow(family="mark", event=span(0, 32), evidence=span(0, 33)),
+                 ReadWindow(family="funding", event=span(0, 33), evidence=span(0, 33))),
+    )
+
+
 def test_three_ordered_folds_and_pre_read_scope() -> None:
     record = registration().model_copy(update={"folds": design(), "deadline_ms": 40 * W})
-    scope = PlanningScope(authorized=span(0, 32), markets=("AAA", "BBB"), protected=(span(32, 40),))
+    scope = planning_scope().model_copy(update={"protected": (span(33, 40),)})
     plan = plan_folds(record, scope)
     assert [fold.validation.start for fold in plan.folds] == [8 * W, 20 * W, 28 * W]
     protected = scope.model_copy(update={"protected": (span(31, 40),)})
@@ -44,7 +53,7 @@ def test_three_ordered_folds_and_pre_read_scope() -> None:
 
 def test_purge_and_embargo_use_footprint_and_independent_visibility() -> None:
     record = registration().model_copy(update={"folds": design(), "deadline_ms": 40 * W})
-    scope = PlanningScope(authorized=span(0, 32), markets=("AAA", "BBB"), protected=())
+    scope = planning_scope()
     plan = plan_folds(record, scope)
     rows = (
         IndexedLabel(label_id="ok", symbol="AAA", decision_ms=3 * W, execution_ms=3 * W,
@@ -63,6 +72,43 @@ def test_purge_and_embargo_use_footprint_and_independent_visibility() -> None:
     assert actual["two", "late"] == ("train", None)
     assert actual["two", "embargoed"] == ("train", "label_embargoed")
     assert actual["two", "terminal"] == ("train", "label_terminal")
+
+
+def test_family_windows_cover_contiguous_event_and_evidence_slices() -> None:
+    scope = planning_scope()
+    record = registration().model_copy(update={"folds": design(), "deadline_ms": 40 * W})
+    trade, mark, funding = scope.windows
+    adjacent = (
+        ReadWindow(family="trade", event=span(0, 10), evidence=span(0, 13)),
+        ReadWindow(family="trade", event=span(0, 10), evidence=span(13, 33)),
+        ReadWindow(family="trade", event=span(10, 32), evidence=span(0, 33)),
+    )
+    assert plan_folds(record, scope.model_copy(update={"windows": (*adjacent, mark, funding)})).folds == design().folds
+    for windows in (
+        (trade, funding),  # An authorized trade family cannot authorize marks.
+        (trade.model_copy(update={"evidence": span(0, 32)}), mark, funding),
+        (adjacent[0], adjacent[2], mark, funding),  # Evidence for another event slice cannot fill this gap.
+        (trade.model_copy(update={"event": span(0, 31)}), mark, funding),
+        (trade, mark, funding.model_copy(update={"event": span(0, 32)})),
+    ):
+        with pytest.raises(ResearchError, match="scope_denied"):
+            plan_folds(record, scope.model_copy(update={"windows": windows}))
+    no_warmup_bars = mark.model_copy(update={"event": span(8, 32)})
+    warmed = design().model_copy(update={"warmup_periods": 1})
+    with pytest.raises(ResearchError, match="scope_denied"):
+        plan_folds(record.model_copy(update={"folds": warmed}),
+                   scope.model_copy(update={"windows": (trade, no_warmup_bars, funding)}))
+    padded = design().model_copy(update={"funding_padding_ms": W})
+    with pytest.raises(ResearchError, match="protected_overlap"):
+        plan_folds(record.model_copy(update={"folds": padded}),
+                   scope.model_copy(update={"protected": (Span(start=32 * W + 1, end=36 * W),)}))
+    clock = Span(start=0, end=32 * W + 1)
+    bounded = scope.model_copy(update={"windows": tuple(window.model_copy(update={"evidence": clock})
+                                                       for window in scope.windows)})
+    assert plan_folds(record, bounded).folds == design().folds
+    lagged = design().model_copy(update={"decision_lag_ms": 1})
+    with pytest.raises(ResearchError, match="scope_denied"):
+        plan_folds(record.model_copy(update={"folds": lagged}), bounded)
 
 
 def test_joint_replay_cap_is_distinct_from_snapshot_capacity() -> None:

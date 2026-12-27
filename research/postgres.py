@@ -3,6 +3,9 @@
 The relation is an input contract for the separately qualified research source.
 The application tables do not prove historic availability and are not queried
 as a fallback. Integration tests create this relation in a disposable database.
+
+The enrolled relation must attest the observation and receipt clocks for each
+specific version. A missing consumer clock is distinct from a missing receipt.
 """
 
 from __future__ import annotations
@@ -36,9 +39,12 @@ SELECT symbol, event_ms,
  WHERE venue = :venue AND network = :network AND source = :source
    AND family = :family AND symbol = ANY(CAST(:markets AS text[]))
    AND event_ms >= :opened AND event_ms < :ended AND event_ms <= :last_complete
-   AND (observed_ms IS NULL OR observed_ms >= :evidence_start AND observed_ms < :evidence_end)
-   AND (received_ms IS NULL OR received_ms >= :evidence_start AND received_ms < :evidence_end)
-   AND (available_ms IS NULL OR available_ms >= :evidence_start AND available_ms < :evidence_end)
+   AND observed_ms >= :evidence_start AND observed_ms < :evidence_end
+   AND received_ms >= observed_ms AND received_ms < :evidence_end
+   AND observed_ms >= CASE WHEN family IN ('trade', 'mark') THEN event_ms + :bar_ms
+                           WHEN family = 'funding' THEN attestation_ms ELSE event_ms END
+   AND (available_ms IS NULL OR (available_ms >= received_ms AND available_ms < :evidence_end
+                                AND availability_ref <> ''))
    AND (family <> 'funding' OR attestation_ms >= :evidence_start AND attestation_ms < :evidence_end)
  ORDER BY event_ms, symbol COLLATE "C", kind COLLATE "C", available_ms NULLS FIRST,
           record_id COLLATE "C", payload::text COLLATE "C", observed_ms, received_ms, availability_ref COLLATE "C"
@@ -69,7 +75,7 @@ class PostgresRead:
                 "last_complete": window.event.end - BAR_MS if window.family in ("trade", "mark")
                 else window.event.end - 1,
                 "evidence_start": window.evidence.start, "evidence_end": window.evidence.end,
-                "row_bytes": MAX_RECORD_BYTES,
+                "row_bytes": MAX_RECORD_BYTES, "bar_ms": BAR_MS,
             }) as stream:
                 async for partition in stream.mappings().partitions(_PAGE):
                     self._lease.require_window(window)

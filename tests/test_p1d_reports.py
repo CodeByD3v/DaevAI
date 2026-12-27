@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from research.contracts import ResearchError
+from research.manifest import digest
 from research.reports import GateEvidence, QualificationCheck, publish, qualify, verify
 
 PIN = "a" * 64
@@ -56,11 +57,17 @@ def test_manifest_last_and_semantic_reproduction(tmp_path: Path) -> None:
                      operation={"utc_ms": 20, "run_id": "two"}, max_bytes=4096)
     assert first["projection_sha256"] == second["projection_sha256"]
     assert verify(tmp_path / "one", max_bytes=4096) == first
+    full_first = digest((tmp_path / "one" / "run-manifest.json").read_bytes())
+    full_second = digest((tmp_path / "two" / "run-manifest.json").read_bytes())
+    assert full_first != full_second
+    assert verify(tmp_path / "one", max_bytes=4096, expected_manifest=full_first) == first
+    with pytest.raises(ResearchError, match="report_integrity"):
+        verify(tmp_path / "one", max_bytes=4096, expected_manifest=full_second)
     with pytest.raises(ResearchError, match="destination_reserved"):
         publish(tmp_path / "one", {}, payload, operation={}, max_bytes=4096)
     (tmp_path / "one" / "trades.csv").write_bytes(b"changed")
     with pytest.raises(ResearchError, match="report_integrity"):
-        verify(tmp_path / "one", max_bytes=4096)
+        verify(tmp_path / "one", max_bytes=4096, expected_manifest=full_first)
 
 
 def test_manifest_promotion_failure_leaves_no_verifiable_partial_result(tmp_path: Path, monkeypatch) -> None:

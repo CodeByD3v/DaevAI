@@ -32,8 +32,9 @@ from features.registry import (
 )
 from research.availability import AvailabilityIndex
 from research.contracts import BAR_MS, MAX_ARM_CANDLES, MAX_MARKETS, ResearchError, Span
-from research.datasets import Scalar, SourceRow, VerifiedSnapshot
+from research.datasets import SourceRow, VerifiedSnapshot
 from research.limits import REPLAY_RSS, REPLAY_SECONDS, WorkerGuard
+from research.revisions import RevisionChain
 from strategy.base import Bar, TradeIntent
 from strategy.ema_cross import EmaCrossStrategy
 from strategy.validate import validate_trade_intent
@@ -219,52 +220,11 @@ class ExecutionProjection:
     window: Span
 
 
-def _adjudication_proof(row: SourceRow) -> tuple[int, str, int, int, str]:
-    assert row.available_ms is not None
-    return row.available_ms, row.record_id, row.observed_ms or 0, row.received_ms or 0, row.availability_ref or ""
-
-
 def _choose_adjudicated(items: Iterable[SourceRow], cutoff: int) -> SourceRow | None:
-    candidates: dict[tuple[Scalar, ...], SourceRow] = {}
-    identities: dict[str, SourceRow] = {}
+    versions = RevisionChain()
     for row in items:
-        if row.available_ms is None or row.available_ms > cutoff:
-            continue
-        old = identities.get(row.record_id)
-        if old is not None and row.payload != old.payload:
-            raise ResearchError("execution_conflict")
-        if old is None or _adjudication_proof(row) < _adjudication_proof(old):
-            identities[row.record_id] = row
-        if len(identities) > 4:
-            raise ResearchError("execution_revision_limit")
-        copy = candidates.get(row.payload)
-        if copy is None or _adjudication_proof(row) < _adjudication_proof(copy):
-            candidates[row.payload] = row
-    if not candidates:
-        return None
-    predecessors: dict[tuple[Scalar, ...], tuple[Scalar, ...]] = {}
-    for payload, row in candidates.items():
-        parent_id = payload[-2]
-        if parent_id is None:
-            continue
-        parent = identities.get(parent_id) if isinstance(parent_id, str) else None
-        if (parent is None or parent.payload == payload
-                or _adjudication_proof(parent)[0] > _adjudication_proof(row)[0]):
-            raise ResearchError("execution_conflict")
-        predecessors[payload] = parent.payload
-    heads = candidates.keys() - predecessors.values()
-    if len(heads) != 1:
-        raise ResearchError("execution_conflict")
-    selected, = heads
-    cursor = selected
-    for _ in range(len(candidates) - 1):
-        parent_payload = predecessors.get(cursor)
-        if parent_payload is None:
-            raise ResearchError("execution_conflict")
-        cursor = parent_payload
-    if cursor in predecessors:
-        raise ResearchError("execution_conflict")
-    return candidates[selected]
+        versions.add(row, cutoff)
+    return versions.select()
 
 
 def execution_projection(

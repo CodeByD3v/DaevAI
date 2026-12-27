@@ -10,12 +10,14 @@ import re
 import shutil
 import stat
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Callable, Generator, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager, ExitStack, closing
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from itertools import pairwise
+from heapq import merge
+from itertools import groupby, pairwise
 from math import isfinite
+from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -123,6 +125,8 @@ class SourceRow:
         bar = self.family in ("trade", "mark")
         if bar and (self.event_ms % BAR_MS or self.event_ms + BAR_MS > window.event.end):
             raise ResearchError("source_outside_read_window")
+        if self.observed_ms is None or self.received_ms is None:
+            raise ResearchError("source_version_unproved")
         clocks = (self.observed_ms, self.received_ms, self.available_ms)
         for stamp in clocks:
             if stamp is not None and (not _stamp(stamp) or not window.evidence.start <= stamp < window.evidence.end):
@@ -140,8 +144,7 @@ class SourceRow:
         if (self.kind not in _KINDS[self.family] or not _text(self.record_id)
                 or (self.availability_ref is not None and not _text(self.availability_ref))
                 or any(left > right for left, right in pairwise(known))
-                or (self.available_ms is not None
-                    and (self.observed_ms is None or self.received_ms is None or not self.availability_ref))):
+                or (self.available_ms is not None and not self.availability_ref)):
             raise ResearchError("invalid_record")
         fields = _PAYLOAD[self.family]
         if (len(fields) != len(self.payload) or not all(
@@ -245,6 +248,61 @@ def _read_lines(path: Path, window: ReadWindow, markets: tuple[str, ...]) -> Ite
             yield row
 
 
+def _window_key(window: ReadWindow) -> tuple[int, int, int, int, int]:
+    return (tuple(_KINDS).index(window.family), window.event.start, window.event.end,
+            window.evidence.start, window.evidence.end)
+
+
+def _window_groups(windows: tuple[ReadWindow, ...]) -> Iterator[tuple[int, int, ReadWindow]]:
+    """Group overlapping event windows; retain the original physical envelopes."""
+    start = 0
+    while start < len(windows):
+        first = windows[start]
+        end, right = start + 1, first.event.end
+        while end < len(windows) and windows[end].family == first.family and windows[end].event.start < right:
+            right = max(right, windows[end].event.end)
+            end += 1
+        yield start, end, first.model_copy(update={"event": Span(start=first.event.start, end=right)})
+        start = end
+
+
+def _segment_rows(
+    directory: Path, shards: Sequence[Shard], markets: tuple[str, ...], lease: ReadLease,
+) -> Generator[SourceRow, None, None]:
+    for shard in shards:
+        lease.require_window(shard.window)
+        yield from _read_lines(directory / shard.name, shard.window, markets)
+
+
+def _merged_rows(
+    directory: Path, shards: Sequence[Shard], markets: tuple[str, ...], lease: ReadLease,
+) -> Iterator[SourceRow]:
+    groups = tuple(tuple(group) for _, group in groupby(shards, key=lambda shard: shard.segment))
+    if len(groups) <= 1:
+        yield from _segment_rows(directory, shards, markets, lease)
+        return
+
+    ids = {market: index for index, market in enumerate(markets)}
+
+    def keyed(rows: Iterator[SourceRow]) -> Iterator[tuple[tuple[object, ...], SourceRow]]:
+        previous: tuple[tuple[int, bytes, str, int, bytes], bytes, bytes] | None = None
+        for row in rows:
+            key = row.sort_prefix(), canonical_json(row.payload), row.encode(ids[row.symbol])
+            if previous is not None and key < previous:
+                raise ResearchError("snapshot_integrity")
+            previous = key
+            yield key, row
+
+    with ExitStack() as stack:
+        streams = [keyed(stack.enter_context(closing(_segment_rows(directory, group, markets, lease))))
+                   for group in groups]
+        prior = None
+        for key, row in merge(*streams, key=itemgetter(0)):
+            if key != prior:
+                yield row
+                prior = key
+
+
 class _ShardWriter:
     def __init__(self, directory: Path, limit: int, deadline: float) -> None:
         self.directory = directory
@@ -275,7 +333,7 @@ class _ShardWriter:
 
     async def consume(
         self, lease: ReadLease, source: SourceSession, segment: int, window: ReadWindow, ids: dict[str, int],
-        coverage: WindowCoverage,
+        coverage: WindowCoverage | None,
     ) -> None:
         lease.require_window(window)
         ordering = _Ordering()
@@ -306,9 +364,11 @@ class _ShardWriter:
                 self._rows += 1
                 self._size += len(line)
                 self._last = row.event_ms
-                coverage.consume(row)
+                if coverage is not None:
+                    coverage.consume(row)
             self.finish(segment, bucket, part, window)
-            coverage.finish()
+            if coverage is not None:
+                coverage.finish()
         finally:
             if self.file is not None:
                 self.file.close()
@@ -334,9 +394,17 @@ class VerifiedSnapshot:
         return json.loads((Path(self._scratch.name) / "coverage.json").read_bytes())
 
     def rows(self) -> Iterator[SourceRow]:
-        for shard in self.manifest.shards:
-            self._lease.require_window(shard.window)
-            yield from _read_lines(Path(self._scratch.name) / shard.name, shard.window, self.manifest.markets)
+        directory = Path(self._scratch.name)
+        shards = iter(self.manifest.shards)
+        pending = next(shards, None)
+        for start, end, _window in _window_groups(self.manifest.windows):
+            group: list[Shard] = []
+            while pending is not None and start <= pending.segment < end:
+                group.append(pending)
+                pending = next(shards, None)
+            yield from _merged_rows(directory, group, self.manifest.markets, self._lease)
+        if pending is not None:
+            raise ResearchError("snapshot_integrity")
 
     def references(self, families: frozenset[Family]) -> Iterator[tuple[int, int, SourceRow]]:
         for index, shard in enumerate(self.manifest.shards):
@@ -433,9 +501,7 @@ class DatasetStore:
         self, lease: ReadLease, source: SnapshotSource, staging: Path, key: str, limit: int, started: int,
         parent: SnapshotRef | None,
     ) -> SnapshotManifest:
-        windows = tuple(sorted(lease.windows, key=lambda item: (
-            tuple(_KINDS).index(item.family), item.event.start, item.event.end, item.evidence.start, item.evidence.end,
-        )))
+        windows = tuple(sorted(lease.windows, key=_window_key))
         markets = tuple(sorted(lease.plan.markets))
         ids = {market: index for index, market in enumerate(markets)}
         deadline = monotonic() + _EXPORT_SECONDS
@@ -443,8 +509,20 @@ class DatasetStore:
         audit = CoverageBuilder(markets)
         lease.require_payload()
         async with source.open(lease) as session:
-            for segment, window in enumerate(windows):
-                await writer.consume(lease, session, segment, window, ids, audit.window(window))
+            for start, end, window in _window_groups(windows):
+                first_shard = len(writer.shards)
+                for segment in range(start, end):
+                    original = windows[segment]
+                    await writer.consume(lease, session, segment, original, ids,
+                                         audit.window(original) if end == start + 1 else None)
+                if end > start + 1:
+                    combined = audit.window(window, windows[start:end])
+                    rows = _merged_rows(staging, writer.shards[first_shard:], markets, lease)
+                    for count, row in enumerate(rows):
+                        if count % 4096 == 0 and monotonic() > deadline:
+                            raise ResearchError("snapshot_timeout")
+                        combined.consume(row)
+                    combined.finish()
                 if monotonic() > deadline:
                     raise ResearchError("snapshot_timeout")
         audit_id = uuid4().hex
@@ -500,15 +578,17 @@ class DatasetStore:
             audit = CoverageBuilder(manifest.markets)
             shards = enumerate(manifest.shards)
             next_shard = next(shards, None)
-            for segment, window in enumerate(manifest.windows):
-                coverage = audit.window(window)
-                while next_shard is not None and next_shard[1].segment == segment:
-                    index, _ = next_shard
-                    with snapshot.reference_reader(index) as source:
-                        while line := source.readline(MAX_RECORD_BYTES + 1):
-                            coverage.consume(snapshot.decode_reference(index, line))
-                    guard.check()
+            for start, end, window in _window_groups(manifest.windows):
+                coverage = audit.window(window, manifest.windows[start:end] if end > start + 1 else ())
+                group = []
+                while next_shard is not None and start <= next_shard[1].segment < end:
+                    group.append(next_shard[1])
                     next_shard = next(shards, None)
+                rows = _merged_rows(Path(snapshot._scratch.name), group, manifest.markets, lease)
+                for count, row in enumerate(rows):
+                    if count % 4096 == 0:
+                        guard.check()
+                    coverage.consume(row)
                 coverage.finish()
             if next_shard is not None:
                 raise ResearchError("snapshot_integrity")
@@ -574,6 +654,7 @@ class DatasetStore:
         manifest = decode(SnapshotManifest, raw)
         if (manifest.reference != reference or manifest.computed_content_id() != reference.content_id
                 or manifest.source != lease.plan.source or manifest.purpose != lease.plan.purpose
+                or manifest.windows != tuple(sorted(manifest.windows, key=_window_key))
                 or not set(manifest.markets).issubset(lease.plan.markets)
                 or sum(shard.rows for shard in manifest.shards) > MAX_RECORDS
                 or sum(shard.size for shard in manifest.shards) + manifest.coverage_bytes + len(raw)

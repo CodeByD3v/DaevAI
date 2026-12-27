@@ -202,9 +202,9 @@ class Coordinator:
         return design
 
     def _plan(self, record: Registration, lease: ReadLease, design: StudyDesign) -> FoldPlan:
-        lower = min(item.event.start for item in lease.windows)
-        upper = max(max(item.event.end, item.evidence.end) for item in lease.windows)
-        return plan_folds(record, PlanningScope(authorized=Span(start=lower, end=upper), markets=lease.plan.markets,
+        return plan_folds(record, PlanningScope(evaluation=lease.plan.evaluation, windows=lease.windows,
+                                                markets=lease.plan.markets, timeframe=lease.plan.timeframe,
+                                                development_end_ms=lease.grant.development_end_ms,
                                                 protected=self.active_policy().protected,
                                                 adjudication_ms=design.adjudication_ms))
 
@@ -266,7 +266,8 @@ class Coordinator:
                 "snapshot": reference.model_dump(mode="json"), "access_scope_sha256": lease.plan.sha256,
             }, max_bytes=spec.max_report_bytes)
             projection = str(manifest["projection_sha256"])
-            self.registry.record_release(attempt, registration_id, lease.grant.requester, out.name, projection)
+            self.registry.record_release(attempt, registration_id, lease.grant.requester, out.name, projection,
+                                         digest(canonical_json(manifest)))
         except Exception as error:
             self.registry.finish(attempt, "ERROR", error.reason if isinstance(error, ResearchError) else "execution_error")
             raise
@@ -290,7 +291,8 @@ class Coordinator:
                                {"decision.json": fields}, operation={"run_id": run_id, "utc_ms": self.clock()},
                                max_bytes=min(64 << 10, self.store.quota_bytes))
         projection = str(manifest["projection_sha256"])
-        self.registry.record_release(run_id, record.registration_id, grant.requester, out.name, projection)
+        self.registry.record_release(run_id, record.registration_id, grant.requester, out.name, projection,
+                                     digest(canonical_json(manifest)))
         return RunRef(run_id, projection)
 
     def verify(self, registration_id: str, run_id: str) -> dict[str, object]:
@@ -301,10 +303,11 @@ class Coordinator:
             self._lease(grant, "evaluate-frozen").recheck()
         else:
             self._lease(grant, "verify").recheck()
-        path, expected = self.registry.released_run(run_id, registration_id, grant.requester)
+        path, expected, manifest_sha = self.registry.released_run(run_id, registration_id, grant.requester)
         if not _OUT.fullmatch(path):
             raise ResearchError("report_integrity")
-        return verify(self.root / path, max_bytes=self.store.quota_bytes, expected_projection=expected)
+        return verify(self.root / path, max_bytes=self.store.quota_bytes, expected_projection=expected,
+                      expected_manifest=manifest_sha)
 
 
 def _orders(records: tuple[DecisionRecord, ...], name: str) -> Iterator[tuple[int, str, TradeIntent]]:

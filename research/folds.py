@@ -15,10 +15,12 @@ from research.contracts import (
     MAX_MARKETS,
     MAX_RECORDS,
     Contract,
+    Family,
     Fold,
     FoldDesign,
     Hash,
     Identifier,
+    ReadWindow,
     Registration,
     ResearchError,
     Span,
@@ -31,8 +33,11 @@ Partition = Literal["train", "calibration", "validation"]
 class PlanningScope(Contract):
     """Coordinator-supplied plan metadata. Does not load any outcomes."""
 
-    authorized: Span
+    evaluation: Span
+    windows: Annotated[tuple[ReadWindow, ...], Field(min_length=1, max_length=256)]
     markets: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=MAX_MARKETS)]
+    timeframe: Literal["4h"] = "4h"
+    development_end_ms: Stamp
     protected: Annotated[tuple[Span, ...], Field(max_length=256)]
     adjudication_ms: Stamp | None = None
 
@@ -40,7 +45,7 @@ class PlanningScope(Contract):
     def check_scope(self) -> Self:
         if len(set(self.markets)) != len(self.markets):
             raise ValueError("duplicate markets")
-        if self.adjudication_ms is not None and not self.authorized.start <= self.adjudication_ms <= self.authorized.end:
+        if self.adjudication_ms is not None and not self.evaluation.start <= self.adjudication_ms < self.development_end_ms:
             raise ValueError("adjudication outside authorized time")
         return self
 
@@ -122,26 +127,63 @@ def plan_folds(registration: Registration, metadata: PlanningScope) -> FoldPlan:
         phases = partitions(fold)
         if any(left.end + design.embargo_ms > right.start for (_, left), (_, right) in pairwise(phases)):
             raise ResearchError("invalid_fold_plan")
-        for _, phase in phases:
+        for partition, phase in phases:
             if phase.start % BAR_MS or phase.end % BAR_MS or phase.end > record.deadline_ms:
                 raise ResearchError("invalid_fold_plan")
-            _check_scope(scope, phase)
+            _check_boundary(scope, phase)
+            if not scope.evaluation.contains(phase):
+                raise ResearchError("scope_denied")
+            _check_window(scope, "trade", phase, phase.end + design.decision_lag_ms + 1, BAR_MS)
+            if any(window.family == "labels" for window in scope.windows):
+                cutoff = scope.adjudication_ms if partition == "validation" else None
+                _check_window(scope, "labels", phase, (cutoff if cutoff is not None else phase.end) + 1)
         run = fold.validation
-        left = run.start - max(design.warmup_periods * BAR_MS, design.funding_padding_ms)
-        right = run.end + max(design.candle_padding_periods * BAR_MS, design.funding_padding_ms)
-        if left < 0 or right >= (1 << 63):
+        left = run.start - design.warmup_periods * BAR_MS
+        right = run.end + design.candle_padding_periods * BAR_MS
+        funding_start = run.start - design.funding_padding_ms
+        funding_end = max(run.end + design.funding_padding_ms, run.end + 1)
+        adjudication_end = (scope.adjudication_ms if scope.adjudication_ms is not None else right) + 1
+        if min(left, funding_start) < 0 or max(right, funding_end, adjudication_end) >= (1 << 63):
             raise ResearchError("scope_denied")
-        _check_scope(scope, Span(start=left, end=right))
         arm_candles(len(scope.markets), (run.end - run.start) // BAR_MS, warmup=design.warmup_periods,
                     padding=design.candle_padding_periods, mark=design.liquidation_source == "mark")
+        event = Span(start=left, end=right)
+        _check_window(scope, "trade", event, max(adjudication_end, run.end + design.decision_lag_ms + 1), BAR_MS)
+        if design.liquidation_source == "mark":
+            _check_window(scope, "mark", event, adjudication_end, BAR_MS)
+        _check_window(scope, "funding", Span(start=funding_start, end=funding_end),
+                      max(adjudication_end, funding_end))
     return FoldPlan(registration_sha256=record.sha256, design=design, scope=scope)
 
 
-def _check_scope(scope: PlanningScope, span: Span) -> None:
-    if any(span.overlaps(protected) for protected in scope.protected):
+def _check_boundary(scope: PlanningScope, span: Span) -> None:
+    if span.end > scope.development_end_ms or any(span.overlaps(protected) for protected in scope.protected):
         raise ResearchError("protected_overlap")
-    if not scope.authorized.contains(span):
+
+
+def _check_window(scope: PlanningScope, family: Family, event: Span, evidence_end: int, delay: int = 0) -> None:
+    """Sweep actual event edges and cover each slice's independent evidence interval."""
+    _check_boundary(scope, event)
+    last_clock = event.end if delay else event.end - 1
+    if evidence_end >= (1 << 63) or evidence_end <= last_clock:
         raise ResearchError("scope_denied")
+    _check_boundary(scope, Span(start=event.start + delay, end=evidence_end))
+    windows = tuple(sorted((item for item in scope.windows if item.family == family and event.overlaps(item.event)),
+                           key=lambda item: item.evidence.start))
+    edges = {event.start, event.end}
+    for item in windows:
+        edges.update((max(event.start, item.event.start), min(event.end, item.event.end)))
+    for left, right in pairwise(sorted(edges)):
+        reach = left + delay
+        if reach >= evidence_end:
+            raise ResearchError("scope_denied")
+        for item in windows:
+            if item.event.start <= left and right <= item.event.end and item.evidence.start <= reach:
+                reach = max(reach, item.evidence.end)
+                if reach >= evidence_end:
+                    break
+        if reach < evidence_end:
+            raise ResearchError("scope_denied")
 
 
 def _label_reason(
@@ -183,7 +225,7 @@ def admit_labels(plan: FoldPlan, indexed_labels: Iterable[IndexedLabel]) -> Iter
         row = IndexedLabel.model_validate(label)
         key = row.decision_ms, row.symbol, row.label_id
         if (row.symbol not in allowed or row.decision_ms % BAR_MS != plan.design.decision_lag_ms
-                or not plan.scope.authorized.start <= row.decision_ms < plan.scope.authorized.end
+                or not plan.scope.evaluation.start <= row.decision_ms < plan.scope.evaluation.end
                 or any(item.start <= row.decision_ms < item.end for item in plan.scope.protected)):
             raise ResearchError("label_outside_scope")
         if current is not None and key <= current:

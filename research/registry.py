@@ -153,6 +153,10 @@ CREATE TABLE IF NOT EXISTS released_runs (
     path TEXT NOT NULL UNIQUE,
     projection_sha TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS release_manifest_pins_v1 (
+    run_id TEXT PRIMARY KEY REFERENCES released_runs(id),
+    manifest_sha TEXT NOT NULL
+);
 """
 
 
@@ -705,17 +709,24 @@ class Registry:
                 raise ResearchError("freeze_mismatch")
             return decode(Freeze, row[1])
 
-    def record_release(self, run_id: str, registration_id: str, requester: str, path: str, projection: str) -> None:
+    def record_release(
+        self, run_id: str, registration_id: str, requester: str, path: str, projection: str, manifest_sha: str,
+    ) -> None:
         with self._write() as connection:
             connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
                                (run_id, registration_id, requester, path, projection))
+            connection.execute("INSERT INTO release_manifest_pins_v1 VALUES (?, ?)", (run_id, manifest_sha))
 
-    def released_run(self, run_id: str, registration_id: str, requester: str) -> tuple[str, str]:
+    def released_run(self, run_id: str, registration_id: str, requester: str) -> tuple[str, str, str]:
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT path, projection_sha FROM released_runs WHERE id=? AND registration_id=? AND requester=?",
+                "SELECT r.path, r.projection_sha, p.manifest_sha FROM released_runs r"
+                " LEFT JOIN release_manifest_pins_v1 p ON p.run_id=r.id"
+                " WHERE r.id=? AND r.registration_id=? AND r.requester=?",
                 (run_id, registration_id, requester),
             ).fetchone()
             if row is None:
                 raise ResearchError("scope_denied")
-            return str(row[0]), str(row[1])
+            if row[2] is None:
+                raise ResearchError("release_manifest_unpinned")
+            return str(row[0]), str(row[1]), str(row[2])

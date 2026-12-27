@@ -155,6 +155,35 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
                     pytest.fail("connected database did not match the configured identity")
         finally:
             await routed.dispose()
+        async with engine.begin() as writer:
+            await writer.execute(text("""
+                INSERT INTO research_evidence_v1 VALUES
+                    ('trade','AAA',0,'candle','known-receipt','synthetic','testnet','disposable',
+                     14400000,15000000,NULL,NULL,NULL,
+                     '[100,103,99,101,2,200,null,null,1,"COMPLETE",1,1,"fixture",false,null,"consumer-clock-unproved"]'),
+                    ('trade','AAA',0,'candle','no-version-proof','synthetic','testnet','disposable',
+                     NULL,NULL,NULL,NULL,NULL,'null'),
+                    ('trade','AAA',0,'candle','no-receipt','synthetic','testnet','disposable',
+                     14400000,NULL,15000000,NULL,'visible','null'),
+                    ('trade','AAA',0,'candle','no-observation','synthetic','testnet','disposable',
+                     NULL,14400000,15000000,NULL,'visible','null'),
+                    ('trade','AAA',0,'candle','protected-repair','synthetic','testnet','disposable',
+                     14400000,21600000,NULL,NULL,NULL,'null'),
+                    ('trade','AAA',0,'candle','late-consumer','synthetic','testnet','disposable',
+                     14400000,15000000,21600000,NULL,'visible','null'),
+                    ('trade','AAA',0,'candle','misordered','synthetic','testnet','disposable',
+                     15000000,14400000,NULL,NULL,NULL,'null')
+            """))
+        async with source.open(bounded_lease) as reader:
+            rows = [row async for row in reader.rows(bounded_lease.windows[0])]
+        assert [(row.record_id, row.available_ms) for row in rows] == [("known-receipt", None), ("t", W)]
+        assert rows[0].received_ms == 15000000
+        async with engine.begin() as connection:
+            await connection.execute(text("DROP TABLE research_evidence_v1"))
+        with pytest.raises(ResearchError, match="source_read_failed"):
+            async with source.open(bounded_lease) as reader:
+                async for _row in reader.rows(bounded_lease.windows[0]):
+                    pytest.fail("missing enrolled evidence unexpectedly fell back to another relation")
     finally:
         async with engine.begin() as connection:
             await connection.execute(text("DROP TABLE IF EXISTS research_evidence_v1"))

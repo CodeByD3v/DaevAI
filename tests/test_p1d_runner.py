@@ -1,5 +1,7 @@
 """Credential-free development and frozen lifecycle checks."""
 
+import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -78,6 +80,19 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(tmp_path: 
                                        configuration_sha256=design.sha256, kind="candidate",
                                        units=Budget(configurations=1, fits=0, evaluations=27)))
     assert len(coordinator.plan("fixture").folds) == 3
+    gap_windows = tuple(window for window in windows if window.family != "trade") + (
+        ReadWindow(family="trade", event=span(0, 8), evidence=span(0, 38)),
+        ReadWindow(family="trade", event=span(10, 34), evidence=span(0, 38)),
+    )
+    gap_grant = run_grant.model_copy(update={"windows": gap_windows})
+    original_policy = active[0]
+    active[0] = ActivePolicy(requester=grant.requester, grants=(grant, gap_grant), protected=())
+    gap_lease = coordinator._lease(gap_grant, "plan")
+    with monkeypatch.context() as patch:
+        patch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("planner opened an input"))
+        with pytest.raises(ResearchError, match="scope_denied"):
+            coordinator._plan(registration, gap_lease, design)
+    active[0] = original_policy
     with monkeypatch.context() as patch, registry.replay_worker():
         patch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("busy worker opened an input"))
         with pytest.raises(ResearchError, match="replay_worker_busy"):
@@ -86,11 +101,26 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(tmp_path: 
     first = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
     second = coordinator.run_development("fixture", "trial1", snapshot.acquisition_id, tmp_path / "run1")
     assert first.projection_sha256 == second.projection_sha256
+    first_path = tmp_path / "run0" / "run-manifest.json"
+    second_path = tmp_path / "run1" / "run-manifest.json"
+    original, replacement = first_path.read_bytes(), second_path.read_bytes()
+    assert digest(original) != digest(replacement)
     monkeypatch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("verify opened an input"))
     assert coordinator.verify("fixture", first.run_id)["projection_sha256"] == first.projection_sha256
+    for field, value in (("snapshot", {"acquisition_id": "altered"}), ("trial_id", "altered"),
+                         ("access_scope_sha256", "0" * 64), ("utc_ms", 0)):
+        manifest = json.loads(original)
+        manifest["operation"][field] = value
+        first_path.write_bytes(canonical_json(manifest))
+        with pytest.raises(ResearchError, match="report_integrity"):
+            coordinator.verify("fixture", first.run_id)
+    first_path.write_bytes(replacement)
+    with pytest.raises(ResearchError, match="report_integrity"):
+        coordinator.verify("fixture", first.run_id)
 
 
-def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path: Path) -> None:
+@pytest.mark.parametrize("failure", (None, "before_commit", "after_commit"))
+def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path: Path, monkeypatch, failure) -> None:
     registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 9 * W)
     source = SourceIdentity(name="synthetic-holdout", venue="synthetic", network="testnet",
                             retained_root="owner-root")
@@ -116,11 +146,33 @@ def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path:
     ))
     coordinator = Coordinator(registry, tmp_path, "owner-root", lambda: policy,
                               quota_bytes=1 << 30, clock=lambda: 9 * W)
-    run = coordinator.evaluate_frozen("one-shot", tmp_path / "release")
-    manifest = coordinator.verify("frozen-study", run.run_id)
-    artifacts = manifest["artifacts"]
-    assert isinstance(artifacts, dict)
-    assert set(artifacts) == {"decision.json"}
+    original = registry.record_release
+    with monkeypatch.context() as patch:
+        def interrupted(*args):
+            if failure == "after_commit":
+                original(*args)
+            raise RuntimeError("release interruption")
+
+        if failure:
+            patch.setattr(registry, "record_release", interrupted)
+            with pytest.raises(RuntimeError, match="release interruption"):
+                coordinator.evaluate_frozen("one-shot", tmp_path / "release")
+        else:
+            assert coordinator.evaluate_frozen("one-shot", tmp_path / "release").run_id == "one-shot"
+    monkeypatch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("verify opened an input"))
+    if failure == "before_commit":
+        with pytest.raises(ResearchError, match="scope_denied"):
+            coordinator.verify("frozen-study", "one-shot")
+        with sqlite3.connect(registry.path) as connection:
+            connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
+                               ("one-shot", "frozen-study", grant.requester, "release", PIN))
+        with pytest.raises(ResearchError, match="release_manifest_unpinned"):
+            coordinator.verify("frozen-study", "one-shot")
+    else:
+        manifest = coordinator.verify("frozen-study", "one-shot")
+        artifacts = manifest["artifacts"]
+        assert isinstance(artifacts, dict)
+        assert set(artifacts) == {"decision.json"}
     with pytest.raises(ResearchError, match="grant_consumed"):
         coordinator.evaluate_frozen("one-shot", tmp_path / "second")
     assert [item.state for item in registry.access_events("one-shot")] == ["STARTED", "RECORDED", "DENIED"]

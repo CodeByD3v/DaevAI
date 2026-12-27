@@ -2,10 +2,12 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from backtest.models import BacktestConfig
 from research.access import ReadLease, authorize
 from research.contracts import (
     BAR_MS,
@@ -21,6 +23,7 @@ from research.contracts import (
 )
 from research.datasets import DatasetStore, SourceRow
 from research.registry import Registry
+from research.replay import execution_projection
 
 W = BAR_MS
 
@@ -48,21 +51,63 @@ def trade(close: int = 101, opened: int = 0) -> SourceRow:
                                  "fixture", False, None, None))
 
 
-def lease(operation: Operation = "snapshot", reference: SnapshotRef | None = None, who: str = "owner") -> ReadLease:
+def lease(operation: Operation = "snapshot", reference: SnapshotRef | None = None, who: str = "owner", *,
+          windows: tuple[ReadWindow, ...] | None = None) -> ReadLease:
     source = SourceIdentity(name="fixture", venue="synthetic", network="testnet", retained_root="research-root")
     scope = Span(start=0, end=2 * W)
-    window = ReadWindow(family="trade", event=scope, evidence=Span(start=0, end=3 * W))
+    windows = windows or (ReadWindow(family="trade", event=scope, evidence=Span(start=0, end=3 * W)),)
     grant = ScopeGrant(
         grant_id=f"{who}-grant", requester=who, purpose="synthetic", source=source,
         operations=("snapshot", "run-development"), markets=("AAA",), evaluation=scope,
-        windows=(window,), closed_through_ms=2 * W, development_end_ms=3 * W,
+        windows=windows, closed_through_ms=2 * W, development_end_ms=3 * W,
         valid_until_ms=10 * W, snapshots=() if reference is None else (reference,),
     )
     policy = ActivePolicy(requester=who, grants=(grant,), protected=())
     plan = ReadPlan(grant_id=grant.grant_id, grant_sha256=grant.sha256, requester=who,
                     source=source, purpose=grant.purpose, markets=grant.markets, evaluation=scope,
-                    windows=(window,), snapshot=reference)
+                    windows=windows, snapshot=reference)
     return authorize(plan, lambda: policy, operation, clock=lambda: 3 * W)
+
+
+@pytest.mark.asyncio
+async def test_cross_segment_candle_has_one_execution_version_and_coherent_coverage(tmp_path: Path) -> None:
+    events = Span(start=0, end=2 * W)
+    windows = (ReadWindow(family="lifetime", event=Span(start=0, end=1), evidence=events),
+               ReadWindow(family="trade", event=events, evidence=Span(start=0, end=2 * W + 1)),
+               ReadWindow(family="trade", event=events, evidence=Span(start=2 * W + 1, end=3 * W)))
+    grant = lease(windows=windows)
+    parent, following = trade(), trade(opened=W)
+    amended = replace(trade(102), record_id="amended", observed_ms=2 * W + 1, received_ms=2 * W + 1,
+                      available_ms=2 * W + 1, payload=(*trade(102).payload[:-2], parent.record_id, None))
+    proof = SourceRow("lifetime", "AAA", 0, "listing", "listing", 0, 0, 0, "fixture",
+                      (0, 2 * W, "g", "fixture", None, None))
+
+    class SplitSource(FixtureSource):
+        async def rows(self, window: ReadWindow):
+            for row in sorted(self.fixture, key=SourceRow.sort_prefix):
+                if (row.family == window.family and row.received_ms is not None
+                        and window.evidence.start <= row.received_ms < window.evidence.end):
+                    yield row
+
+    store = DatasetStore(Registry(tmp_path / "index.sqlite"), tmp_path, "research-root", quota_bytes=1 << 30)
+    # The provider enumerates windows in canonical order regardless of input enumeration.
+    reference = await store.extract(grant, SplitSource(grant.grant.source, (amended, following, proof, parent)),
+                                    tmp_path / "merged")
+    replay_lease = lease("run-development", reference, windows=tuple(reversed(windows)))
+    with store.open_snapshot(replay_lease, reference) as snapshot:
+        config = BacktestConfig(timeframe="4h", liquidation_source="trade")
+        earlier = execution_projection(snapshot.rows(), ("AAA",), events, config,
+                                       adjudication_ms=2 * W, warmup_start_ms=0)
+        later = execution_projection(snapshot.rows(), ("AAA",), events, config,
+                                     adjudication_ms=2 * W + 1, warmup_start_ms=0)
+        assert [bar.close for bar in earlier.trade["AAA"]] == [101, 101]
+        assert [bar.close for bar in later.trade["AAA"]] == [102, 101]
+        embedded = snapshot.coverage()
+        assert isinstance(embedded, dict)
+        assert [item["totals"] for item in embedded["candle_coverage"]] == [{"verified_complete": 2}]
+    repeated = store.audit(replay_lease, reference)["coverage"]
+    assert isinstance(repeated, dict)
+    assert repeated["candle_coverage"] == embedded["candle_coverage"]
 
 
 @pytest.mark.asyncio
