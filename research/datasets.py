@@ -11,7 +11,12 @@ import shutil
 import stat
 import sys
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Sequence
-from contextlib import AbstractAsyncContextManager, ExitStack, closing
+from contextlib import (
+    AbstractAsyncContextManager,
+    ExitStack,
+    asynccontextmanager,
+    closing,
+)
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from heapq import merge
@@ -336,6 +341,7 @@ class _ShardWriter:
         coverage: WindowCoverage | None,
     ) -> None:
         lease.require_window(window)
+        account_reads = lease.operation == "evaluate-frozen"
         ordering = _Ordering()
         bucket = part = 0
         try:
@@ -344,6 +350,8 @@ class _ShardWriter:
                     raise ResearchError("snapshot_timeout")
                 row.verify(window, ids)
                 line = row.encode(ids[row.symbol])
+                if account_reads:
+                    lease.account(row.family, rows=1, size=len(line))
                 if not ordering.offer(row, line, "source_order"):
                     continue
                 next_bucket = row.event_ms // _BUCKET_MS
@@ -449,6 +457,37 @@ class DatasetStore:
             raise ResearchError("invalid_snapshot_store")
         self.registry, self.root, self.root_id = registry, root, root_id
         self.quota_bytes, self.clock = quota_bytes, clock
+
+    @asynccontextmanager
+    async def capture_frozen(
+        self, lease: ReadLease, source: SnapshotSource, expected_content: str,
+    ) -> AsyncIterator[VerifiedSnapshot]:
+        """Acquire and verify one consumed synthetic input bundle in private scratch."""
+        lease.require_payload()
+        if (lease.operation != "evaluate-frozen" or lease.grant.source.venue != "synthetic"
+                or lease.grant.source.retained_root != self.root_id or source.identity != lease.grant.source
+                or not lease.windows):
+            raise ResearchError("scope_denied")
+        _safe_stat(self.root, directory=True)
+        limit = min(MAX_SNAPSHOT_BYTES, self.quota_bytes)
+        if shutil.disk_usage(self.root).free < 2 * limit:
+            raise ResearchError("snapshot_quota")
+        with TemporaryDirectory(prefix=".frozen-", dir=self.root) as private:
+            staging = Path(private) / "input"
+            staging.mkdir()
+            try:
+                async with asyncio.timeout(_EXPORT_SECONDS):
+                    manifest = await self._build(lease, source, staging, uuid4().hex, limit, self.clock(), None)
+            except TimeoutError:
+                raise ResearchError("snapshot_timeout") from None
+            if manifest.content_id != expected_content:
+                raise ResearchError("snapshot_integrity")
+            scratch = TemporaryDirectory(prefix="verified-", dir=private)
+            try:
+                verified = self._verify(lease, manifest.reference, staging, Path(scratch.name))
+                yield VerifiedSnapshot(verified, scratch, lease)
+            finally:
+                scratch.cleanup()
 
     async def extract(
         self, lease: ReadLease, source: SnapshotSource, destination: Path, *, parent: SnapshotRef | None = None,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from math import comb, exp, fsum, lgamma, log, log1p
@@ -13,9 +13,13 @@ from typing import Annotated, Literal, Self, TypeVar
 
 from pydantic import Field, model_validator
 
+from backtest.models import BacktestConfig, BacktestResult
 from research.contracts import Contract, Count, Hash, Identifier, ResearchError, Stamp
+from research.limits import REPLAY_RSS, WorkerGuard
 from research.registry import Registry
-from research.robustness import holm, seed_for
+from research.replay import ExecutionProjection, run_fold_arm
+from research.robustness import BootstrapSpec, Inference, PairedFold, infer
+from strategy.base import TradeIntent
 
 REPLICATIONS = 600
 NULL_MAX = 44
@@ -47,6 +51,7 @@ class ControlScenario(Contract):
 
 
 class ControlProgramme(Contract):
+    schema_version: Literal["daevai.research.control-programme.v2"] = "daevai.research.control-programme.v2"
     programme_id: Identifier
     activated_policy_sha256: Hash
     scenarios: Annotated[tuple[ControlScenario, ...], Field(min_length=CONTROL_SCENARIOS, max_length=CONTROL_SCENARIOS)]
@@ -77,11 +82,74 @@ class ControlProgramme(Contract):
 
 
 class ProgrammeBudget(Contract):
+    schema_version: Literal["daevai.research.control-budget.v2"] = "daevai.research.control-budget.v2"
     programme_sha256: Hash
     approval_ref: Identifier
     engine_calls: Count
+    inference_calls: Count
+    fit_calls: Count
     elapsed_ms: Stamp
     artifact_bytes: Stamp
+    peak_rss_bytes: Annotated[int, Field(gt=0, le=REPLAY_RSS)]
+
+
+@dataclass(frozen=True, slots=True)
+class ControlUsage:
+    engine_calls: int
+    inference_calls: int
+    fit_calls: int
+    elapsed_ms: int
+    peak_rss_bytes: int
+    artifact_bytes: int
+
+
+class ControlWork:
+    """Charge the actual financial and statistical entry points in one worker."""
+
+    def __init__(self, budget: ProgrammeBudget) -> None:
+        self.budget = budget
+        self._start = monotonic()
+        self._guard = WorkerGuard(budget.elapsed_ms / 1000, budget.peak_rss_bytes)
+        self._engine_calls = self._inference_calls = self._artifact_bytes = 0
+
+    @property
+    def usage(self) -> ControlUsage:
+        return ControlUsage(self._engine_calls, self._inference_calls, 0,
+                            int((monotonic() - self._start) * 1000), self._guard.peak_rss,
+                            self._artifact_bytes)
+
+    def check(self) -> None:
+        self._guard.check()
+        if self._guard.peak_rss > self.budget.peak_rss_bytes:
+            raise ResearchError("worker_rss_limit")
+
+    def replay(
+        self, config: BacktestConfig, execution: ExecutionProjection, orders: Iterable[tuple[int, str, TradeIntent]],
+        *, name: str,
+    ) -> BacktestResult:
+        self.check()
+        if self._engine_calls >= self.budget.engine_calls:
+            raise ResearchError("control_engine_budget")
+        self._engine_calls += 1
+        result = run_fold_arm(config, execution, orders, name=name, resource_check=self.check)
+        self.check()
+        return result
+
+    def inference(self, folds: Sequence[PairedFold], spec: BootstrapSpec) -> Inference:
+        self.check()
+        if self._inference_calls >= self.budget.inference_calls:
+            raise ResearchError("control_inference_budget")
+        self._inference_calls += 1
+        result = infer(folds, spec, resource_check=self.check)
+        self.check()
+        return result
+
+    def retain(self, payload: bytes) -> bytes:
+        self.check()
+        if len(payload) > self.budget.artifact_bytes - self._artifact_bytes:
+            raise ResearchError("control_artifact_budget")
+        self._artifact_bytes += len(payload)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,34 +224,10 @@ def screen(scenario: ControlScenario, replications: Sequence[Replication], *, ac
     )
 
 
-def run_controls(
-    programme: ControlProgramme, registry: Registry, evaluator: Callable[[ControlScenario, int], Mapping[str, float]],
-) -> tuple[tuple[str, Screen], ...]:
-    """Run the complete fixed programme only under an enrolled compute budget."""
-    budget = registry.begin_controls(programme)
-    start = monotonic()
-    screens: list[tuple[str, Screen]] = []
-    for scenario in programme.scenarios:
-        observed: list[Replication] = []
-        for index in range(REPLICATIONS):
-            if (monotonic() - start) * 1000 > budget.elapsed_ms:
-                raise ResearchError("control_budget_exhausted")
-            seed = seed_for(programme.seed, f"control-{scenario.scenario_id}", index)
-            registry.log_control_attempt(programme.programme_id, scenario.scenario_id, index, seed)
-            try:
-                pvalues = evaluator(scenario, seed)
-                if set(pvalues) != set(programme.family):
-                    raise ResearchError("missing_inference_family")
-                adjusted = holm(pvalues)
-                detected = (any(value <= .05 for value in adjusted.values())
-                            if scenario.hypothesis_id is None else adjusted[scenario.hypothesis_id] <= .05)
-                registry.complete_control_attempt(programme.programme_id, scenario.scenario_id, index, detected)
-            except Exception:
-                registry.complete_control_attempt(programme.programme_id, scenario.scenario_id, index, None)
-                raise
-            observed.append(Replication(index, detected))
-        screens.append((scenario.scenario_id, screen(scenario, observed, activated=True)))
-    return tuple(screens)
+def run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple[str, Screen], ...]:
+    """Admission for the full programme. Engineering pilots cannot enrol generators."""
+    registry.check_control_budget(programme)
+    raise ResearchError("control_generator_unverified")
 
 
 T = TypeVar("T")

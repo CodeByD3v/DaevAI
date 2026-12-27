@@ -1,22 +1,31 @@
 """Exact Monte Carlo arithmetic and immutable control acceptance fixtures."""
 
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from math import comb
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
+from backtest.models import BacktestConfig
 from research.contracts import ResearchError
 from research.controls import (
     ControlProgramme,
     ControlScenario,
+    ControlUsage,
+    ControlWork,
     PolicyActivation,
+    ProgrammeBudget,
     Replication,
     exact_binomial_limits,
     null_acceptance_probability,
+    run_controls,
     screen,
 )
 from research.registry import Registry
+from research.robustness import seed_for
+from tools.benchmark_p1d import _portfolio
 
 
 def test_exact_count_cutoffs_and_operative_policy_gate() -> None:
@@ -68,8 +77,7 @@ def test_legacy_and_approved_operating_characteristics_against_integer_oracle() 
     assert max(cdf(600, 44, bad_null), 1 - cdf(600, 453, bad_edge)) <= false_accept
 
 
-def test_exact_policy_activation_does_not_authorize_compute(tmp_path: Path) -> None:
-    registry = Registry(tmp_path / "research.sqlite")
+def programme() -> tuple[PolicyActivation, ControlProgramme]:
     pin = "a" * 64
     policy = PolicyActivation(approval_ref="fixture-owner", approved_specification_sha256=pin, activated_ms=1)
     family = tuple(f"comparison-{index}" for index in range(6))
@@ -81,9 +89,95 @@ def test_exact_policy_activation_does_not_authorize_compute(tmp_path: Path) -> N
         + tuple(ControlScenario(scenario_id=key, kind="alternative", hypothesis_id=key, proof_sha256=pin)
                 for key in family),
     )
+    return policy, controls
+
+
+def budget(controls: ControlProgramme, **changes) -> ProgrammeBudget:
+    body = {"programme_sha256": controls.sha256, "approval_ref": "fixture-owner", "engine_calls": 97_200,
+            "inference_calls": 5400, "fit_calls": 0, "elapsed_ms": 220_000,
+            "artifact_bytes": 540_000, "peak_rss_bytes": 512 << 20, **changes}
+    return ProgrammeBudget.model_validate(body)
+
+
+def test_exact_policy_activation_does_not_authorize_compute(tmp_path: Path) -> None:
+    registry = Registry(tmp_path / "research.sqlite")
+    policy, controls = programme()
     assert controls.engine_calls == 97_200
     with pytest.raises(ResearchError, match="control_policy_unapproved"):
-        registry.begin_controls(controls)
+        run_controls(controls, registry)
     registry.activate_control_policy(policy)
     with pytest.raises(ResearchError, match="control_budget_unapproved"):
-        registry.begin_controls(controls)
+        run_controls(controls, registry)
+    registry.approve_control_budget(budget(controls, engine_calls=97_199))
+    with pytest.raises(ResearchError, match="control_budget_exhausted"):
+        run_controls(controls, registry)
+
+
+def test_control_reservation_survives_invalid_replacement_and_process_restart(tmp_path: Path) -> None:
+    path = tmp_path / "research.sqlite"
+    registry = Registry(path)
+    policy, one = programme()
+    other = one.model_copy(update={"programme_id": "competitor"})
+    registry.activate_control_policy(policy)
+    for item in (one, other):
+        registry.approve_control_budget(budget(item))
+        with pytest.raises(ResearchError, match="control_generator_unverified"):
+            run_controls(item, registry)
+    barrier = Barrier(2)
+
+    def compete(item: ControlProgramme) -> str:
+        registrar = Registry(path)
+        barrier.wait(timeout=5)
+        try:
+            registrar.begin_controls(item)
+        except ResearchError as error:
+            assert error.reason == "control_programme_busy"
+            return ""
+        return item.programme_id
+
+    with ThreadPoolExecutor(2) as worker:
+        winners = [name for name in worker.map(compete, (one, other)) if name]
+    winner, = winners
+    seed = seed_for(one.seed, "control-null-0", 0)
+    with pytest.raises(ResearchError, match="control_attempt_mismatch"):
+        registry.log_control_attempt(winner, "null-0", 0, seed + 1)
+    registry.log_control_attempt(winner, "null-0", 0, seed)
+    usage = ControlUsage(18, 1, 0, 220_001, 10 << 20, 12)
+    with pytest.raises(ResearchError, match="control_budget_exhausted"):
+        registry.complete_control_attempt(winner, "null-0", 0, True, usage=usage)
+    with pytest.raises(ResearchError, match="control_attempt_consumed"):
+        registry.log_control_attempt(winner, "null-0", 0, seed)
+    with pytest.raises(ResearchError, match="control_incomplete"):
+        registry.log_control_attempt(winner, "null-0", 1, seed_for(one.seed, "control-null-0", 1))
+    winner_plan = one if winner == one.programme_id else other
+    Registry(path).interrupt_controls(winner)
+    with pytest.raises(ResearchError, match="control_programme_consumed"):
+        Registry(path).begin_controls(winner_plan)
+
+
+def test_actual_control_meter_blocks_last_arm_artifacts_timeout_and_rss(monkeypatch) -> None:
+    _, controls = programme()
+    config, execution = _portfolio(1, 8)
+    work = ControlWork(budget(controls, engine_calls=1, artifact_bytes=4))
+    assert work.replay(config, execution, (), name="fixture").replayed_symbols == ["M000"]
+    assert work.usage.engine_calls == 1
+    with pytest.raises(ResearchError, match="control_engine_budget"):
+        work.replay(config, execution, (), name="overflow")
+    assert work.retain(b"1234") == b"1234"
+    with pytest.raises(ResearchError, match="control_artifact_budget"):
+        work.retain(b"x")
+    with pytest.raises(ResearchError, match="worker_rss_limit"):
+        ControlWork(budget(controls, peak_rss_bytes=1)).check()
+
+    clock = [0.0]
+    monkeypatch.setattr("research.limits.monotonic", lambda: clock[0])
+    last = ControlWork(budget(controls, engine_calls=1, elapsed_ms=100))
+
+    def timeout(_config: BacktestConfig, *_args, **kwargs):
+        clock[0] = .2
+        kwargs["resource_check"]()
+
+    monkeypatch.setattr("research.controls.run_fold_arm", timeout)
+    with pytest.raises(ResearchError, match="worker_timeout"):
+        last.replay(config, execution, (), name="final")
+    assert last.usage.engine_calls == 1

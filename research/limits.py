@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,15 +22,21 @@ INFERENCE_RSS = 512 << 20
 
 
 class WorkerGuard:
-    def __init__(self, seconds: float, rss: int) -> None:
+    def __init__(self, seconds: float, rss: int, *, aggregate: Callable[[], None] | None = None) -> None:
         self._deadline = monotonic() + seconds
         self._process = psutil.Process()
         self._maximum_rss = rss
+        self._aggregate = aggregate
+        self.peak_rss = 0
 
     def check(self) -> None:
+        if self._aggregate is not None:
+            self._aggregate()
+        memory = self._process.memory_info()
+        self.peak_rss = max(self.peak_rss, getattr(memory, "peak_wset", memory.rss))
         if monotonic() > self._deadline:
             raise ResearchError("worker_timeout")
-        if self._process.memory_info().rss > self._maximum_rss:
+        if memory.rss > self._maximum_rss:
             raise ResearchError("worker_rss_limit")
 
 
@@ -39,6 +46,7 @@ class WorkerMetrics:
     elapsed_seconds: float
     peak_rss_bytes: int
     exit_code: int
+    output_bytes: int
 
 
 def _stop_worker(child: subprocess.Popen[bytes], observed: psutil.Process) -> None:
@@ -52,7 +60,7 @@ def _stop_worker(child: subprocess.Popen[bytes], observed: psutil.Process) -> No
 
 def measure_module(
     module: str, arguments: tuple[str, ...], *, seconds: float, rss: int,
-    directory: Path, stdout: Path, stderr: Path,
+    directory: Path, stdout: Path, stderr: Path, output_limit: int | None = None,
 ) -> WorkerMetrics:
     """Run a pinned module in a new process without operational credentials."""
     permitted = {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "SYSTEMDRIVE", "COMSPEC",
@@ -61,6 +69,10 @@ def measure_module(
     started = monotonic()
     state = "completed"
     peak = 0
+
+    def output_bytes() -> int:
+        return stdout.stat().st_size + stderr.stat().st_size
+
     with stdout.open("xb") as output, stderr.open("xb") as errors, subprocess.Popen(
         [sys.executable, "-B", "-m", module, *arguments], cwd=directory, env=env,
         stdout=output, stderr=errors, stdin=subprocess.DEVNULL,
@@ -80,6 +92,10 @@ def measure_module(
                     peak = max(peak, sample)
                 except psutil.NoSuchProcess:
                     break
+                if output_limit is not None and output_bytes() > output_limit:
+                    state = "artifact_limit"
+                    _stop_worker(child, observed)
+                    break
                 if monotonic() - started > seconds or peak > rss:
                     state = "timeout" if peak <= rss else "rss_limit"
                     _stop_worker(child, observed)
@@ -92,6 +108,13 @@ def measure_module(
         except BaseException:
             _stop_worker(child, observed)
             raise
-    if status and state == "completed":
-        state = "error"
-    return WorkerMetrics(state, monotonic() - started, peak, status)
+    elapsed = monotonic() - started
+    retained = output_bytes()
+    if state == "completed":
+        if output_limit is not None and retained > output_limit:
+            state = "artifact_limit"
+        elif elapsed > seconds:
+            state = "timeout"
+        elif status:
+            state = "error"
+    return WorkerMetrics(state, elapsed, peak, status, retained)

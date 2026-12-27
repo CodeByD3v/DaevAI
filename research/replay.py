@@ -229,7 +229,7 @@ def _choose_adjudicated(items: Iterable[SourceRow], cutoff: int) -> SourceRow | 
 
 def execution_projection(
     rows: Iterable[SourceRow], markets: tuple[str, ...], window: Span, config: BacktestConfig, *,
-    adjudication_ms: int, warmup_start_ms: int,
+    adjudication_ms: int, warmup_start_ms: int, funding_window: Span | None = None,
 ) -> ExecutionProjection:
     if config.timeframe != "4h" or not 0 <= warmup_start_ms <= window.start < window.end <= adjudication_ms:
         raise ResearchError("invalid_execution_window")
@@ -243,6 +243,8 @@ def execution_projection(
         if symbol not in candles or family not in ("trade", "mark", "funding"):
             continue
         if family in ("trade", "mark") and not warmup_start_ms <= opened < window.end:
+            continue
+        if family == "funding" and funding_window is not None and not funding_window.start <= opened < funding_window.end:
             continue
         if family == "mark" and config.liquidation_source != "mark":
             raise ResearchError("trade_projection_has_mark_input")
@@ -279,7 +281,7 @@ def execution_projection(
 
 def run_fold_arm(
     config: BacktestConfig, execution: ExecutionProjection, orders: Iterable[tuple[int, str, TradeIntent]], *,
-    name: str, diagnostics: bool = False,
+    name: str, diagnostics: bool = False, resource_check: Callable[[], None] | None = None,
 ) -> BacktestResult:
     """Replay the existing shared financial engine, never a second portfolio."""
     if config.liquidation_source != "mark" and execution.marks:
@@ -289,7 +291,7 @@ def run_fold_arm(
     )
     if rows > MAX_ARM_CANDLES or len(execution.trade) > MAX_MARKETS:
         raise ResearchError("replay_candle_limit")
-    guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
+    guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS, aggregate=resource_check)
     guard.check()
     start, end = execution.window.start, execution.window.end
     periods = (end - start) // BAR_MS

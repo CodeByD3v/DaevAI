@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,134 @@ FAMILY = ("cash-base", "ema-base", "take-all-base", "cash-stress", "ema-stress",
 
 def span(a: int, b: int) -> Span:
     return Span(start=a * W, end=b * W)
+
+
+def frozen_fixture_content(source: SourceIdentity, windows: tuple[ReadWindow, ...]) -> str:
+    """Independent one-bucket encoding of the artificial 30-bar fixture."""
+    kinds = (("listing", "delivery", "generation"), ("candle",), ("candle",),
+             ("schedule", "regular", "conflict", "special"))
+    shards, descriptors = [], []
+    for segment, (window, declaration) in enumerate(zip(windows, kinds, strict=True)):
+        family = window.family
+        descriptors.append({"family": family, "version": 1, "kinds": declaration})
+        slots = (0,) if family == "lifetime" else range(0, 32, 2) if family == "funding" else range(30)
+        encoded = []
+        for slot in slots:
+            price = 100 + (slot % 17) / 5
+            prices = (price, price + 1.5, price - 1, price)
+            payload: tuple[object, ...]
+            if family == "lifetime":
+                kind, payload = "listing", (0, 30 * W, "g1", "synthetic", None, None)
+            elif family == "funding":
+                kind, payload = "regular", (0.0, 100.0, "reported", "regular_settlement", None, slot * W, None, None)
+            elif family == "mark":
+                kind, payload = "candle", (*prices, "native", None, None)
+            else:
+                kind, payload = "candle", (*prices, 10, 1000, 5, 500, 1, "COMPLETE", 1, 1,
+                                           "synthetic", False, None, None)
+            event = slot * W
+            stamp = event + W if family in ("trade", "mark") else event
+            row = (0, event, declaration.index(kind), f"{kind}-{event}", stamp, stamp, stamp,
+                   "synthetic-clock", *payload)
+            encoded.append(json.dumps({"v": row}, separators=(",", ":"), allow_nan=False).encode() + b"\n")
+        raw = b"".join(encoded)
+        shards.append({"segment": segment, "bucket": 0, "part": 0, "window": window.model_dump(mode="json"),
+                       "rows": len(encoded), "size": len(raw), "low_event_ms": 0,
+                       "high_event_ms": slots[-1] * W, "sha256_hex": sha256(raw).hexdigest()})
+    descriptor = {
+        "schema_version": "daevai.research.content.v1", "codec": "canonical-json-lines.v1",
+        "purpose": "qualified_prospective", "source_revision": "synthetic-v1", "schema_revision": "evidence-v1",
+        "evaluation": {"start": 6 * W, "end": 30 * W}, "closed_through_ms": 30 * W, "markets": ("AAA",),
+        "windows": [item.model_dump(mode="json") for item in windows], "families": descriptors, "shards": shards,
+        "source": {"name": source.name, "venue": source.venue, "network": source.network},
+    }
+    return sha256(json.dumps(descriptor, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("fault", (None, "contamination", "pin", "interruption"))
+def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_path: Path, monkeypatch, fault) -> None:
+    registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 40 * W)
+    source = SourceIdentity(name="synthetic-full-fixture", venue="synthetic", network="testnet",
+                            retained_root="owner-root")
+    evaluation = span(6, 30)
+    windows = (
+        ReadWindow(family="lifetime", event=span(0, 1), evidence=span(0, 32)),
+        ReadWindow(family="trade", event=span(0, 30), evidence=span(0, 32)),
+        ReadWindow(family="mark", event=span(0, 30), evidence=span(0, 32)),
+        ReadWindow(family="funding", event=span(0, 32), evidence=span(0, 32)),
+    )
+    grant = ScopeGrant(grant_id="full", requester="fixture-evaluator", purpose="qualified_prospective",
+                       source=source, operations=("evaluate-frozen",), markets=("AAA",), evaluation=evaluation,
+                       windows=windows, development_end_ms=6 * W, closed_through_ms=30 * W, valid_until_ms=45 * W)
+    policy = ActivePolicy(requester=grant.requester, grants=(grant,), protected=(evaluation,))
+    code = runtime_identity()
+    design = StudyDesign(runtime_sha256=code, adjudication_ms=31 * W,
+                         profile_id="frozen-fixture", timing_evidence_ref="fixture-lag", required_features=(),
+                         inference=BootstrapSpec(family=FAMILY, block_lengths=(1,), resamples=999,
+                                                 alpha=.05, seed=9, plausibility_sha256=PIN),
+                         minimum_effect=.001, target_power=.8, max_report_bytes=8 << 20)
+    folds = FoldDesign(mode="expanding", reuse_validation=False, embargo_ms=0, folds=(
+        Fold(fold_id="a", train=span(0, 2), validation=span(6, 14)),
+        Fold(fold_id="b", train=span(0, 3), validation=span(14, 22)),
+        Fold(fold_id="c", train=span(0, 4), validation=span(22, 30)),
+    ))
+    record = Registration(
+        registration_id="full-fixture", owner_approval="fixture", independent_reviewer="fixture-review",
+        hypothesis="synthetic only", registered_ms=2 * W, purpose=grant.purpose, grant_sha256=grant.sha256,
+        dataset_sha256="0" * 64 if fault == "pin" else frozen_fixture_content(source, windows),
+        replay_sha256=design.sha256, policy_sha256=policy.sha256,
+        specification_sha256=PIN, endpoint="mean-paired-return", deadline_ms=31 * W, folds=folds,
+        candidate_budget=Budget(configurations=0, fits=0, evaluations=27),
+        control_budget=Budget(configurations=0, fits=0, evaluations=0), retry_limit=0,
+    )
+    registry.register(record)
+    registry.enroll_design(record.registration_id, design.canonical_bytes)
+    freeze = Freeze(
+        freeze_id="full-run", registration_id=record.registration_id, registration_sha256=record.sha256,
+        grant_sha256=grant.sha256, evaluation=evaluation, frozen_ms=5 * W,
+        candidate_sha256=digest(canonical_json(("engineering-fixture.v1", code))), evaluation_code_sha256=code,
+        unseen_evidence_sha256=digest(canonical_json(("synthetic-unseen-fixture.v1", grant.sha256, 5 * W))),
+        release_sha256=digest(canonical_json(("decision.json", "synthetic-frozen-replay.v1"))),
+    )
+    registry.approve_freeze(freeze)
+    coordinator = Coordinator(registry, tmp_path, "owner-root", lambda: policy,
+                              quota_bytes=1 << 30, clock=lambda: 40 * W)
+    output = tmp_path / "full-release"
+    if fault == "contamination":
+        registry.mark_frozen_contaminated(freeze.freeze_id)
+        monkeypatch.setattr(coordinator.store, "capture_frozen", lambda *_: pytest.fail("contaminated data opened"))
+        with pytest.raises(ResearchError, match="contaminated_grant"):
+            coordinator.evaluate_frozen(freeze.freeze_id, output)
+        assert [item.state for item in registry.access_events(freeze.freeze_id)] == ["CONTAMINATED", "DENIED"]
+        return
+    if fault in ("pin", "interruption"):
+        def interrupt(*_args):
+            raise ResearchError("synthetic_worker_interrupted")
+
+        if fault == "interruption":
+            monkeypatch.setattr("research.runner._run_study", interrupt)
+        error = "snapshot_integrity" if fault == "pin" else "synthetic_worker_interrupted"
+        with pytest.raises(ResearchError, match=error):
+            coordinator.evaluate_frozen(freeze.freeze_id, output)
+        assert not output.exists() and not list(tmp_path.glob(".frozen-*"))
+        access = registry.access_events(freeze.freeze_id)
+        assert [item.state for item in access] == ["STARTED", "INTERRUPTED"]
+        assert access[-1].rows == 77
+        with pytest.raises(ResearchError, match="grant_consumed"):
+            coordinator.evaluate_frozen(freeze.freeze_id, output)
+        return
+    run = coordinator.evaluate_frozen(freeze.freeze_id, output)
+    assert {entry.name for entry in output.iterdir()} == {"run-manifest.json", "decision.json"}
+    assert not list(tmp_path.glob(".frozen-*"))
+    result = json.loads((output / "decision.json").read_bytes())
+    assert result["status"] == "RECORDED"
+    assert result["inference_status"] == "available"
+    assert [item.state for item in registry.access_events(run.run_id)] == ["STARTED", "RECORDED"]
+    assert registry.access_events(run.run_id)[-1].rows == 77
+    monkeypatch.setattr(coordinator.store, "capture_frozen", lambda *_: pytest.fail("protected inputs reopened"))
+    assert coordinator.verify(record.registration_id, run.run_id)["projection_sha256"] == run.projection_sha256
+    with pytest.raises(ResearchError, match="grant_consumed"):
+        coordinator.evaluate_frozen(freeze.freeze_id, tmp_path / "forbidden")
 
 
 @pytest.mark.asyncio
@@ -148,9 +277,9 @@ def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path:
                               quota_bytes=1 << 30, clock=lambda: 9 * W)
     original = registry.record_release
     with monkeypatch.context() as patch:
-        def interrupted(*args):
+        def interrupted(*args, **kwargs):
             if failure == "after_commit":
-                original(*args)
+                original(*args, **kwargs)
             raise RuntimeError("release interruption")
 
         if failure:

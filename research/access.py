@@ -49,6 +49,9 @@ def _scope(
         raise ResearchError("scope_denied")
 
     def denied(span: Span) -> bool:
+        if (frozen and grant.development_end_ms < plan.evaluation.start
+                and span.start < plan.evaluation.start and grant.development_end_ms < span.end):
+            return True
         for protected in policy.protected:
             if not protected.overlaps(span):
                 continue

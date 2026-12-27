@@ -31,6 +31,7 @@ from research.contracts import (
     SourceIdentity,
     Span,
 )
+from research.controls import ControlWork, ProgrammeBudget
 from research.datasets import DatasetStore, Scalar, SourceRow
 from research.folds import arm_candles
 from research.limits import (
@@ -42,8 +43,8 @@ from research.limits import (
 )
 from research.manifest import canonical_json, digest
 from research.registry import Registry
-from research.replay import ExecutionProjection, run_fold_arm, stress_costs
-from research.robustness import BootstrapSpec, PairedFold, infer
+from research.replay import ExecutionProjection, cash_equity, run_fold_arm, stress_costs
+from research.robustness import BootstrapSpec, PairedFold, aligned_differences, infer
 from shared.models import Direction
 from strategy.base import Bar, TradeIntent
 
@@ -173,19 +174,44 @@ def _inference(periods: int = 320) -> dict[str, object]:
 
 def _pilot() -> dict[str, object]:
     config, execution = _portfolio(2, 64)
+    family = tuple(f"{arm}-{cost}" for cost in ("base", "stress") for arm in ("cash", "ema", "take-all"))
+    spec = BootstrapSpec(family=family, block_lengths=(4, 6, 8), resamples=4999,
+                         alpha=.05, seed=SEED, plausibility_sha256="a" * 64)
+    budget = ProgrammeBudget(programme_sha256="0" * 64, approval_ref="engineering-pilot",
+                             engine_calls=18, inference_calls=1, fit_calls=0, elapsed_ms=180_000,
+                             artifact_bytes=64 << 10, peak_rss_bytes=INFERENCE_RSS)
+    work = ControlWork(budget)
     engine_ms: list[float] = []
     orders = tuple((step * W, symbol, TradeIntent(Direction.LONG, 98, 104, 4))
                    for step in range(1, 64, 7) for symbol in sorted(execution.trade))
-    for index in range(18):
-        started = perf_counter()
-        run_fold_arm(stress_costs(config, 1.0 if index < 9 else 1.5), execution, orders, name="pilot")
-        engine_ms.append((perf_counter() - started) * 1000)
-    stats = _inference(64)
-    per_infer_ms = float(str(stats["inference_seconds"])) * 1000
+    folds = []
+    for fold in range(3):
+        differences: list[tuple[float, ...]] = []
+        for factor in (1.0, 1.5):
+            matched = {}
+            # The flat fixture has no EMA crossings. The two non-cash intent schedules are fixed.
+            for name, signals in (("candidate", orders[2 * fold::4]), ("ema", ()), ("take-all", orders)):
+                started = perf_counter()
+                result = work.replay(stress_costs(config, factor), execution, signals, name=name)
+                engine_ms.append((perf_counter() - started) * 1000)
+                matched[name] = result.equity_curve
+            matched["cash"] = list(cash_equity(config.initial_equity, execution.window))
+            differences.extend(aligned_differences(execution.window, matched["candidate"], matched[control])
+                               for control in ("cash", "ema", "take-all"))
+        folds.append(PairedFold(f"pilot-{fold}", fold * 64 * W, family, tuple(zip(*differences, strict=True))))
+    started = perf_counter()
+    inference = work.inference(folds, spec)
+    per_infer_ms = (perf_counter() - started) * 1000
+    retained = {"inference": asdict(inference), "paired_folds": [asdict(fold) for fold in folds]}
+    payload = work.retain(canonical_json(retained))
+    work.check()
     projected = 97_200 * max(engine_ms) / 1000 + 5_400 * per_infer_ms / 1000
     return {"planned_replicates": 5400, "programme_replicates_executed": 0, "pilot_engine_calls": len(engine_ms),
-            "engine_sample_ms": engine_ms, **stats, "projected_seconds": projected,
-            "projection_basis": "max pilot engine time and full six-comparison inference pilot"}
+            "pilot_replications": {"scheduled": 1, "started": 1, "completed": 1, "invalid": 0},
+            "engine_sample_ms": engine_ms, "inference_seconds": per_infer_ms / 1000,
+            "periods": 192, "resamples": spec.resamples, "actual_resources": asdict(work.usage),
+            "retained_projection": retained, "retained_sha256": digest(payload), "projected_seconds": projected,
+            "projection_basis": "max measured arm plus inference on six matched pilot comparisons"}
 
 
 def _overflow() -> dict[str, object]:
@@ -218,7 +244,8 @@ def run_matrix(out: Path, workloads: list[str], repeats: int) -> None:
             error = out / f"{workload}-{repeat}.err"
             seconds, rss = WORKLOADS[workload]
             result = measure_module("tools.benchmark_p1d", ("--worker", workload), seconds=seconds, rss=rss,
-                                    directory=Path.cwd(), stdout=stdout, stderr=error)
+                                    directory=Path.cwd(), stdout=stdout, stderr=error,
+                                    output_limit=(128 << 10) if workload == "controls-pilot" else None)
             detail = json.loads(stdout.read_bytes()) if result.state == "completed" else None
             records.append({"workload": workload, "repeat": repeat, **asdict(result), "measurements": detail})
             (out / "summary.json").write_bytes(canonical_json(meta) + b"\n")

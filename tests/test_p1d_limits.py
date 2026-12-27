@@ -21,3 +21,10 @@ def test_supervisor_counts_python_worker_memory(tmp_path: Path) -> None:
     assert result.state == "completed"
     # The Windows virtual environment launcher alone uses much less than this.
     assert result.peak_rss_bytes > 16 << 20
+
+
+def test_supervisor_checks_output_cap_even_on_rapid_final_exit(tmp_path: Path) -> None:
+    result = measure_module("tools.benchmark_p1d", ("--worker", "overflow"), seconds=15, rss=REPLAY_RSS,
+                            directory=Path.cwd(), stdout=tmp_path / "out", stderr=tmp_path / "err", output_limit=1)
+    assert result.state == "artifact_limit"
+    assert result.output_bytes > 1

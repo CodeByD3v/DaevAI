@@ -24,6 +24,7 @@ from research.contracts import (
     REGISTRATION_BYTES,
     ActivePolicy,
     Contract,
+    Freeze,
     Hash,
     Identifier,
     Operation,
@@ -73,6 +74,7 @@ _OUT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _CONTROLS = ("cash", "ema", "take-all")
 _FAMILY = tuple(f"{name}-{cost}" for cost in ("base", "stress") for name in _CONTROLS)
 _FIXTURE_RELEASE = digest(canonical_json(("decision.json", "synthetic-frozen-release.v1")))
+_REPLAY_RELEASE = digest(canonical_json(("decision.json", "synthetic-frozen-replay.v1")))
 
 
 def runtime_identity() -> str:
@@ -205,6 +207,7 @@ class Coordinator:
         return plan_folds(record, PlanningScope(evaluation=lease.plan.evaluation, windows=lease.windows,
                                                 markets=lease.plan.markets, timeframe=lease.plan.timeframe,
                                                 development_end_ms=lease.grant.development_end_ms,
+                                                frozen=lease.operation == "evaluate-frozen",
                                                 protected=self.active_policy().protected,
                                                 adjudication_ms=design.adjudication_ms))
 
@@ -275,13 +278,15 @@ class Coordinator:
         return RunRef(attempt, projection)
 
     def evaluate_frozen(self, freeze_id: str, out: Path) -> RunRef:
-        """Exercise the approved one-shot path on a checked synthetic release fixture."""
+        """Consume an authorized synthetic freeze and publish only its enrolled release."""
         self._output(out)
         freeze = self.registry.freeze(freeze_id)
         record, grant = self._registration(freeze.registration_id)
-        if grant.source.venue != "synthetic" or freeze.release_sha256 != _FIXTURE_RELEASE:
+        if grant.source.venue != "synthetic" or freeze.release_sha256 not in (_FIXTURE_RELEASE, _REPLAY_RELEASE):
             raise ResearchError("frozen_release_unapproved")
         lease = self._lease(grant, "evaluate-frozen")
+        if freeze.release_sha256 == _REPLAY_RELEASE:
+            return asyncio.run(self._evaluate_frozen_replay(record, freeze, lease, out))
         run_id = freeze.freeze_id
         with self.registry.frozen_access(lease, freeze) as enrolled:
             enrolled.require_payload()
@@ -292,14 +297,56 @@ class Coordinator:
                                max_bytes=min(64 << 10, self.store.quota_bytes))
         projection = str(manifest["projection_sha256"])
         self.registry.record_release(run_id, record.registration_id, grant.requester, out.name, projection,
-                                     digest(canonical_json(manifest)))
+                                     digest(canonical_json(manifest)), frozen_grant_sha=freeze.grant_sha256)
         return RunRef(run_id, projection)
+
+    async def _evaluate_frozen_replay(
+        self, record: Registration, freeze: Freeze, lease: ReadLease, out: Path,
+    ) -> RunRef:
+        spec = self._design(record)
+        code = spec.runtime_sha256
+        if (freeze.evaluation_code_sha256 != code
+                or freeze.candidate_sha256 != digest(canonical_json(("engineering-fixture.v1", code)))
+                or freeze.unseen_evidence_sha256 != digest(canonical_json((
+                    "synthetic-unseen-fixture.v1", lease.grant.sha256, freeze.frozen_ms,
+                )))
+                or spec.adjudication_ms > self.clock()
+                or any(window.family == "labels" for window in lease.windows)):
+            raise ResearchError("freeze_mismatch")
+        plan = self._plan(record, lease, spec)
+        if (record.candidate_budget.evaluations != 9 * len(plan.folds) or record.candidate_budget.fits
+                or (plan.design.liquidation_source == "trade" and any(window.family == "mark" for window in lease.windows))):
+            raise ResearchError("trial_work_mismatch")
+        with self.registry.replay_worker(), self.registry.frozen_access(lease, freeze) as enrolled:
+            async with self.store.capture_frozen(enrolled, _SyntheticSource(lease.grant), record.dataset_sha256) as snapshot:
+                outputs = _run_study(snapshot, plan, spec, self.root)
+                reference = snapshot.manifest.reference
+            inference = outputs["inference.json"]
+            fields = {"status": "RECORDED", "reason": "non_confirmatory_evidence",
+                      "freeze_sha256": freeze.sha256, "folds": len(plan.folds),
+                      "inference_status": "available" if isinstance(inference, dict) and "lengths" in inference
+                      else "insufficient"}
+            enrolled.recheck()
+            self.registry.require_frozen_clean(freeze)
+            manifest = publish(
+                out, {"registration_sha256": record.sha256, "dataset_content_id": reference.content_id, **fields},
+                {"decision.json": fields}, operation={
+                    "run_id": freeze.freeze_id, "utc_ms": self.clock(),
+                    "snapshot": reference.model_dump(mode="json"), "access_scope_sha256": lease.plan.sha256,
+                }, max_bytes=min(64 << 10, spec.max_report_bytes),
+            )
+        projection = str(manifest["projection_sha256"])
+        self.registry.record_release(freeze.freeze_id, record.registration_id, lease.grant.requester, out.name,
+                                     projection, digest(canonical_json(manifest)), frozen_grant_sha=freeze.grant_sha256)
+        return RunRef(freeze.freeze_id, projection)
 
     def verify(self, registration_id: str, run_id: str) -> dict[str, object]:
         record, grant = self._registration(registration_id)
         if record.purpose == "qualified_prospective":
-            if self.registry.freeze(run_id).release_sha256 != _FIXTURE_RELEASE:
+            freeze = self.registry.freeze(run_id)
+            if freeze.registration_id != registration_id or freeze.release_sha256 not in (_FIXTURE_RELEASE, _REPLAY_RELEASE):
                 raise ResearchError("scope_denied")
+            self.registry.require_frozen_clean(freeze)
             self._lease(grant, "evaluate-frozen").recheck()
         else:
             self._lease(grant, "verify").recheck()
@@ -344,8 +391,10 @@ def _run_study(snapshot: VerifiedSnapshot, plan: FoldPlan, design: StudyDesign, 
         span = fold.validation
         warm = span.start - plan.design.warmup_periods * BAR_MS
         funding_start = span.start - plan.design.funding_padding_ms
+        funding_window = Span(start=funding_start, end=max(span.end + plan.design.funding_padding_ms, span.end + 1))
         execution = execution_projection(snapshot.rows(), plan.scope.markets, span, config,
-                                         adjudication_ms=design.adjudication_ms, warmup_start_ms=warm)
+                                         adjudication_ms=design.adjudication_ms, warmup_start_ms=warm,
+                                         funding_window=funding_window)
         if not mark and execution.funding.strict != (config.funding_mode == "strict"):
             raise ResearchError("funding_coverage")
 

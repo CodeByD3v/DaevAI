@@ -38,6 +38,7 @@ class PlanningScope(Contract):
     markets: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=MAX_MARKETS)]
     timeframe: Literal["4h"] = "4h"
     development_end_ms: Stamp
+    frozen: bool = False
     protected: Annotated[tuple[Span, ...], Field(max_length=256)]
     adjudication_ms: Stamp | None = None
 
@@ -45,7 +46,10 @@ class PlanningScope(Contract):
     def check_scope(self) -> Self:
         if len(set(self.markets)) != len(self.markets):
             raise ValueError("duplicate markets")
-        if self.adjudication_ms is not None and not self.evaluation.start <= self.adjudication_ms < self.development_end_ms:
+        if self.adjudication_ms is not None and (
+            self.adjudication_ms < self.evaluation.start
+            or (not self.frozen and self.adjudication_ms >= self.development_end_ms)
+        ):
             raise ValueError("adjudication outside authorized time")
         return self
 
@@ -113,6 +117,12 @@ def plan_folds(registration: Registration, metadata: PlanningScope) -> FoldPlan:
     if (design is None or design.embargo_ms % BAR_MS
             or len({fold.fold_id for fold in design.folds}) != len(design.folds)):
         raise ResearchError("invalid_fold_plan")
+    if scope.frozen and (
+        design.folds[0].validation.start != scope.evaluation.start
+        or design.folds[-1].validation.end != scope.evaluation.end
+        or any(left.validation.end != right.validation.start for left, right in pairwise(design.folds))
+    ):
+        raise ResearchError("invalid_fold_plan")
     for earlier, later in pairwise(design.folds):
         if earlier.validation.end > later.validation.start or earlier.train.end >= later.train.end:
             raise ResearchError("invalid_fold_plan")
@@ -131,7 +141,10 @@ def plan_folds(registration: Registration, metadata: PlanningScope) -> FoldPlan:
             if phase.start % BAR_MS or phase.end % BAR_MS or phase.end > record.deadline_ms:
                 raise ResearchError("invalid_fold_plan")
             _check_boundary(scope, phase)
-            if not scope.evaluation.contains(phase):
+            if scope.frozen and partition != "validation":
+                if phase.end > scope.development_end_ms:
+                    raise ResearchError("protected_overlap")
+            elif not scope.evaluation.contains(phase):
                 raise ResearchError("scope_denied")
             _check_window(scope, "trade", phase, phase.end + design.decision_lag_ms + 1, BAR_MS)
             if any(window.family == "labels" for window in scope.windows):
@@ -157,8 +170,16 @@ def plan_folds(registration: Registration, metadata: PlanningScope) -> FoldPlan:
 
 
 def _check_boundary(scope: PlanningScope, span: Span) -> None:
-    if span.end > scope.development_end_ms or any(span.overlaps(protected) for protected in scope.protected):
+    if not scope.frozen and span.end > scope.development_end_ms:
         raise ResearchError("protected_overlap")
+    if (scope.frozen and scope.development_end_ms < scope.evaluation.start
+            and span.start < scope.evaluation.start and scope.development_end_ms < span.end):
+        raise ResearchError("protected_overlap")
+    for protected in scope.protected:
+        if span.overlaps(protected) and (not scope.frozen or not scope.evaluation.contains(
+            Span(start=max(span.start, protected.start), end=min(span.end, protected.end))
+        )):
+            raise ResearchError("protected_overlap")
 
 
 def _check_window(scope: PlanningScope, family: Family, event: Span, evidence_end: int, delay: int = 0) -> None:

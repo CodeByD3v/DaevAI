@@ -26,7 +26,12 @@ from research.contracts import (
 from research.manifest import canonical_json, decode, digest
 
 if TYPE_CHECKING:
-    from research.controls import ControlProgramme, PolicyActivation, ProgrammeBudget
+    from research.controls import (
+        ControlProgramme,
+        ControlUsage,
+        PolicyActivation,
+        ProgrammeBudget,
+    )
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS registrations (
@@ -135,6 +140,26 @@ CREATE TABLE IF NOT EXISTS control_results (
     PRIMARY KEY(programme_id, scenario_id, replication),
     FOREIGN KEY(programme_id, scenario_id, replication)
         REFERENCES control_attempts(programme_id, scenario_id, replication)
+);
+CREATE TABLE IF NOT EXISTS control_interruptions_v1 (
+    programme_id TEXT PRIMARY KEY REFERENCES control_programmes(id),
+    utc_ms INTEGER NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS control_result_usage_v1 (
+    programme_id TEXT NOT NULL,
+    scenario_id TEXT NOT NULL,
+    replication INTEGER NOT NULL,
+    engine_calls INTEGER,
+    inference_calls INTEGER,
+    fit_calls INTEGER,
+    elapsed_ms INTEGER,
+    peak_rss_bytes INTEGER,
+    artifact_bytes INTEGER,
+    reason TEXT,
+    PRIMARY KEY(programme_id, scenario_id, replication),
+    FOREIGN KEY(programme_id, scenario_id, replication)
+        REFERENCES control_results(programme_id, scenario_id, replication)
 );
 CREATE TABLE IF NOT EXISTS study_designs (
     registration_id TEXT PRIMARY KEY REFERENCES registrations(id),
@@ -349,8 +374,7 @@ class Registry:
             row = connection.execute("SELECT sha, body FROM freezes WHERE id=?", (freeze.freeze_id,)).fetchone()
             if row is None or row != (freeze.sha256, freeze.canonical_bytes):
                 raise ResearchError("freeze_mismatch")
-            if connection.execute("SELECT 1 FROM contamination WHERE grant_sha=?", (freeze.grant_sha256,)).fetchone():
-                raise ResearchError("contaminated_grant")
+            self._check_frozen_clean(connection, freeze.grant_sha256)
             if connection.execute("SELECT 1 FROM consumed WHERE grant_sha=?", (freeze.grant_sha256,)).fetchone():
                 raise ResearchError("grant_consumed")
             connection.execute("INSERT INTO consumed VALUES (?, ?, ?)", (freeze.freeze_id, freeze.grant_sha256, access_id))
@@ -423,6 +447,26 @@ class Registry:
             return tuple(decode(AccessEvent, body) for body, in connection.execute(
                 "SELECT body FROM access_events WHERE freeze_id=? ORDER BY sequence", (freeze_id,),
             ))
+
+    def mark_frozen_contaminated(self, freeze_id: str) -> None:
+        freeze = self.freeze(freeze_id)
+        with self._write() as connection:
+            event = AccessEvent(access_id=uuid4().hex, state="CONTAMINATED", utc_ms=self._clock(),
+                                reason="contaminated_grant")
+            write = connection.execute("INSERT OR IGNORE INTO contamination VALUES (?, ?, ?)",
+                                       (freeze.grant_sha256, event.utc_ms, event.reason))
+            if write.rowcount:
+                connection.execute("INSERT INTO access_events (freeze_id, body) VALUES (?, ?)",
+                                   (freeze_id, event.canonical_bytes))
+
+    def require_frozen_clean(self, freeze: Freeze) -> None:
+        with self._connection() as connection:
+            self._check_frozen_clean(connection, freeze.grant_sha256)
+
+    @staticmethod
+    def _check_frozen_clean(connection: sqlite3.Connection, grant_sha: str) -> None:
+        if connection.execute("SELECT 1 FROM contamination WHERE grant_sha=?", (grant_sha,)).fetchone():
+            raise ResearchError("contaminated_grant")
 
     def reserve_acquisition(
         self, lease: ReadLease, root_id: str, destination: str, quota_bytes: int,
@@ -604,35 +648,66 @@ class Registry:
             if body != record.canonical_bytes:
                 raise ResearchError("control_budget_conflict")
 
-    def begin_controls(self, programme: ControlProgramme) -> ProgrammeBudget:
+    @staticmethod
+    def _control_budget(connection: sqlite3.Connection, plan: ControlProgramme) -> ProgrammeBudget:
         from research.controls import (
             CONTROL_SCENARIOS,
             REPLICATIONS,
-            ControlProgramme,
             PolicyActivation,
             ProgrammeBudget,
         )
 
+        approval = connection.execute("SELECT body FROM control_policy WHERE sha=?",
+                                      (plan.activated_policy_sha256,)).fetchone()
+        if approval is None or decode(PolicyActivation, approval[0]).sha256 != plan.activated_policy_sha256:
+            raise ResearchError("control_policy_unapproved")
+        saved = connection.execute("SELECT body FROM control_budgets WHERE programme_sha=?", (plan.sha256,)).fetchone()
+        if saved is None:
+            raise ResearchError("control_budget_unapproved")
+        budget = decode(ProgrammeBudget, saved[0])
+        replications = CONTROL_SCENARIOS * REPLICATIONS
+        if (budget.programme_sha256 != plan.sha256 or budget.engine_calls < plan.engine_calls
+                or budget.inference_calls < replications or budget.elapsed_ms < plan.estimated_ms
+                or budget.artifact_bytes < replications * plan.measured_bytes_per_replication):
+            raise ResearchError("control_budget_exhausted")
+        return budget
+
+    def check_control_budget(self, programme: ControlProgramme) -> ProgrammeBudget:
+        from research.controls import ControlProgramme
+
+        with self._connection() as connection:
+            return self._control_budget(connection, decode(ControlProgramme, programme.canonical_bytes))
+
+    def begin_controls(self, programme: ControlProgramme) -> ProgrammeBudget:
+        from research.controls import ControlProgramme
+
         plan = decode(ControlProgramme, programme.canonical_bytes)
         with self._write() as connection:
-            approval = connection.execute("SELECT body FROM control_policy WHERE sha=?",
-                                          (plan.activated_policy_sha256,)).fetchone()
-            if approval is None or decode(PolicyActivation, approval[0]).sha256 != plan.activated_policy_sha256:
-                raise ResearchError("control_policy_unapproved")
-            saved = connection.execute("SELECT body FROM control_budgets WHERE programme_sha=?", (plan.sha256,)).fetchone()
-            if saved is None:
-                raise ResearchError("control_budget_unapproved")
-            budget = decode(ProgrammeBudget, saved[0])
-            if (budget.programme_sha256 != plan.sha256 or budget.engine_calls < plan.engine_calls
-                    or budget.elapsed_ms < plan.estimated_ms
-                    or budget.artifact_bytes < CONTROL_SCENARIOS * REPLICATIONS * plan.measured_bytes_per_replication):
-                raise ResearchError("control_budget_exhausted")
+            budget = self._control_budget(connection, plan)
             if connection.execute("SELECT 1 FROM control_programmes WHERE id=? OR sha=?",
                                   (plan.programme_id, plan.sha256)).fetchone():
                 raise ResearchError("control_programme_consumed")
+            if connection.execute(
+                "SELECT 1 FROM control_programmes p LEFT JOIN control_interruptions_v1 i ON i.programme_id=p.id"
+                " WHERE i.programme_id IS NULL LIMIT 1"
+            ).fetchone():
+                raise ResearchError("control_programme_busy")
             connection.execute("INSERT INTO control_programmes VALUES (?, ?, ?, ?)",
                                (plan.programme_id, plan.sha256, plan.canonical_bytes, self._clock()))
         return budget
+
+    def interrupt_controls(self, programme_id: str) -> None:
+        """Cancel one consumed programme without deleting attempted work or refunding it."""
+        with self._write() as connection:
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO control_interruptions_v1"
+                " SELECT id, ?, 'control_interrupted' FROM control_programmes WHERE id=?",
+                (self._clock(), programme_id),
+            )
+            if not cursor.rowcount and not connection.execute(
+                "SELECT 1 FROM control_interruptions_v1 WHERE programme_id=?", (programme_id,),
+            ).fetchone():
+                raise ResearchError("control_programme_unregistered")
 
     def log_control_attempt(self, programme_id: str, scenario: str, index: int, seed: int) -> None:
         from research.controls import REPLICATIONS, ControlProgramme
@@ -646,17 +721,77 @@ class Registry:
             if (not 0 <= index < REPLICATIONS or not any(row.scenario_id == scenario for row in plan.scenarios)
                     or seed != seed_for(plan.seed, f"control-{scenario}", index)):
                 raise ResearchError("control_attempt_mismatch")
+            if connection.execute("SELECT 1 FROM control_interruptions_v1 WHERE programme_id=?",
+                                  (programme_id,)).fetchone():
+                raise ResearchError("control_programme_consumed")
+            position = next(i for i, row in enumerate(plan.scenarios) if row.scenario_id == scenario) * REPLICATIONS + index
+            attempted, = connection.execute("SELECT COUNT(*) FROM control_attempts WHERE programme_id=?",
+                                            (programme_id,)).fetchone()
+            completed, = connection.execute("SELECT COUNT(*) FROM control_results WHERE programme_id=?"
+                                             " AND detected IS NOT NULL", (programme_id,)).fetchone()
+            if position < attempted:
+                raise ResearchError("control_attempt_consumed")
+            if position != attempted or completed != attempted:
+                raise ResearchError("control_incomplete")
             outcome = connection.execute("INSERT OR IGNORE INTO control_attempts VALUES (?, ?, ?, ?, ?)",
                                          (programme_id, scenario, index, f"{seed:064x}", self._clock()))
             if not outcome.rowcount:
                 raise ResearchError("control_attempt_consumed")
 
-    def complete_control_attempt(self, programme_id: str, scenario: str, index: int, detected: bool | None) -> None:
+    def complete_control_attempt(
+        self, programme_id: str, scenario: str, index: int, detected: bool | None,
+        *, usage: ControlUsage | None = None, reason: str | None = None,
+    ) -> None:
+        from research.controls import ControlProgramme
+
+        over_budget = False
         with self._write() as connection:
+            saved = connection.execute("SELECT body FROM control_programmes WHERE id=?", (programme_id,)).fetchone()
+            if saved is None:
+                raise ResearchError("control_programme_unregistered")
+            current = connection.execute("SELECT 1 FROM control_attempts"
+                                         " WHERE programme_id=? AND scenario_id=? AND replication=?",
+                                         (programme_id, scenario, index)).fetchone()
+            if current is None:
+                raise ResearchError("control_attempt_mismatch")
+            plan = decode(ControlProgramme, saved[0])
+            budget = self._control_budget(connection, plan)
+            values = ((None,) * 6 if usage is None else (usage.engine_calls, usage.inference_calls, usage.fit_calls,
+                      usage.elapsed_ms, usage.peak_rss_bytes, usage.artifact_bytes))
+            if usage is None and detected is not None:
+                raise ResearchError("control_accounting_missing")
+            if usage is not None:
+                used = connection.execute(
+                    "SELECT COALESCE(SUM(engine_calls),0), COALESCE(SUM(inference_calls),0),"
+                    " COALESCE(SUM(fit_calls),0), COALESCE(SUM(elapsed_ms),0),"
+                    " COALESCE(MAX(peak_rss_bytes),0), COALESCE(SUM(artifact_bytes),0)"
+                    " FROM control_result_usage_v1 WHERE programme_id=?", (programme_id,),
+                ).fetchone()
+                assert used is not None
+                caps = (budget.engine_calls, budget.inference_calls, budget.fit_calls, budget.elapsed_ms,
+                        budget.peak_rss_bytes, budget.artifact_bytes)
+                if any(type(value) is not int or not 0 <= value < (1 << 63) for value in values):
+                    raise ResearchError("control_accounting_invalid")
+                aggregate = (used[0] + usage.engine_calls, used[1] + usage.inference_calls,
+                             used[2] + usage.fit_calls, used[3] + usage.elapsed_ms,
+                             max(used[4], usage.peak_rss_bytes), used[5] + usage.artifact_bytes)
+                over_budget = any(value > limit for value, limit in zip(aggregate, caps, strict=True))
+                if over_budget:
+                    detected, reason = None, "control_budget_exhausted"
+                elif detected is not None and (usage.engine_calls, usage.inference_calls, usage.fit_calls) != (
+                    plan.folds * 3 * 2, 1, 0,
+                ):
+                    detected, reason = None, "control_work_mismatch"
+            if detected is None and reason is None:
+                reason = "control_invalid"
             outcome = connection.execute("INSERT OR IGNORE INTO control_results VALUES (?, ?, ?, ?, ?)",
                                          (programme_id, scenario, index, detected, self._clock()))
             if not outcome.rowcount:
                 raise ResearchError("control_attempt_consumed")
+            connection.execute("INSERT INTO control_result_usage_v1 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                               (programme_id, scenario, index, *values, reason))
+        if over_budget:
+            raise ResearchError("control_budget_exhausted")
 
     def enroll_design(self, registration_id: str, body: bytes) -> None:
         from research.contracts import REGISTRATION_BYTES
@@ -711,8 +846,11 @@ class Registry:
 
     def record_release(
         self, run_id: str, registration_id: str, requester: str, path: str, projection: str, manifest_sha: str,
+        *, frozen_grant_sha: str | None = None,
     ) -> None:
         with self._write() as connection:
+            if frozen_grant_sha is not None:
+                self._check_frozen_clean(connection, frozen_grant_sha)
             connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
                                (run_id, registration_id, requester, path, projection))
             connection.execute("INSERT INTO release_manifest_pins_v1 VALUES (?, ?)", (run_id, manifest_sha))

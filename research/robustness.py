@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from math import ceil, fsum, isfinite, sqrt
@@ -162,8 +162,10 @@ def _fold_arrays(folds: Sequence[PairedFold], family: tuple[str, ...]) -> tuple[
     return tuple(arrays)
 
 
-def infer(folds: Sequence[PairedFold], spec: BootstrapSpec) -> Inference:
-    guard = WorkerGuard(INFERENCE_SECONDS, INFERENCE_RSS)
+def infer(
+    folds: Sequence[PairedFold], spec: BootstrapSpec, *, resource_check: Callable[[], None] | None = None,
+) -> Inference:
+    guard = WorkerGuard(INFERENCE_SECONDS, INFERENCE_RSS, aggregate=resource_check)
     guard.check()
     spec = BootstrapSpec.model_validate(spec)
     n = sum(len(item.rows) for item in folds)
