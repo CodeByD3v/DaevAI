@@ -52,3 +52,22 @@ passed, and the standard suite passed 1,055 tests with 24 PostgreSQL-only skips
 in 79.75 s. A separate retry-denial assertion reproduced the missing denial
 journal entry before the fix. These checks do not exercise the database exporter,
 physical shard admission, real permissions isolation or later-stage release gating.
+
+### Stage 2 verification
+
+At `a53e989e261bb7421ca97fbeef390d70e7aa8b8c` the focused standard checks
+passed 17 cases and skipped one opt-in database case. The PostgreSQL 18
+fixture passed on loopback at application head `d7e2b4f9a601`. It committed
+a later mark repair in a separate connection and observed the old mark
+in the enrolled read-only transaction, then the new mark in a new view.
+The synthetic tests cover byte equality, content/acquisition distinction,
+unauthorized reuse, corrupted bytes, an interrupted publication, and scoped
+recovery. The coverage fixture independently counts missing and unknown bars.
+
+The first full standard attempt stopped making progress after 792 results
+and was interrupted. Three nearby existing paper checks passed in isolation.
+The full retry used `python -B -m pytest -p no:cacheprovider -v -rs -o faulthandler_timeout=25`
+with the next-stage test file excluded. It passed 1,060 tests with 25
+PostgreSQL-only skips in 72.59 s. The database fixture uses a typed evidence
+relation created only in the disposable test database. Existing latest-row
+application tables cannot serve as an implicit as-of source.

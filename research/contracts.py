@@ -22,6 +22,7 @@ MAX_RECORDS = 4_000_000
 MAX_SHARD_BYTES = 16 << 20
 MAX_SHARD_RECORDS = 65_536
 MAX_RECORD_BYTES = 16 << 10
+MAX_ARM_CANDLES = 250_000
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
 Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -277,6 +278,26 @@ class Budget(Contract):
     evaluations: Count
 
 
+class Fold(Contract):
+    fold_id: Identifier
+    train: Span
+    validation: Span
+    calibration: Span | None = None
+
+
+class FoldDesign(Contract):
+    mode: Literal["expanding", "rolling"]
+    folds: Annotated[tuple[Fold, ...], Field(min_length=3, max_length=12)]
+    reuse_validation: bool
+    embargo_ms: Stamp
+    warmup_periods: Annotated[int, Field(ge=0, le=MAX_WARMUP)] = 0
+    candle_padding_periods: Count = 0
+    funding_padding_ms: Annotated[int, Field(ge=0, le=MAX_FUNDING_PADDING_MS)] = 0
+    decision_lag_ms: Annotated[int, Field(ge=0, lt=BAR_MS)] = 0
+    liquidation_source: Literal["trade", "mark"] = "mark"
+    timeout_negative: bool = False
+
+
 class Registration(Contract):
     schema_version: Literal["daevai.research.registration.v1"] = "daevai.research.registration.v1"
     registration_id: Identifier
@@ -297,6 +318,7 @@ class Registration(Contract):
     retry_limit: Count
     parent_sha256: Hash | None = None
     amendment_reason: Reason | None = None
+    folds: FoldDesign | None = None
 
     @model_validator(mode="after")
     def check_registration(self) -> Self:

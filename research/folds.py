@@ -1,0 +1,201 @@
+"""Chronological portfolio folds and conservative label membership."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from itertools import pairwise
+from math import isfinite
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, ValidationError, model_validator
+
+from research.contracts import (
+    BAR_MS,
+    MAX_ARM_CANDLES,
+    MAX_MARKETS,
+    MAX_RECORDS,
+    Contract,
+    Fold,
+    FoldDesign,
+    Hash,
+    Identifier,
+    Registration,
+    ResearchError,
+    Span,
+    Stamp,
+)
+
+Partition = Literal["train", "calibration", "validation"]
+
+
+class PlanningScope(Contract):
+    """Coordinator-supplied plan metadata. Does not load any outcomes."""
+
+    authorized: Span
+    markets: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=MAX_MARKETS)]
+    protected: Annotated[tuple[Span, ...], Field(max_length=256)]
+    adjudication_ms: Stamp | None = None
+
+    @model_validator(mode="after")
+    def check_scope(self) -> Self:
+        if len(set(self.markets)) != len(self.markets):
+            raise ValueError("duplicate markets")
+        if self.adjudication_ms is not None and not self.authorized.start <= self.adjudication_ms <= self.authorized.end:
+            raise ValueError("adjudication outside authorized time")
+        return self
+
+
+class FoldPlan(Contract):
+    registration_sha256: Hash
+    design: FoldDesign
+    scope: PlanningScope
+
+    @property
+    def folds(self) -> tuple[Fold, ...]:
+        return self.design.folds
+
+
+class IndexedLabel(Contract):
+    label_id: Identifier
+    symbol: Identifier
+    decision_ms: Stamp
+    execution_ms: Stamp | None
+    endpoint_ms: Stamp | None
+    available_ms: Stamp | None
+    outcome: Literal["resolved", "timeout", "ambiguous", "censored", "terminal", "unresolved"]
+    raw_outcome: Identifier | None = None
+    net_r: float | None = None
+
+    @model_validator(mode="after")
+    def check_finite(self) -> Self:
+        if self.net_r is not None and not isfinite(self.net_r):
+            raise ValueError("nonfinite label")
+        return self
+
+
+class Membership(Contract):
+    fold_id: Identifier
+    partition: Partition
+    label: IndexedLabel
+    reason: str | None = None
+
+
+def partitions(fold: Fold) -> tuple[tuple[Partition, Span], ...]:
+    calibration: tuple[tuple[Partition, Span], ...] = (
+        () if fold.calibration is None else (("calibration", fold.calibration),)
+    )
+    return (("train", fold.train), *calibration, ("validation", fold.validation))
+
+
+def arm_candles(markets: int, periods: int, *, warmup: int, padding: int, mark: bool) -> int:
+    if (type(markets) is not int or not 1 <= markets <= MAX_MARKETS
+            or any(type(value) is not int or value < 0 for value in (periods, warmup, padding))
+            or periods == 0 or type(mark) is not bool):
+        raise ResearchError("invalid_replay_size")
+    rows = markets * (periods + warmup + padding) * (2 if mark else 1)
+    if rows > MAX_ARM_CANDLES:
+        raise ResearchError("replay_candle_limit")
+    return rows
+
+
+def plan_folds(registration: Registration, metadata: PlanningScope) -> FoldPlan:
+    try:
+        record = Registration.model_validate(registration)
+        scope = PlanningScope.model_validate(metadata)
+    except ValidationError:
+        raise ResearchError("invalid_fold_plan") from None
+    design = record.folds
+    if (design is None or design.embargo_ms % BAR_MS
+            or len({fold.fold_id for fold in design.folds}) != len(design.folds)):
+        raise ResearchError("invalid_fold_plan")
+    for earlier, later in pairwise(design.folds):
+        if earlier.validation.end > later.validation.start or earlier.train.end >= later.train.end:
+            raise ResearchError("invalid_fold_plan")
+        if design.mode == "expanding":
+            valid = earlier.train.start == later.train.start
+        else:
+            valid = (earlier.train.start < later.train.start
+                     and earlier.train.end - earlier.train.start == later.train.end - later.train.start)
+        if not valid:
+            raise ResearchError("invalid_fold_plan")
+    for fold in design.folds:
+        phases = partitions(fold)
+        if any(left.end + design.embargo_ms > right.start for (_, left), (_, right) in pairwise(phases)):
+            raise ResearchError("invalid_fold_plan")
+        for _, phase in phases:
+            if phase.start % BAR_MS or phase.end % BAR_MS or phase.end > record.deadline_ms:
+                raise ResearchError("invalid_fold_plan")
+            _check_scope(scope, phase)
+        run = fold.validation
+        left = run.start - max(design.warmup_periods * BAR_MS, design.funding_padding_ms)
+        right = run.end + max(design.candle_padding_periods * BAR_MS, design.funding_padding_ms)
+        if left < 0 or right >= (1 << 63):
+            raise ResearchError("scope_denied")
+        _check_scope(scope, Span(start=left, end=right))
+        arm_candles(len(scope.markets), (run.end - run.start) // BAR_MS, warmup=design.warmup_periods,
+                    padding=design.candle_padding_periods, mark=design.liquidation_source == "mark")
+    return FoldPlan(registration_sha256=record.sha256, design=design, scope=scope)
+
+
+def _check_scope(scope: PlanningScope, span: Span) -> None:
+    if any(span.overlaps(protected) for protected in scope.protected):
+        raise ResearchError("protected_overlap")
+    if not scope.authorized.contains(span):
+        raise ResearchError("scope_denied")
+
+
+def _label_reason(
+    row: IndexedLabel, phase: Span, visibility_cutoff: int, embargoes: tuple[Span, ...], *,
+    timeout_negative: bool,
+) -> str | None:
+    if row.outcome != "resolved" and (row.outcome != "timeout" or not timeout_negative):
+        return f"label_{row.outcome}"
+    start, end, available = row.execution_ms, row.endpoint_ms, row.available_ms
+    if start is None or end is None or available is None:
+        return "label_unproved"
+    if not row.decision_ms <= start < end <= available:
+        return "label_invalid_clock"
+    if end > phase.end:
+        return "label_purged"
+    footprint = Span(start=row.decision_ms, end=end)
+    if any(footprint.overlaps(embargo) for embargo in embargoes):
+        return "label_embargoed"
+    if available > visibility_cutoff:
+        return "label_unavailable_at_cutoff"
+    return None
+
+
+def admit_labels(plan: FoldPlan, indexed_labels: Iterable[IndexedLabel]) -> Iterator[Membership]:
+    """Emit membership one label at a time; only admitted values may feed fits."""
+    current: tuple[int, str, str] | None = None
+    allowed = frozenset(plan.scope.markets)
+    embargo: dict[str, tuple[Span, ...]] = {}
+    previous: list[Span] = []
+    for fold in plan.folds:
+        embargo[fold.fold_id] = tuple(previous)
+        if not plan.design.reuse_validation:
+            previous.append(fold.validation)
+        if plan.design.embargo_ms:
+            previous.append(Span(start=fold.validation.end, end=fold.validation.end + plan.design.embargo_ms))
+    for count, label in enumerate(indexed_labels, 1):
+        if count > MAX_RECORDS:
+            raise ResearchError("label_row_limit")
+        row = IndexedLabel.model_validate(label)
+        key = row.decision_ms, row.symbol, row.label_id
+        if (row.symbol not in allowed or row.decision_ms % BAR_MS != plan.design.decision_lag_ms
+                or not plan.scope.authorized.start <= row.decision_ms < plan.scope.authorized.end
+                or any(item.start <= row.decision_ms < item.end for item in plan.scope.protected)):
+            raise ResearchError("label_outside_scope")
+        if current is not None and key <= current:
+            raise ResearchError("label_order")
+        current = key
+        for fold in plan.folds:
+            for partition, phase in partitions(fold):
+                if not phase.start <= row.decision_ms < phase.end:
+                    continue
+                cutoff = phase.end
+                if partition == "validation" and plan.scope.adjudication_ms is not None:
+                    cutoff = plan.scope.adjudication_ms
+                reason = _label_reason(row, phase, cutoff, embargo[fold.fold_id] if partition != "validation" else (),
+                                       timeout_negative=plan.design.timeout_negative)
+                yield Membership(fold_id=fold.fold_id, partition=partition, label=row, reason=reason)
