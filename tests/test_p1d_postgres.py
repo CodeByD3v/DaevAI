@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from research.access import authorize
@@ -124,6 +125,21 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
             assert await reader.transaction_read_only() is True
         async with source.open(lease) as reader:
             assert [row.payload[3] async for row in reader.rows(windows[1])] == [102]
+        async with source.open(lease) as reader:
+            with pytest.raises(DBAPIError) as write_error:
+                await reader._connection.execute(text("UPDATE research_evidence_v1 SET record_id='unexpected'"))
+            assert getattr(write_error.value.orig, "sqlstate", None) == "25006"
+        async with engine.begin() as writer:
+            await writer.execute(text("LOCK TABLE research_evidence_v1 IN ACCESS EXCLUSIVE MODE"))
+            with pytest.raises(ResearchError, match="statement_timeout"):
+                async with source.open(lease) as reader:
+                    assert await reader._connection.scalar(text("SHOW statement_timeout")) == "30s"
+                    # Use a short deadline for the deliberate concurrent lock in this test.
+                    await reader._connection.execute(text("SET LOCAL statement_timeout = '25ms'"))
+                    async for _row in reader.rows(windows[0]):
+                        pytest.fail("lock-blocked query returned an input row")
+        async with source.open(lease) as reader:
+            assert [row.record_id async for row in reader.rows(windows[0])] == ["t"]
         forged_name = "daevai_p1d_configured_only"
         routed = create_async_engine(url.set(database=forged_name), connect_args={"database": url.database})
         try:
