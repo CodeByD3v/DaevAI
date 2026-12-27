@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from backtest.models import BacktestConfig
+from features.registry import FeatureProfile
 from research.access import ReadLease, authorize
 from research.contracts import (
     BAR_MS,
@@ -23,7 +24,7 @@ from research.contracts import (
 )
 from research.datasets import DatasetStore, SourceRow
 from research.registry import Registry
-from research.replay import execution_projection
+from research.replay import execution_projection, snapshot_decisions
 
 W = BAR_MS
 
@@ -102,6 +103,9 @@ async def test_cross_segment_candle_has_one_execution_version_and_coherent_cover
                                      adjudication_ms=2 * W + 1, warmup_start_ms=0)
         assert [bar.close for bar in earlier.trade["AAA"]] == [101, 101]
         assert [bar.close for bar in later.trade["AAA"]] == [102, 101]
+        sealed, = snapshot_decisions(snapshot, events, warmup_start_ms=0, funding_start_ms=0,
+                                     profile=FeatureProfile("causal", ()), private_root=tmp_path)
+        assert sealed.candle is not None and sealed.candle.bar.close == 101
         embedded = snapshot.coverage()
         assert isinstance(embedded, dict)
         assert [item["totals"] for item in embedded["candle_coverage"]] == [{"verified_complete": 2}]
