@@ -1,6 +1,6 @@
 # 10 — Master Task Board & Execution Sequence
 
-Single consolidated execution plan ordering every `TASK-*` ID from [01](./01_COMPUTE_AND_STORAGE_REALITY.md)–[09](./09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md) into **Waves 0–5**, respecting dependencies, risk reduction, and hardware capacity.
+Single consolidated execution plan ordering every `TASK-*` ID from [01](./01_COMPUTE_AND_STORAGE_REALITY.md)–[09](./09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md) and [11](./11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md) into **Waves 0–5**, respecting dependencies, risk reduction, and hardware capacity.
 
 ---
 
@@ -71,6 +71,7 @@ flowchart LR
 | `TASK-PPR-06` | Paper gap liquidation fill, durable pending orders, parity harness (`F10`/`F11`) | `P2-Med` | `LOCAL-CPU` | M | `PPR-03`, `BKT-06` |
 | `TASK-BKT-05` | Tiered `(MMR, cum)`, dynamic funding-adjusted `liq_price`, isolated equity | `P1-High` | `LOCAL-CPU` | M | `BIN-01`, `BIN-03`, `BIN-04` |
 | `TASK-BKT-06` | Optional `tick_size`/`lot_size` rounding + CLI strategy registry | `P2-Med` | `LOCAL-CPU` | S–M | — |
+| `TASK-REF-01` | Total-loss-budget sizing (fees + slippage pre-quantity) | `P1-High` | `LOCAL-CPU` | S | `RSK-01` |
 
 **Wave 1 Exit Criteria:** Backtest & paper match Binance clearance fees (1.25%+), pass partial-close liquidation test, pass atomic crash-injection test, pass parity harness, and publish corrected full-universe `F06` mark-mode v3 baseline.
 
@@ -88,6 +89,7 @@ flowchart LR
 | `TASK-BKT-08` | Fast vectorized screening engine over Parquet (< 1 s for 519×1 yr 4h) | `P1-High` | `LOCAL-CPU` | L | `CMP-03`, `BKT-04` |
 | `TASK-BKT-07` | Coverage-relaxation survivorship sensitivity + `BACKTESTING.md` reconciliation | `P2-Med` | `LOCAL-CPU` | S | `BIN-05` |
 | `TASK-BKT-09` | 120-bar warmup recommendation + explicit `DELISTED` exit reason | `P2-Med` | `LOCAL-CPU` | S | `BIN-05` |
+| `TASK-REF-03` | 1m stop-vs-target ambiguity verifier + duplicate-session truncation | `P2-Med` | `LOCAL-CPU` | S–M | `CMP-03` |
 | `TASK-ML-06` | Official Binance announcements watcher (`ROADMAP.md` Gap 10) | `P2-Med` | `AWS`/`LOCAL-CPU` | S–M | — |
 
 **Wave 2 Exit Criteria:** Entire 519-symbol × 1 yr `4h`+`1h` dataset lives locally in compressed Parquet (< 5 GB); feature build < 3 s; screening backtest < 1 s; zero more `R03-*` churn on `P1-C`.
@@ -100,6 +102,8 @@ flowchart LR
 | `TASK-STA-01` | Power/MDE simulation across `15m`/`1h`/`4h` + **freeze `doc 12`** | `P1-High` | `LOCAL-CPU` | M | `CMP-03`, `BIN-05` |
 | `TASK-STA-04` | Hard-enforce `development_end_ms` holdout guard + `signed_risk` fix | `P1-High` | `LOCAL-CPU` | S | `CMP-03`, `STA-01` |
 | `TASK-STA-02` | Build `analytics/validation.py` (Purged K-Fold, CPCV, SPA/RC, Politis–White bootstrap, `N_eff`, placebo) | `P1-High` | `LOCAL-CPU` | M | `CMP-03`, `CMP-06` |
+| `TASK-REF-06` | Add RAS/PBO/FDR, HAC-SE IC, no-trade-level-Sharpe guard & perp-funding parity vectors | `P1-High` | `LOCAL-CPU` | M | `STA-02` |
+| `TASK-REF-05` | Append-only DuckDB trade/skipped-setup journal & feature-key parity test | `P2-Med` | `LOCAL-CPU` | S–M | `CMP-03`, `ML-02` |
 | `TASK-STA-03` | Lean vol/risk/tail estimators (EWMA, HAR-RV, Ledoit–Wolf, ES, ADF/KPSS/Hill) | `P2-Med` | `LOCAL-CPU` | M | `STA-02` |
 | `TASK-STA-05` | Run `E00`–`E02` baselines (EMA, single-factor, Donchian, regime trend, CS mom) | `P2-Med` | `LOCAL-CPU` | M | `BKT-08`, `STA-01`, `STA-02` |
 | `TASK-ML-03` | Multi-outcome barrier labeler (`TP`/`SL`/`timeout`/`liq`) + sample uniqueness weights | `P1-High` | `LOCAL-CPU` | M | `ML-02`, `BKT-04`, `STA-04` |
@@ -117,6 +121,9 @@ flowchart LR
 | `TASK-RSK-04` | Gross/net notional, aggregate stop-risk, BTC-beta / correlation-cluster caps | `P1-High` | `LOCAL-CPU` | M | `RSK-02`, `STA-03` |
 | `TASK-RSK-05` | Real per-symbol `exchangeInfo` & leverage-bracket filter enforcement | `P2-Med` | `LOCAL-CPU` | M | `BIN-01`, `BIN-03`, `INF-18` |
 | `TASK-RSK-06` | Independent degraded-state kill switch + Phase 6 security checklist | `P1-High` | `LOCAL-CPU`+`AWS` | M | `PPR-03`, `RSK-03` |
+| `TASK-REF-02` | Hash-chained non-backfilling shadow journal & hard-coded `live_admitted=False` | `P1-High` | `LOCAL-CPU` | M | `PPR-03`, `RSK-06` |
+| `TASK-REF-04` | Paper counterparty-quote/spread-blowout/missed-fill guards & one-way risk halving | `P2-Med` | `LOCAL-CPU` | M | `PPR-07`, `RSK-03` |
+| `TASK-REF-07` | Supply-chain & indirect prompt-injection opsec policy (`trusted=True` / no untrusted bots) | `P2-Med` | `DOCS`+`LOCAL-CPU` | S | `RSK-06` |
 | `TASK-ML-05` | Conditional `E05` LightGBM (+ competing-risks / `E06` ranker) | `P2-Med` | `LOCAL-CPU` | M–L | `ML-04` (if justified) |
 | `TASK-CMP-05` | Right-size AWS collector host (`t4g.small` vs `t4g.medium`) | `P2-Med` | `AWS` | S | `INF-16`, `INF-17` |
 | `TASK-PPR-07` | Optional lightweight sampled `bookTicker` BBO logging (top 20–30 syms) | `P3-Low` | `AWS` | S–M | `INF-16` |
@@ -137,6 +144,7 @@ flowchart LR
 | `TASK-DOC-03` | Regenerate `DATABASE.mmd` (15 tables) & update `ARCHITECTURE.md` | `P2-Med` | `DOCS` | S |
 | `TASK-DOC-04` | Reconcile `MEMORY.md`, `DESIGN.md` & `docs/engineering/01–13` status headers | `P3-Low` | `DOCS` | S–M |
 | `TASK-DOC-05` | Clean up `FRONTEND.md` & `DESKTOP.md` (scrub hardcoded EC2 IP, `VITE_MOCK`, F3–F7) | `P2-Med` | `DOCS` | S |
+| `TASK-REF-08` | Deferred `ccxt`, `NautilusTrader` & `FinRL-X` build-vs-adopt memo (post-Wave-3) | `P3-Low` | `DOCS` | S |
 
 ---
 

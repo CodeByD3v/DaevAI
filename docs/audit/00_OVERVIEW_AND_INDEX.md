@@ -25,7 +25,7 @@ DaevAI has unusually strong engineering discipline for provenance, determinism, 
 - **`docs/engineering/evidence/` (6 markdown files read in full + JSON/TXT summaries):** all `.md` reports, `p1a_final_phase_profile.json`, `p1a_replay_benchmark.json`, `p1a_followup_benchmark.json`, `p1b_high_churn.json`, `p1b_review_high_churn.json`, `p1b_review_benchmark_matrix.json`, `p1c_r03_paired_compute.json`, `p1c_r03f_resource_matrix.json`, `phase41_review3_benchmark.json`, and `p1c_r03*_verification.txt` / `reproduction.txt`.
 - **Active source code:** `main.py`, `requirements.txt`, `docker-compose.yml`, `backtest/`, `paper/`, `features/`, `portfolio/`, `risk/`, `strategy/`, `execution/`, `shared/`, `core/`, `market/`, `storage/` (+ migrations), `tools/`, `deploy/`, `web/` (including uncommitted working-tree diff summary), empty placeholder check (`analytics/`, `dashboard/`, `models/`), and `tests/` coverage inventory.
 - **Not modified / not inspected:** `.env` was never read; no secrets were inspected or printed; no tests or migrations were executed; uncommitted `web/` edits were left untouched and excluded from this PR.
-- **External verification (read-only browser check, 2026-12-27):** Official Binance USDⓈ-M Futures docs at `https://developers.binance.com` and `https://www.binance.com`.
+- **External verification (read-only browser check, 2026-12-27):** Official Binance USDⓈ-M Futures docs at `https://developers.binance.com` and `https://www.binance.com`, plus 22 user-submitted X/GitHub/platform URLs (and nested links), the `Scifi-ally/Mimir` audit (`4e30eb02`), and the 2026-12-22 DaevAI Master Handoff snapshot — see [11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md](./11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md).
 
 ### 2.2 Evidence Tags
 Every claim across `docs/audit/` carries one or more evidence tags:
@@ -71,6 +71,7 @@ Every claim across `docs/audit/` carries one or more evidence tags:
 | [08_RISK_PORTFOLIO_AND_SAFETY_TASKS.md](./08_RISK_PORTFOLIO_AND_SAFETY_TASKS.md) | `TASK-RSK-*` | `portfolio/ledger.py` bug, `risk/engine.py`, Phase 5 portfolio limits, `exchangeInfo` filters, kill switch, security |
 | [09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md](./09_DOCUMENTATION_RECONCILIATION_AND_CLEANUP.md) | `TASK-DOC-*` | Full ledger of ~20 cross-doc contradictions, stale status tables, and canonical source-of-truth rules |
 | [10_MASTER_TASK_BOARD_AND_EXECUTION_SEQUENCE.md](./10_MASTER_TASK_BOARD_AND_EXECUTION_SEQUENCE.md) | Master Board | All `TASK-*` IDs ordered into Waves 0–5 with critical path, dependencies, effort, and "Do NOT Build Yet" list |
+| [11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md](./11_EXTERNAL_REFERENCES_AND_MIMIR_BENCHMARK.md) | `TASK-REF-*` | Audit of 22 external URLs (+ nested links), `Scifi-ally/Mimir` benchmark, 2026-12-22 handoff reconciliation |
 
 ---
 

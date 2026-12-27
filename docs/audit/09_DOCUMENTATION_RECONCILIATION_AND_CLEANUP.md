@@ -28,6 +28,7 @@ Every cross-document contradiction, stale status table, and outdated parameter d
 | 18 | News/sentiment free API ambiguity | `API_KEYS.md` lists free CryptoPanic/Reddit/RSS vs `MODELING.md §7.1` ("No ... news or social API") | Clarify: official Binance announcements first; social/news deferred to optional `E07` | `TASK-DOC-04` |
 | 19 | `account_id` vs `portfolio_id` & SQL timeouts | `03`/`04` (`account_id`) vs `06` (`portfolio_id`); `01` (`5s`) vs `03` (`10s`) vs `P1-A` (`30s`) | Standardize on `account_id` and document timeout per workload class | `TASK-DOC-04` |
 | 20 | `P1A_ACCEPTANCE.md:163` stray `+` & stale `05`/`06` prompts | Stray diff `+` in markdown table; `05` L124 says "Read all five documents"; `06` omits `07`–`13` from ref list; `13` L68 notes P0-C 716 count quirk | Minor cleanup pass | `TASK-DOC-04` |
+| 21 | `P1C_CAUSAL_FEATURE_ENGINEERING_ACCEPTANCE.md:3` stale PR #25 status | Says *"Draft PR #25 contains the implementation and R01–R05 follow-up. P1-C remains open pending final independent review."* | `main` is `8032473` (PR #25 merged, incl. `R03-A`–`R03-F`); update header to merged status while preserving historical review record | `TASK-DOC-04` |
 
 *(Also clean up local untracked artifacts note: `daevai.tgz`, `daevai.log`, `web/*.log` are gitignored — periodically prune locally.)*
 
