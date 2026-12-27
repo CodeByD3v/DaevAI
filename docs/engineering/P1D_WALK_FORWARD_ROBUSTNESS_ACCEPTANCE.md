@@ -45,3 +45,10 @@ on Windows, CPython 3.11.9, with `python -B -m pytest -p no:cacheprovider -q -rs
 The newly authored `tests/test_p1d_access.py` and `tests/test_p1d_registry.py` were run
 with the same pytest options before adding the `research` package. Both failed
 collection with `ModuleNotFoundError: No module named 'research'` (exit 2).
+
+`73719c969d58587f359724b41c25f4dcd107b32e` adds the coordinator foundation.
+The focused access and registry run passed 12 tests in 0.88 s, scoped Ruff and MyPy
+passed, and the standard suite passed 1,055 tests with 24 PostgreSQL-only skips
+in 79.75 s. A separate retry-denial assertion reproduced the missing denial
+journal entry before the fix. These checks do not exercise the database exporter,
+physical shard admission, real permissions isolation or later-stage release gating.

@@ -1,0 +1,77 @@
+"""Opt-in extraction checks against an explicit disposable PostgreSQL URL."""
+
+import os
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from research.access import authorize
+from research.contracts import (
+    BAR_MS,
+    ActivePolicy,
+    DatabaseIdentity,
+    ReadPlan,
+    ReadWindow,
+    ScopeGrant,
+    SourceIdentity,
+    Span,
+)
+from research.postgres import PostgresSource
+
+W = BAR_MS
+
+
+@pytest.mark.asyncio
+async def test_repair_between_family_queries_is_one_read_only_view() -> None:
+    if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
+        pytest.skip("opt-in disposable PostgreSQL snapshot transaction test")
+    url = make_url(os.environ["DATABASE_URL"])
+    if url.host != "127.0.0.1" or not (url.database or "").startswith("daevai_p1d_"):
+        pytest.skip("requires a disposable loopback database explicitly named for P1-D")
+    engine = create_async_engine(url)
+    span = Span(start=0, end=2 * W)
+    windows = tuple(ReadWindow(family=family, event=span, evidence=span) for family in ("trade", "mark"))
+    identity = SourceIdentity(name="disposable", network="testnet", venue="synthetic",
+                              database=DatabaseIdentity(database=url.database, host=url.host, port=url.port))
+    grant = ScopeGrant(grant_id="database", requester="tester", purpose="synthetic", source=identity,
+                       operations=("snapshot",), markets=("AAA",), evaluation=span, windows=windows,
+                       closed_through_ms=2 * W, development_end_ms=2 * W, valid_until_ms=3 * W)
+    policy = ActivePolicy(requester="tester", grants=(grant,), protected=())
+    plan = ReadPlan(grant_id=grant.grant_id, grant_sha256=grant.sha256, requester="tester", source=identity,
+                    purpose="synthetic", markets=("AAA",), evaluation=span, windows=windows)
+    lease = authorize(plan, lambda: policy, "snapshot", clock=lambda: W)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text("""
+                CREATE TABLE research_evidence_v1 (
+                    family text, symbol text, event_ms bigint, kind text, record_id text,
+                    venue text, network text, source text,
+                    observed_ms bigint, received_ms bigint, available_ms bigint, availability_ref text, payload jsonb
+                )
+            """))
+            await connection.execute(text("""
+                INSERT INTO research_evidence_v1 VALUES
+                    ('trade','AAA',0,'candle','t','synthetic','testnet','disposable',14400000,14400000,14400000,
+                     'visible','[100,103,99,101,2,200,null,null,1,"COMPLETE",1,1,"fixture",false,null,null]'),
+                    ('mark','AAA',0,'candle','m','synthetic','testnet','disposable',14400000,14400000,14400000,
+                     'visible','[100,103,99,101,"native",null,null]'),
+                    ('trade','AAA',14400000,'candle','protected','synthetic','testnet','disposable',28800000,28800000,
+                     28800000,'visible','null')
+            """))
+        source = PostgresSource(engine, identity, source_revision="fixture", schema_revision="fixture")
+        async with source.open(lease) as reader:
+            assert [row.record_id async for row in reader.rows(windows[0])] == ["t"]
+            async with engine.begin() as writer:
+                await writer.execute(text("""
+                    UPDATE research_evidence_v1 SET payload='[100,103,99,102,"native",null,null]' WHERE record_id='m'
+                """))
+            assert [row.payload[3] async for row in reader.rows(windows[1])] == [101]
+            assert await reader.transaction_read_only() is True
+        async with source.open(lease) as reader:
+            assert [row.payload[3] async for row in reader.rows(windows[1])] == [102]
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(text("DROP TABLE IF EXISTS research_evidence_v1"))
+        await engine.dispose()

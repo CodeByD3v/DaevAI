@@ -17,6 +17,11 @@ MAX_WARMUP = 256
 MAX_FUNDING_PADDING_MS = 7 * DAY_MS
 REGISTRATION_BYTES = 1 << 20
 MAX_MANIFEST_BYTES = 8 << 20
+MAX_SNAPSHOT_BYTES = 1 << 30
+MAX_RECORDS = 4_000_000
+MAX_SHARD_BYTES = 16 << 20
+MAX_SHARD_RECORDS = 65_536
+MAX_RECORD_BYTES = 16 << 10
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
 Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -119,6 +124,73 @@ class SnapshotRef(Contract):
     acquisition_id: Identifier
     content_id: Hash
     manifest_sha256: Hash
+
+
+class Shard(Contract):
+    name: Annotated[str, Field(pattern=r"^shard-[0-9]{6}\.jsonl$")]
+    segment: Count
+    bucket: Count
+    part: Count
+    window: ReadWindow
+    rows: Annotated[int, Field(gt=0, le=MAX_SHARD_RECORDS)]
+    size: Annotated[int, Field(gt=0, le=MAX_SHARD_BYTES)]
+    low_event_ms: Stamp
+    high_event_ms: Stamp
+    sha256_hex: Hash
+
+    @model_validator(mode="after")
+    def check_bounds(self) -> Self:
+        if not self.window.event.start <= self.low_event_ms <= self.high_event_ms < self.window.event.end:
+            raise ValueError("inconsistent shard bounds")
+        return self
+
+
+class FamilyDictionary(Contract):
+    family: Family
+    version: Literal[1] = 1
+    kinds: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=16)]
+
+
+class SnapshotManifest(Contract):
+    byte_limit: ClassVar[int] = MAX_MANIFEST_BYTES
+    schema_version: Literal["daevai.research.snapshot.v1"] = "daevai.research.snapshot.v1"
+    codec: Literal["canonical-json-lines.v1"] = "canonical-json-lines.v1"
+    acquisition_id: Identifier
+    content_id: Hash
+    source: SourceIdentity
+    source_revision: Identifier
+    schema_revision: Identifier
+    runtime: str
+    purpose: Purpose
+    evaluation: Span
+    closed_through_ms: Stamp
+    markets: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=MAX_MARKETS)]
+    windows: Annotated[tuple[ReadWindow, ...], Field(min_length=1, max_length=256)]
+    families: tuple[FamilyDictionary, ...]
+    shards: tuple[Shard, ...]
+    started_ms: Stamp
+    finished_ms: Stamp
+    grant_sha256: Hash
+    plan_sha256: Hash
+    audit_id: Identifier
+    coverage_sha256: Hash
+    coverage_bytes: Stamp
+    parent: SnapshotRef | None = None
+
+    @property
+    def reference(self) -> SnapshotRef:
+        return SnapshotRef(acquisition_id=self.acquisition_id, content_id=self.content_id, manifest_sha256=self.sha256)
+
+    def computed_content_id(self) -> str:
+        body = self.model_dump(mode="json", include={
+            "codec", "purpose", "source_revision", "schema_revision", "evaluation", "closed_through_ms",
+            "markets", "windows", "families",
+        })
+        # Storage routing and transport identity are not normalized source identity.
+        body["schema_version"] = "daevai.research.content.v1"
+        body["source"] = self.source.model_dump(mode="json", include={"name", "venue", "network"})
+        body["shards"] = [shard.model_dump(mode="json", exclude={"name"}) for shard in self.shards]
+        return digest(canonical_json(body))
 
 
 class ScopeGrant(Contract):

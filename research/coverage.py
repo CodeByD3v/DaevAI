@@ -1,0 +1,175 @@
+"""Bounded historical coverage computed from the retained extraction view."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+from itertools import groupby
+from typing import TYPE_CHECKING
+
+from research.contracts import BAR_MS, Family, ReadWindow, ResearchError
+from research.manifest import canonical_json, digest
+
+if TYPE_CHECKING:
+    from research.datasets import SourceRow
+
+MAX_INTERVALS = 250_000
+
+
+@dataclass(slots=True)
+class _Interval:
+    start_ms: int
+    end_ms: int
+    state: str
+    count: int
+    proof: str
+
+
+class _CandleCoverage:
+    def __init__(self, window: ReadWindow, life: tuple[int, int] | None) -> None:
+        self.window = window
+        self.life = life
+        self.next_ms = window.event.start
+        self.intervals: list[_Interval] = []
+
+    def append(self, start: int, end: int, state: str, proof: str = "") -> None:
+        if start >= end:
+            return
+        count = (end - start) // BAR_MS
+        if self.intervals and self.intervals[-1].state == state and self.intervals[-1].end_ms == start:
+            item = self.intervals[-1]
+            item.end_ms = end
+            item.count += count
+            if proof:
+                item.proof = digest(canonical_json((item.proof, proof)))
+        else:
+            self.intervals.append(_Interval(start, end, state, count, proof))
+
+    def gap(self, stop: int) -> None:
+        if self.life is None:
+            self.append(self.next_ms, stop, "unknown_boundary")
+        else:
+            first, last = self.life
+            self.append(self.next_ms, min(stop, first), "out_of_lifetime")
+            self.append(max(self.next_ms, first), min(stop, last), "missing")
+            self.append(max(self.next_ms, last), stop, "out_of_lifetime")
+        self.next_ms = stop
+
+    def add(self, opened: int, versions: tuple[SourceRow, ...]) -> None:
+        self.gap(opened)
+        if self.life is None:
+            state = "unknown_boundary"
+        elif not self.life[0] <= opened < self.life[1]:
+            state = "out_of_lifetime"
+        else:
+            state = self._state(versions)
+        proof = digest(canonical_json(tuple(item.record_id for item in versions)))
+        self.append(opened, opened + BAR_MS, state, proof)
+        self.next_ms = opened + BAR_MS
+
+    def _state(self, versions: tuple[SourceRow, ...]) -> str:
+        selected = _selected(versions)
+        if selected is None:
+            return "conflict"
+        try:
+            opened, high, low, close = (float(str(value)) for value in selected.payload[:4])
+        except (ValueError, OverflowError):
+            return "incomplete"
+        if not (0 < low <= min(opened, close) <= max(opened, close) <= high < float("inf")):
+            return "incomplete"
+        if self.window.family == "mark":
+            return "verified_complete" if selected.payload[4] == "native" else "unknown_quality"
+        quality = selected.payload[9]
+        if quality == "COMPLETE" and selected.payload[12] not in ("unknown", "UNKNOWN", None):
+            return "verified_complete"
+        return "incomplete" if quality == "INCOMPLETE" else "unknown_quality"
+
+    def finish(self) -> dict[str, object]:
+        self.gap(self.window.event.end)
+        totals = Counter[str]()
+        for item in self.intervals:
+            totals[item.state] += item.count
+        expected = None if self.life is None else sum(totals.values()) - totals["out_of_lifetime"]
+        return {"expected": expected, "totals": dict(totals), "intervals": [asdict(item) for item in self.intervals]}
+
+
+def _selected(versions: tuple[SourceRow, ...]) -> SourceRow | None:
+    if len(versions) == 1:
+        return versions[0]
+    parents = {item.payload[-2] for item in versions if item.payload[-2] is not None}
+    ids = {item.record_id for item in versions}
+    terminal = [item for item in versions if item.record_id not in parents]
+    if len(ids) != len(versions) or len(terminal) != 1 or not parents.issubset(ids):
+        return None
+    by_id = {item.record_id: item for item in versions}
+    parent = terminal[0].payload[-2]
+    for _ in range(len(versions) - 1):
+        if not isinstance(parent, str) or parent not in by_id:
+            return None
+        parent = by_id[parent].payload[-2]
+    return terminal[0] if parent is None else None
+
+
+class CoverageBuilder:
+    """Consume source rows in canonical window order without retaining history."""
+
+    def __init__(self, markets: tuple[str, ...]) -> None:
+        self.markets = markets
+        self.lifetimes: dict[str, tuple[int, int] | None] = {}
+        self.reports: list[dict[str, object]] = []
+        self.seen: Counter[Family] = Counter()
+        self.funding: Counter[str] = Counter()
+        self.interval_count = 0
+
+    def add_lifetime(self, row: SourceRow) -> None:
+        first, last = row.payload[:2]
+        life = None
+        if (type(first) is int and type(last) is int and 0 <= first < last and row.available_ms is not None):
+            life = ((first + BAR_MS - 1) // BAR_MS * BAR_MS, last // BAR_MS * BAR_MS)
+        if row.symbol in self.lifetimes and self.lifetimes[row.symbol] != life:
+            self.lifetimes[row.symbol] = None
+        else:
+            self.lifetimes[row.symbol] = life
+
+    def scan(self, window: ReadWindow, rows: Iterable[SourceRow]) -> None:
+        trackers = {market: _CandleCoverage(window, self.lifetimes.get(market)) for market in self.markets}
+        for (opened, market), items in groupby(rows, key=lambda row: (row.event_ms, row.symbol)):
+            versions: list[SourceRow] = []
+            overflow = False
+            for row in items:
+                self.seen[row.family] += 1
+                if row.family == "lifetime":
+                    self.add_lifetime(row)
+                elif row.family == "funding":
+                    self.funding[row.kind] += 1
+                    if row.kind == "regular":
+                        self.funding["estimated_price" if row.payload[2] == "estimated" else "reported_price"] += 1
+                elif row.family in ("trade", "mark"):
+                    if len(versions) < 5:
+                        versions.append(row)
+                    else:
+                        overflow = True
+            if versions:
+                tracker = trackers[market]
+                before = len(tracker.intervals)
+                tracker.gap(opened)
+                if overflow or len(versions) == 5:
+                    tracker.append(opened, opened + BAR_MS, "conflict")
+                    tracker.next_ms = opened + BAR_MS
+                else:
+                    tracker.add(opened, tuple(versions))
+                self.interval_count += len(tracker.intervals) - before
+                if self.interval_count > MAX_INTERVALS:
+                    raise ResearchError("coverage_interval_limit")
+        if window.family in ("trade", "mark"):
+            for market, tracker in trackers.items():
+                before = len(tracker.intervals)
+                self.reports.append({"market": market, "window": window.model_dump(mode="json"), **tracker.finish()})
+                self.interval_count += len(tracker.intervals) - before
+                if self.interval_count > MAX_INTERVALS:
+                    raise ResearchError("coverage_interval_limit")
+
+    def report(self) -> dict[str, object]:
+        return {"schema_version": "daevai.research.coverage.v1", "candle_coverage": self.reports,
+                "records": dict(self.seen), "funding_evidence": dict(self.funding)}

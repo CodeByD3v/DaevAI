@@ -11,11 +11,14 @@ from uuid import uuid4
 
 from research.access import ReadLease, _FrozenRead, utc_ms
 from research.contracts import (
+    MAX_SNAPSHOT_BYTES,
     AccessEvent,
     Freeze,
     Outcome,
+    ReadPlan,
     Registration,
     ResearchError,
+    SnapshotRef,
     TrialEvent,
     TrialPlan,
 )
@@ -70,6 +73,26 @@ CREATE TABLE IF NOT EXISTS access_events (
     body BLOB NOT NULL,
     audit BLOB
 );
+CREATE TABLE IF NOT EXISTS acquisitions (
+    id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    grant_sha TEXT NOT NULL,
+    plan_sha TEXT NOT NULL,
+    plan BLOB NOT NULL,
+    reserved_bytes INTEGER NOT NULL,
+    UNIQUE (root_id, destination)
+);
+CREATE TABLE IF NOT EXISTS acquisition_events (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL REFERENCES acquisitions(id),
+    state TEXT NOT NULL,
+    content_id TEXT,
+    manifest_sha TEXT,
+    actual_bytes INTEGER,
+    utc_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS acquisition_history ON acquisition_events(id, sequence);
 """
 
 
@@ -318,3 +341,115 @@ class Registry:
             return tuple(decode(AccessEvent, body) for body, in connection.execute(
                 "SELECT body FROM access_events WHERE freeze_id=? ORDER BY sequence", (freeze_id,),
             ))
+
+    def reserve_acquisition(
+        self, lease: ReadLease, root_id: str, destination: str, quota_bytes: int,
+    ) -> tuple[str, int]:
+        lease.require_payload()
+        if lease.operation != "snapshot" or lease.grant.source.retained_root != root_id:
+            raise ResearchError("scope_denied")
+        acquisition = uuid4().hex
+        with self._write() as connection:
+            current = connection.execute(
+                "SELECT e.state, e.actual_bytes FROM acquisitions a JOIN acquisition_events e ON"
+                " e.sequence=(SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id) WHERE a.root_id=?",
+                (root_id,),
+            ).fetchall()
+            if any(state in ("STARTED", "PREPARED") for state, _ in current):
+                raise ResearchError("acquisition_in_progress")
+            retained = sum(size for state, size in current if state == "PUBLISHED")
+            available = min(MAX_SNAPSHOT_BYTES, quota_bytes - retained)
+            if available <= 0:
+                raise ResearchError("snapshot_quota")
+            if connection.execute("SELECT 1 FROM acquisitions WHERE root_id=? AND destination=?",
+                                  (root_id, destination)).fetchone():
+                raise ResearchError("destination_reserved")
+            connection.execute("INSERT INTO acquisitions VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                acquisition, root_id, destination, lease.grant.sha256, lease.plan.sha256,
+                lease.plan.canonical_bytes, available,
+            ))
+            connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'STARTED', NULL, NULL, NULL, ?)",
+                               (acquisition, self._clock()))
+        return acquisition, available
+
+    @staticmethod
+    def _last_acquisition(connection: sqlite3.Connection, key: str) -> tuple[str, str | None, str | None, int | None]:
+        row = connection.execute(
+            "SELECT state, content_id, manifest_sha, actual_bytes FROM acquisition_events"
+            " WHERE id=? ORDER BY sequence DESC LIMIT 1", (key,),
+        ).fetchone()
+        if row is None:
+            raise ResearchError("unknown_acquisition")
+        state, content, manifest, size = row
+        return state, content, manifest, size
+
+    def prepare_acquisition(self, lease: ReadLease, reference: SnapshotRef, size: int) -> None:
+        lease.require_payload()
+        with self._write() as connection:
+            row = connection.execute("SELECT grant_sha, plan_sha, reserved_bytes FROM acquisitions WHERE id=?",
+                                     (reference.acquisition_id,)).fetchone()
+            if row is None or row[:2] != (lease.grant.sha256, lease.plan.sha256) or not 0 < size <= row[2]:
+                raise ResearchError("snapshot_quota")
+            if self._last_acquisition(connection, reference.acquisition_id)[0] != "STARTED":
+                raise ResearchError("acquisition_conflict")
+            connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'PREPARED', ?, ?, ?, ?)",
+                               (reference.acquisition_id, reference.content_id, reference.manifest_sha256,
+                                size, self._clock()))
+
+    def publish_acquisition(self, lease: ReadLease, reference: SnapshotRef) -> None:
+        lease.require_payload()
+        with self._write() as connection:
+            row = connection.execute("SELECT grant_sha, plan_sha FROM acquisitions WHERE id=?",
+                                     (reference.acquisition_id,)).fetchone()
+            state, content, manifest, size = self._last_acquisition(connection, reference.acquisition_id)
+            if (row != (lease.grant.sha256, lease.plan.sha256) or state not in ("PREPARED", "PUBLISHED")
+                    or (content, manifest) != (reference.content_id, reference.manifest_sha256)):
+                raise ResearchError("acquisition_conflict")
+            if state == "PREPARED":
+                connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'PUBLISHED', ?, ?, ?, ?)",
+                                   (reference.acquisition_id, content, manifest, size, self._clock()))
+
+    def recovery_location(self, lease: ReadLease, reference: SnapshotRef, root_id: str) -> str:
+        lease.require_payload()
+        if lease.operation != "snapshot" or lease.grant.source.retained_root != root_id:
+            raise ResearchError("scope_denied")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT destination, grant_sha, plan_sha FROM acquisitions WHERE id=? AND root_id=?",
+                (reference.acquisition_id, root_id),
+            ).fetchone()
+            if row is None or row[1:] != (lease.grant.sha256, lease.plan.sha256):
+                raise ResearchError("scope_denied")
+            state, content, manifest, _ = self._last_acquisition(connection, reference.acquisition_id)
+            if (state not in ("PREPARED", "PUBLISHED")
+                    or (content, manifest) != (reference.content_id, reference.manifest_sha256)):
+                raise ResearchError("snapshot_integrity")
+            return str(row[0])
+
+    def fail_acquisition(self, acquisition_id: str) -> None:
+        with self._write() as connection:
+            if self._last_acquisition(connection, acquisition_id)[0] == "STARTED":
+                connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'ERROR', NULL, NULL, NULL, ?)",
+                                   (acquisition_id, self._clock()))
+
+    def snapshot_location(self, lease: ReadLease, reference: SnapshotRef, root_id: str) -> str:
+        lease.require_snapshot(reference)
+        with self._connection() as connection:
+            state, content, manifest, _ = self._last_acquisition(connection, reference.acquisition_id)
+            row = connection.execute(
+                "SELECT destination, plan, plan_sha FROM acquisitions WHERE id=? AND root_id=?",
+                (reference.acquisition_id, root_id),
+            ).fetchone()
+            if row is None or (state, content, manifest) != (
+                "PUBLISHED", reference.content_id, reference.manifest_sha256,
+            ):
+                raise ResearchError("snapshot_integrity")
+            plan = decode(ReadPlan, row[1])
+            if plan.sha256 != row[2]:
+                raise ResearchError("snapshot_integrity")
+            if (not set(plan.markets).issubset(lease.plan.markets) or plan.source != lease.plan.source
+                    or plan.purpose != lease.plan.purpose
+                    or not all(any(allowed.contains(saved) for allowed in lease.plan.windows)
+                               for saved in plan.windows)):
+                raise ResearchError("scope_denied")
+            return str(row[0])
