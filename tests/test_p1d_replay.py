@@ -1,5 +1,6 @@
 """Causal replay regression fixtures with independently chosen price domains."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,8 +10,9 @@ from backtest.engine import Backtester
 from backtest.funding import FundingSchedule
 from backtest.models import BacktestConfig
 from features.contracts import MarketKey, StreamKey
-from features.registry import FeatureProfile
-from research.contracts import BAR_MS, Span
+from features.manifest import feature_manifest, snapshot_bytes
+from features.registry import DEFAULT_PARAMETERS, FeatureProfile
+from research.contracts import BAR_MS, ResearchError, Span
 from research.datasets import DatasetStore
 from research.registry import Registry
 from research.replay import (
@@ -78,6 +80,37 @@ def test_ema_atr_uses_the_sealed_warmup_and_rewarms_after_a_gap() -> None:
     assert baseline[4].reason == "decision_candle_unavailable"
     assert all(item.intent is None for item in baseline[4:8])
     assert baseline[8].intent == baseline[3].intent
+
+
+def test_prospective_feature_manifest_requires_the_research_guard_before_reads() -> None:
+    scope, raw_request = authorized(A, evidence_class="qualified_prospective")
+    request = replace(raw_request, start_ms=W, end_ms=3 * W, warmup_start_ms=W)
+    stream = StreamKey(A, "candle")
+    inputs = feed(request, {stream: (candle(request, 0, key=A), candle(request, 1, key=A))})
+    profile = FeatureProfile("prospective-fixture", (), timing_evidence_ref="synthetic-registration")
+    opened = []
+
+    def open_window(window):
+        opened.append(window.stream.family)
+        return inputs.open(window)
+
+    watched = replace(inputs, open=open_window)
+    with pytest.raises(ResearchError, match="unauthorized_scope"):
+        tuple(seal_decisions(scope, request, watched, profile))
+
+    def unavailable():
+        raise ResearchError("freeze_required")
+
+    with pytest.raises(ResearchError, match="freeze_required"):
+        tuple(seal_decisions(scope, request, watched, profile, prospective_guard=unavailable))
+    assert opened == []
+    sealed = tuple(seal_decisions(scope, request, watched, profile, prospective_guard=lambda: None))
+    assert len(sealed) == 2
+    for item in sealed:
+        assert json.loads(snapshot_bytes(item.snapshot))["evidence_class"] == "qualified_prospective"
+        assert item.snapshot.bound_manifest.prospective
+    assert json.loads(feature_manifest(profile, DEFAULT_PARAMETERS))["schema_version"] == 1
+    assert json.loads(feature_manifest(profile, DEFAULT_PARAMETERS, prospective=True))["schema_version"] == 2
 
 
 def test_release_bridge_is_time_only_and_engine_retains_price_validation() -> None:

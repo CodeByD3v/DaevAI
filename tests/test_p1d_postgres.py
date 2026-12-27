@@ -64,6 +64,7 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
         pytest.skip("requires a disposable loopback database explicitly named for P1-D")
     engine = create_async_engine(url)
     span = Span(start=0, end=2 * W)
+    end_of_permission = W + W // 2
     windows = tuple(ReadWindow(family=family, event=span, evidence=span) for family in ("trade", "mark"))
     identity = SourceIdentity(name="disposable", network="testnet", venue="synthetic",
                               database=DatabaseIdentity(database=url.database, host=url.host, port=url.port))
@@ -91,9 +92,28 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
                     ('mark','AAA',0,'candle','m','synthetic','testnet','disposable',14400000,14400000,14400000,NULL,
                      'visible','[100,103,99,101,"native",null,null]'),
                     ('trade','AAA',14400000,'candle','protected','synthetic','testnet','disposable',28800000,28800000,
-                     28800000,NULL,'visible','null')
+                     28800000,NULL,'visible','null'),
+                    ('trade','AAA',14400000,'candle','crosses-protection','synthetic','testnet','disposable',
+                     15000000,15000000,15000000,NULL,'visible','null')
             """))
         source = PostgresSource(engine, identity, source_revision="fixture", schema_revision="fixture")
+        bounded_events = Span(start=0, end=end_of_permission)
+        bounded = ReadWindow(family="trade", event=bounded_events, evidence=bounded_events)
+        bounded_grant = grant.model_copy(update={"evaluation": Span(start=0, end=W), "windows": (bounded,),
+                                                 "development_end_ms": end_of_permission,
+                                                 "closed_through_ms": end_of_permission})
+        bounded_plan = plan.model_copy(update={"grant_sha256": bounded_grant.sha256,
+                                               "evaluation": bounded_grant.evaluation, "windows": (bounded,)})
+        bounded_policy = ActivePolicy(requester="tester", grants=(bounded_grant,),
+                                      protected=(Span(start=end_of_permission, end=2 * W),))
+        bounded_lease = authorize(bounded_plan, lambda: bounded_policy, "snapshot", clock=lambda: W)
+        async with source.open(bounded_lease) as reader:
+            window, = bounded_lease.windows
+            assert [row.record_id async for row in reader.rows(window)] == ["t"]
+
+        # Remove only the crossing sentinel before testing the wider authorized transaction.
+        async with engine.begin() as connection:
+            await connection.execute(text("DELETE FROM research_evidence_v1 WHERE record_id='crosses-protection'"))
         async with source.open(lease) as reader:
             assert [row.record_id async for row in reader.rows(windows[0])] == ["t"]
             async with engine.begin() as writer:
@@ -104,6 +124,21 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
             assert await reader.transaction_read_only() is True
         async with source.open(lease) as reader:
             assert [row.payload[3] async for row in reader.rows(windows[1])] == [102]
+        forged_name = "daevai_p1d_configured_only"
+        routed = create_async_engine(url.set(database=forged_name), connect_args={"database": url.database})
+        try:
+            mismatched = SourceIdentity(name="disposable", network="testnet", venue="synthetic",
+                                       database=DatabaseIdentity(database=forged_name, host=url.host, port=url.port))
+            routed_grant = grant.model_copy(update={"source": mismatched})
+            routed_policy = ActivePolicy(requester="tester", grants=(routed_grant,), protected=())
+            routed_plan = plan.model_copy(update={"source": mismatched, "grant_sha256": routed_grant.sha256})
+            routed_lease = authorize(routed_plan, lambda: routed_policy, "snapshot", clock=lambda: W)
+            redirected = PostgresSource(routed, mismatched, source_revision="fixture", schema_revision="fixture")
+            with pytest.raises(ResearchError, match="source_binding_mismatch"):
+                async with redirected.open(routed_lease):
+                    pytest.fail("connected database did not match the configured identity")
+        finally:
+            await routed.dispose()
     finally:
         async with engine.begin() as connection:
             await connection.execute(text("DROP TABLE IF EXISTS research_evidence_v1"))
