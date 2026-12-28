@@ -83,9 +83,18 @@ python -B -m tools.benchmark_p1d --out '<fresh-synthetic-output-directory>' --wo
 
 The pilot executes one replication per scenario with pilot-only seed domains.
 Its output includes a summary and a SQLite ledger with exact artifacts.
-Use the [control evidence](P1D_IR27_FINAL_REMEDIATION.md) to assess measured
-resource use and assumptions. Full programme execution requires an independently
-reviewed registration and separate aggregate compute approval.
+The v2 fixture uses master seed `20261229`, independent missingness
+and permutation-sensitive training. On Windows the supervisor assigns a
+Job before starting the worker and pins BLAS threads to one. The result
+separately reports committed memory, observed working set, SQLite, journal
+and scratch high-water marks. Check the supervisor state and terminal
+ledger before treating a pilot as completed.
+
+Official admission fails at `control_supervisor_unqualified` until an
+independently reviewed execution host can enforce the full memory and
+disk limits. The [measured budget](P1D_CONTROL_COMPUTE_PROPOSAL.md)
+requires separate owner approval. Pilot timings and outcomes remain
+engineering evidence.
 
 See the [implementation acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
 and [executed traceability](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md) for the status

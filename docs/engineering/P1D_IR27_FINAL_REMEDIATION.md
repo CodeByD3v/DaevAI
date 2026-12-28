@@ -1,5 +1,126 @@
 # PR #27 final implementation follow-up
 
+## Statistical remediation after independent review
+
+This follow-up starts at independently reviewed draft head
+`0004de81d65063ebda6685f19925e6fb112fadd4`. The approved specification
+remains `36cc63f08977904231fa20e8ab5689dd532b64f9`. The application checkpoint
+for the new verification is `916d421f3538cd42db805ed54ed66a5314b8773f`.
+The earlier results below retain their original revisions and observations.
+
+### IR27-08 · Permutation-sensitive causal fitting
+
+The old statistic weighted offsets inside each whole block identically.
+If (P) moves whole blocks with equal masks, the aggregate
+`sum(weight[i % 8] * label[i])` is invariant to (P). It could exercise the
+permutation API without changing the feature-label alignment used to fit.
+The counterexample keeps the old score at zero before and after swapping
+two valid blocks. With fixed features and (y=x), the new regression
+slope changes from (+1) to (-1) and the prediction for (x=1.5)
+changes from (+1.5) to (-1.5). The first focused run reproduced the
+missing replacement fit at the reviewed checkpoint.
+
+Each training fold now builds a causal per-market volume-contrast matrix
+from sealed candles. Independently seeded block coefficients supply
+variation across blocks. Constructed training labels have the known
+association (y=x), with censored and late labels independently excluded
+by chronological admission. The permutation moves whole joint label blocks
+among identical masks, leaving feature values, clocks, membership and the
+short tail fixed. The learner uses the observed-pair statistic
+`sum(x*y)/sum(x*x)`. The validation policy selects from the signed model
+score using the already sealed volume contrast, with a fixed tie rule.
+A permutation may leave the fitted decision unchanged.
+
+The test recomputes the fitted slope with integer arithmetic and a rational
+denominator. A validation-partition label with a deliberately extreme value
+leaves the result unchanged. The retained v2 payload records feature clocks
+and values, label membership, paired masks, the permutation seed and digest,
+the slope and the validation selection digest. Pilot tests bind the selection
+digest to actual entry times and symbols in the financial ledger.
+
+### IR27-09 · Seeded decision missingness
+
+A separate per-fold domain chooses the symbol and a one-millisecond candle
+delay early in warmup. The original decision abstains under its earlier
+cutoff. Recovery precedes active validation. A separately selected symbol
+has missing required taker imbalance on one of cash offsets 5, 6 or 7 in
+each block. That decision abstains and the next available in-fold
+same-symbol decision recovers. The other symbol at the affected timestamp remains
+eligible. Optional causal funding remains unavailable, while the execution
+ledger retains the shared exact zero-rate settlement schedule. Causal
+decisions receive no imputed required value and all financial arms receive
+the same complete execution paths.
+
+The observed absence pattern is generated independently of the market
+shock seeds. Required validation gaps occur on baseline cash slots. All
+48 active symbol decisions per fold remain usable and each trading arm
+retains 24 realized fills under the shared one-position capacity. The
+candidate retains 12 fills per market. The take-all arm uses the unchanged
+fixed priority. Accordingly the active return vectors, dependence and
+MDE calibration are unchanged. This is a local fixture for independent
+missingness on known cash slots. It leaves outcome-dependent or
+active-slot missingness to separately specified experiments.
+
+### Aggregate supervision
+
+The bounded Windows pilot assigns its suspended launcher to a Job Object
+before its first thread runs. Child processes inherit the job. A kernel
+private-commit ceiling and accounting are separate from the sampled
+process-tree working set. External wall time includes startup, shutdown and
+registry work. The supervisor records observed durable SQLite, sidecar and
+scratch high-water marks and stops an over-budget worker. SQLite page
+limits also reject durable growth inside the transaction. The final
+ledger check binds artifacts to the attempted seed, scenario, outcome and
+expected v2 fold structure before recording completion. Malformed,
+missing and interrupted artifacts cannot produce an accepted screen.
+
+The local storage supervisor samples transient files and does not supply
+an operating-system disk quota. An exact process-tree RSS ceiling and
+hard transient journal/scratch quotas on the official host remain
+pre-launch requirements. Official admission fails closed at
+`control_supervisor_unqualified` even with a complete synthetic approval
+fixture. The official seed schedule remains unopened.
+
+See the [statistical budget update](P1D_CONTROL_COMPUTE_PROPOSAL.md) and
+[executed W10 matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md).
+
+### Verification and handoff at `916d421`
+
+| Check | Executed result |
+| --- | --- |
+| Standard regression | 1,135 passed, 26 opt-in PostgreSQL skips, 88.98 s. |
+| Disposable PostgreSQL 18 | 1,161 passed, zero skips, 108.65 s. The loopback SCRAM cluster reached Alembic `d7e2b4f9a601` and was shut down. |
+| Compatibility | All four frozen P1-B projections matched in both suites. All 20 audited-main artifacts matched. [Recorded projections](evidence/p1d_stat_replay.json) |
+| Static and documentation | Ruff clean, MyPy clean across 194 files, local links and Git whitespace clean. |
+| Affected workloads | Two fresh processes each for registered inference, the prior engineering control pilot and the revised joined pilot. All six completed. [Raw measured results](evidence/p1d_stat_resources.json) |
+| Recovery and retained data | Actual termination of both synthetic children preserves consumption and honest unknown counts. The disposable repair fixture retains INCOMPLETE as well as UNKNOWN. Eight separate input mutations changed their scoped content IDs. [Crash evidence](evidence/p1d_stat_faults.json) · [Coverage evidence](evidence/p1d_stat_coverage.json) · [Mutation and offline replay evidence](evidence/p1d_stat_retention.json) |
+
+Windows CPython 3.11.9 executed the two full suites with
+`python -B -m pytest -p no:cacheprovider -v -rs -o faulthandler_timeout=25`.
+The disposable integration run set `DAEVAI_RUN_DB_TESTS=1` and
+`DAEVAI_W10_SCRAM_TEST=1`. The affected resource matrix ran with
+`python -B -m tools.benchmark_p1d --out <fresh-directory> --workloads inference controls-pilot stochastic-controls-pilot --repeats 2`.
+The existing P1-C resource and full-size P1-D snapshot results retain
+their original revisions. The feature engine, Backtester, paper paths and
+1h EMA are outside the changes.
+
+The first pair of native-job pilots at `77701f4` failed during OpenBLAS
+startup. Their full resource records remain alongside the final matrix.
+The revised deterministic one-thread startup allows the worker to run
+inside the Windows Job cap. Initial local fixture failures exposed the
+missing slope fit and invalid metadata-row arity and were corrected before
+retaining the executable witnesses.
+
+The changes support independent generator re-review. W10 currently has
+15 passed, 31 partial, 2 blocked and 1 downstream scenario. Remaining
+subcases include integrated restricted-worker deployment, the remaining
+publication and iterator fault points, financial provenance combinations
+and official programme resource validation. F07 and F12 still require
+independent acceptance and owner sign-off. Zero official Monte Carlo
+replications ran.
+
+## Previous implementation follow-up
+
 The starting draft matched independent review head
 `6b7a1886a746a8baf1f8efd21466799ad0e5eaa1`. The approved P1-D specification
 remains the PR #26 merge at `36cc63f08977904231fa20e8ab5689dd532b64f9`.

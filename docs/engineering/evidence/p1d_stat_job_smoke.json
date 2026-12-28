@@ -1,0 +1,34 @@
+[
+  {
+    "limit_mib": 128,
+    "metrics": {
+      "state": "error",
+      "elapsed_seconds": 0.7969999999986612,
+      "peak_rss_bytes": 55955456,
+      "exit_code": 1,
+      "output_bytes": 122,
+      "peak_registry_bytes": 0,
+      "peak_journal_bytes": 0,
+      "peak_scratch_bytes": 0,
+      "peak_tree_commit_bytes": 134549504
+    },
+    "stderr": "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\nOpenBLAS error: Memory allocation still failed",
+    "stdout": ""
+  },
+  {
+    "limit_mib": 512,
+    "metrics": {
+      "state": "error",
+      "elapsed_seconds": 0.7809999999990396,
+      "peak_rss_bytes": 55738368,
+      "exit_code": 1,
+      "output_bytes": 76,
+      "peak_registry_bytes": 0,
+      "peak_journal_bytes": 0,
+      "peak_scratch_bytes": 0,
+      "peak_tree_commit_bytes": 537903104
+    },
+    "stderr": "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n",
+    "stdout": ""
+  }
+]

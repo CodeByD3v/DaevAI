@@ -6,6 +6,14 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+At the `0004de8` review checkpoint, IR27-01 through IR27-04, IR27-06
+and IR27-07 were resolved. The statistical follow-up at `916d421` adds
+IR27-08 permutation-sensitive causal fitting, IR27-09 independently
+seeded missingness and additional IR27-05 resource safeguards. The two
+nine-scenario pilots are engineering evidence. Official screening is
+blocked by host qualification, independent review and owner compute
+approval. [Implementation and evidence](P1D_IR27_FINAL_REMEDIATION.md)
+
 The [final PR #27 follow-up](P1D_IR27_FINAL_REMEDIATION.md) records source
 contamination, decoded-input bounds and joined stochastic control evidence
 after independent review of `6b7a188`. The later fixes and verification are

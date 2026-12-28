@@ -6,6 +6,10 @@ This page preserves the specification-era plan. The dated [implementation result
 record the executed evidence, partial cases and open work.
 The [final PR #27 follow-up](P1D_IR27_FINAL_REMEDIATION.md) maps new source and
 control fixtures to the original scenario IDs.
+IR27-08 maps to W10-17, W10-25 and W10-41. IR27-09 maps to W10-09,
+W10-18, W10-22 and W10-25. Revised IR27-05 supervision, failure and
+acceptance are recorded under W10-28 through W10-31 and W10-39 through
+W10-40 in the [executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md).
 
 **PLANNED — NOT EXECUTED** applies to every W10 scenario and subcase below. No W10
 application code, strategy run, dataset extraction or

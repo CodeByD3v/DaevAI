@@ -1,5 +1,103 @@
 # P1-D stochastic control compute proposal
 
+## Statistical remediation and model truth
+
+The prior budget and v1 measurements remain below for comparison.
+The revised generator uses a causal, permutation-sensitive training fit,
+and independently seeded decision availability. The [remediation report](P1D_IR27_FINAL_REMEDIATION.md)
+records the implementation and fail-first evidence. Independent generator
+review, host quota qualification and separate owner budget approval
+are required before opening the official seed schedule.
+
+At each binding cost, let (l) and (w) be the size-normalized stop and
+target returns after adverse entry slippage, stop slippage and both fees.
+Zero-rate exact settlements leave funding cash zero. On the common active
+clock each fold has two opportunities per eight periods. Shared capacity
+allows one filled position at each opportunity. The randomized availability
+mask leaves all active positions available, and resetting the constant-close
+EMA on cash periods cannot introduce an EMA position.
+
+| Scenario | Independent expected effect per 4h period |
+| --- | --- |
+| Random entry | Conditional on the fixed, balanced selections, both symbols have one-half win probability. Candidate minus cash and EMA is ((l+w)/8<0) at both costs. Candidate minus take-all is zero. |
+| Block-permuted labels | Conditional on the fitted slope and any seed-derived masks, both validation symbols have one-half win probability. The training relation and permutation are independent of those shocks. The six means equal the random-entry null means. |
+| Synthetic no edge | The pre-cutoff signal is independent of validation payoffs under the null. Each binding mean equals the corresponding random-entry mean. |
+| Cash · base | ((p w+(1-p)l)/4), with (p=.7523950761545333). Expected net effect and MDE approximately .001077366601. |
+| EMA · base | Same formula and shift as the cash comparator since the EMA holds cash in the generated paths. |
+| Take-all · base | (2d(w-l)/8), with (d=.18014475297093951). Expected net effect and MDE approximately .000890560157. |
+| Cash · stress | ((p w+(1-p)l)/4) after 1.5× cost, with (p=.765429636450141). Expected net effect and MDE approximately .001051802807. |
+| EMA · stress | Same formula and shift as stressed cash under the fixed EMA path. |
+| Take-all · stress | (2d(w-l)/8) after 1.5× cost, with (d=.18014475297093951). Expected net effect and MDE approximately .000885620136. |
+
+An independent arithmetic oracle computes the planning variance from the
+per-slot first and second moments, accounting for shared versus independent
+market shocks and the common serial draw across the two active slots.
+The take-all contrast is zero in the slot where both arms pick the priority
+symbol. For the other slot the probability of discordance is calculated
+from the joint versus independent Bernoulli law. Centering the known means
+and applying the original lag weights for lengths 4, 6 and 8 yields the
+registered variance and MDE from 288 periods. None of those support counts
+or moments change when the seeded mask acts on warmup and cash slots.
+[Independent tests](../../tests/test_p1d_controls.py)
+
+The approved 600 replications per scenario, 5,400 programme total, six
+binding hypotheses, 4,999 bootstrap draws, Holm correction, primary block
+4, family alpha .05 and exact (X ≤ 44), (Y ≥ 454) screens are unchanged.
+Analytic generator truths are separate from empirical rejection rates.
+
+### Revised bounded pilot measurements
+
+Two fresh processes at `916d421f3538cd42db805ed54ed66a5314b8773f` each
+completed nine engineering scenarios with the fixed pilot master seed
+`20261229`. All nine replication hashes matched, including training
+memberships, masks, fitted parameters, predictions, trade ledgers, paired
+returns and inference. Each used 162 engine calls, nine inferences, three
+fits and 2,735,224 canonical artifact bytes. The three nulls were
+nonrejections and the six designated alternatives rejected at the pilot
+seed. Those individual outcomes do not estimate the official error or
+detection rates.
+
+| Measurement | Range or observed peak |
+| --- | --- |
+| Scenario generation, excluding separately timed sealing/fitting | 11.08–78.52 ms |
+| Sealing per fold | 12.73–30.46 ms |
+| Training seal, chronological admission, permutation and fit per fold | 17.90–22.78 ms |
+| Financial arm / inference per replication | 2.53–7.13 ms / 1,255.35–1,482.15 ms |
+| Atomic artifact transaction | 35.89–44.76 ms |
+| Other registry operations across each pilot | 181.27 and 191.42 ms |
+| Supervisor elapsed / startup and shutdown overhead | 16.59 and 15.97 s / 0.97 and 0.83 s |
+| Observed process-tree working set peaks | 75,075,584 and 74,850,304 bytes |
+| Kernel Job private-commit peaks | 48,787,456 and 48,869,376 bytes |
+| SQLite / sampled journal / sampled scratch | 3,026,944 bytes each / 29,240 and 33,344 bytes / 0 bytes |
+
+The earlier 128 MiB and 512 MiB kernel-commit startup probes failed
+with the default OpenBLAS pool. Both initial matrix pilots failed at
+startup as well. The final bounded runtime fixes BLAS/OpenMP to one thread
+before resuming the Job-assigned launcher. The failed attempts remain
+in the evidence. [Final raw matrix](evidence/p1d_stat_resources.json) ·
+[Earlier startup-failed matrix](evidence/p1d_stat_resources_before_blas.json) ·
+[Archived pilot payloads](evidence/p1d_stat_pilot_artifacts.json.gz) ·
+[Startup limit probe](evidence/p1d_stat_job_smoke.json)
+
+### Revised proposed caps and launch conditions
+
+| Surface | Proposed limit and measured basis |
+| --- | --- |
+| Engine, inference and fit calls | 97,200, 5,400 and 1,800. The one permuted-label fit per fold remains the only counted fit. Missingness has no effect on the arm count. |
+| Whole execution elapsed | 14,400 s. The maximum accounted replication time was 1,766 ms. Multiplying by 5,400 gives 9,536.40 s before long-run overhead, leaving about 51% margin. |
+| Process-tree memory | Retain the proposed 128 MiB working-set ceiling and separately enforce the tested 512 MiB Windows Job private-commit ceiling if using that runtime. Observed working-set peaks are sampled. Exact working-set enforcement on the final host remains unqualified. |
+| Canonical artifacts | 2 GiB. The largest retained replication was 329,803 bytes. Multiplying by 5,400 gives a conservative 1,780,936,200-byte projection. |
+| Durable SQLite | 3 GiB. The measured registry-to-artifact ratio projects about 1.97 GB from the conservative artifact estimate. SQLite enforces a page count limit. |
+| Transient journal and scratch | 512 MiB proposed aggregate host allocation. The pilot independently supervises the sidecar and designated scratch, with observed peaks above. Enforce a hard host quota and prove it during a representative interruption before official execution. |
+
+This proposal awaits owner approval. Requalify registry growth, total
+wall time and the host's exact memory and storage limits under the same
+credentials and startup configuration to be used for execution. An
+interrupted or partial ledger cannot qualify. Zero official attempts
+or replications have been made.
+
+## Previous v1 proposal
+
 **Approval pending.** The 5,400-replication programme has executed zero official
 replications. This proposal preserves three complete-null scenarios, six
 designated alternatives, 600 replications per scenario, family-wise alpha
