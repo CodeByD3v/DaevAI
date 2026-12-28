@@ -40,6 +40,7 @@ from research.limits import (
     INFERENCE_SECONDS,
     REPLAY_RSS,
     REPLAY_SECONDS,
+    WorkerStorage,
     measure_module,
 )
 from research.manifest import canonical_json, digest
@@ -51,6 +52,7 @@ from strategy.base import Bar, TradeIntent
 
 W = BAR_MS
 SEED = 20261227
+STOCHASTIC_SEED = 20261229
 WORKLOADS = {
     "small-snapshot": (540, REPLAY_RSS),
     "representative": (540, REPLAY_RSS),
@@ -236,8 +238,8 @@ def run_worker(workload: str, pilot_ledger: Path | None = None) -> dict[str, obj
         if pilot_ledger is None or pilot_ledger.exists():
             raise ResearchError("invalid_pilot_ledger")
         started = perf_counter()
-        registry = Registry(pilot_ledger)
-        plan = pilot_programme(SEED)
+        registry = Registry(pilot_ledger, max_bytes=32 << 20)
+        plan = pilot_programme(STOCHASTIC_SEED)
         result = run_control_pilot(plan, registry)
         return {**result, "master_seed": plan.seed, "source_pins": {s.scenario_id: s.proof_sha256 for s in plan.scenarios},
                 "registry_bytes": pilot_ledger.stat().st_size, "ledger_sha256": digest(pilot_ledger.read_bytes()),
@@ -261,11 +263,17 @@ def run_matrix(out: Path, workloads: list[str], repeats: int) -> None:
             error = out / f"{workload}-{repeat}.err"
             seconds, rss = WORKLOADS[workload]
             command: tuple[str, ...] = ("--worker", workload)
+            storage = None
             if workload == "stochastic-controls-pilot":
-                command += ("--pilot-ledger", str((out / f"pilot-{repeat}.sqlite").absolute()))
+                ledger = (out / f"pilot-{repeat}.sqlite").absolute()
+                scratch = (out / f"scratch-{repeat}").absolute()
+                scratch.mkdir()
+                storage = WorkerStorage(ledger, scratch, 32 << 20, 8 << 20, 8 << 20)
+                command += ("--pilot-ledger", str(ledger))
             result = measure_module("tools.benchmark_p1d", command, seconds=seconds, rss=rss,
                                     directory=Path.cwd(), stdout=stdout, stderr=error,
-                                    output_limit=(128 << 10) if workload == "controls-pilot" else None)
+                                    output_limit=(128 << 10) if workload.endswith("controls-pilot") else None,
+                                    storage=storage, kernel_tree_limit=storage is not None and sys.platform == "win32")
             detail = json.loads(stdout.read_bytes()) if result.state == "completed" else None
             records.append({"workload": workload, "repeat": repeat, **asdict(result), "measurements": detail})
             (out / "summary.json").write_bytes(canonical_json(meta) + b"\n")

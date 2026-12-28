@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from backtest.models import BacktestConfig
+from features.contracts import MarketKey, StreamKey
+from features.contracts import ReadWindow as FeatureWindow
 from features.registry import FeatureProfile
 from research.access import ReadLease, authorize
 from research.availability import AvailabilityIndex
@@ -128,6 +130,23 @@ async def test_availability_index_read_cap_cleans_index_scratch(tmp_path: Path, 
             AvailabilityIndex(snapshot, tmp_path)
         assert not tuple(tmp_path.glob("availability-*"))
         assert len(list(snapshot.rows())) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", (0, -1))
+async def test_availability_index_rejects_offset_substitution(tmp_path: Path, offset: int) -> None:
+    approved = lease()
+    store = DatasetStore(Registry(tmp_path / "registry.sqlite"), tmp_path, "research-root", quota_bytes=8 << 20)
+    reference = await store.extract(
+        approved, FixtureSource(approved.plan.source, (trade(), trade(opened=W))), tmp_path / "retained",
+    )
+    with (store.open_snapshot(lease("run-development", reference), reference) as snapshot,
+          AvailabilityIndex(snapshot, tmp_path) as index):
+        window = FeatureWindow(StreamKey(MarketKey("AAA", "4h"), "candle"), W, 2 * W)
+        assert len(tuple(index.rows(window, "a" * 64))) == 1
+        index._db.execute("UPDATE positions SET offset=? WHERE event=?", (offset, W))
+        with pytest.raises(ResearchError, match="^invalid_availability_index$"):
+            next(index.rows(window, "a" * 64))
 
 
 @pytest.mark.asyncio

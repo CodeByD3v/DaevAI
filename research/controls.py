@@ -232,22 +232,19 @@ def screen(scenario: ControlScenario, replications: Sequence[Replication], *, ac
 
 
 def run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple[str, Screen], ...]:
-    """Run the owner-approved, exactly enrolled stochastic programme."""
+    """Preflight an official programme without opening an unqualified host's seed schedule."""
     budget = registry.check_control_budget(programme)
     _verify_generators(programme)
     if budget.fit_calls < programme.folds * REPLICATIONS:
         raise ResearchError("control_budget_exhausted")
     registry.require_control_registration(programme)
-    scenarios, _ = _execute_programme(programme, registry, pilot=False)
-    return tuple((scenario.scenario_id, screen(scenario, scenarios[scenario.scenario_id], activated=True))
-                 for scenario in programme.scenarios)
+    raise ResearchError("control_supervisor_unqualified")
 
 
 def run_control_pilot(programme: ControlProgramme, registry: Registry) -> dict[str, object]:
     """Measure one separately named engineering attempt per scenario, without screening."""
     _verify_generators(programme)
-    _, evidence = _execute_programme(programme, registry, pilot=True)
-    return evidence
+    return _execute_pilot(programme, registry)
 
 
 def _verify_generators(programme: ControlProgramme) -> None:
@@ -268,63 +265,55 @@ def _difference(after: ControlUsage, before: ControlUsage) -> ControlUsage:
                         after.peak_rss_bytes, after.artifact_bytes - before.artifact_bytes)
 
 
-def _execute_programme(
-    programme: ControlProgramme, registry: Registry, *, pilot: bool,
-) -> tuple[dict[str, list[Replication]], dict[str, object]]:
+def _execute_pilot(programme: ControlProgramme, registry: Registry) -> dict[str, object]:
     from research.control_generator import generate
 
     key = programme.programme_id
     reservation_started = perf_counter()
-    work = ControlWork(registry.begin_controls(programme, engineering_pilot=pilot))
+    work = ControlWork(registry.begin_controls(programme, engineering_pilot=True))
     registry_ms = (perf_counter() - reservation_started) * 1000
     prior = ControlUsage(0, 0, 0, 0, 0, 0)
-    width = 1 if pilot else REPLICATIONS
-    namespace = "pilot" if pilot else "control"
-    results: dict[str, list[Replication]] = {scenario.scenario_id: [] for scenario in programme.scenarios}
     evidence = []
     try:
         for scenario in programme.scenarios:
             name = scenario.scenario_id
-            for index in range(width):
+            work.check()
+            seed = seed_for(programme.seed, f"pilot-{name}", 0)
+            saved_at = perf_counter()
+            registry.log_control_attempt(key, name, 0, seed)
+            registry_ms += (perf_counter() - saved_at) * 1000
+            try:
+                result = generate(scenario, programme.folds, seed, work)
+                artifact = work.retain(result.payload)
                 work.check()
-                seed = seed_for(programme.seed, f"{namespace}-{name}", index)
-                saved_at = perf_counter()
-                registry.log_control_attempt(key, name, index, seed)
-                registry_ms += (perf_counter() - saved_at) * 1000
-                try:
-                    result = generate(scenario, programme.folds, seed, work)
-                    artifact = work.retain(result.payload)
-                    work.check()
-                except ResearchError as error:
-                    registry.complete_control_attempt(key, name, index, None,
-                                                      usage=_difference(work.usage, prior), reason=error.reason)
-                    raise
-                used = work.usage
-                consumed = _difference(used, prior)
-                saved_at = perf_counter()
-                registry.complete_control_attempt(key, name, index, result.detected, usage=consumed, artifact=artifact)
-                registry_ms += (perf_counter() - saved_at) * 1000
-                prior = used
-                results[name].append(Replication(index, result.detected))
-                if pilot:
-                    evidence.append({"scenario": name, "seed": f"{seed:064x}", "generation_ms": result.generation_ms,
-                                     "replay_ms": result.replay_ms, "inference_ms": result.inference_ms,
-                                     "fit_ms": result.fit_ms,
-                                     "usage": asdict(consumed), "artifact_sha256": digest(artifact)})
+            except ResearchError as error:
+                registry.complete_control_attempt(key, name, 0, None,
+                                                  usage=_difference(work.usage, prior), reason=error.reason)
+                raise
+            used = work.usage
+            consumed = _difference(used, prior)
+            saved_at = perf_counter()
+            registry.complete_control_attempt(key, name, 0, result.detected, usage=consumed, artifact=artifact)
+            retention_ms = (perf_counter() - saved_at) * 1000
+            prior = used
+            evidence.append({"scenario": name, "seed": f"{seed:064x}", "generation_ms": result.generation_ms,
+                             "replay_ms": result.replay_ms, "inference_ms": result.inference_ms,
+                             "fit_ms": result.fit_ms, "seal_ms": result.seal_ms,
+                             "artifact_transaction_ms": retention_ms,
+                             "usage": asdict(consumed), "artifact_sha256": digest(artifact)})
         work.check()
         saved_at = perf_counter()
         registry.finish_controls(key)
         registry_ms += (perf_counter() - saved_at) * 1000
     except ResearchError as error:
-        if error.reason != "registry_unavailable":
+        if error.reason not in ("registry_unavailable", "registry_storage_limit"):
             registry.finish_controls(key, reason=error.reason)
         raise
     except BaseException:
         registry.interrupt_controls(key)
         raise
-    return results, {"programme": key, "progress": registry.control_progress(key),
-                     "registry_ms": registry_ms, "usage": asdict(work.usage), "engineering": pilot,
-                     "scenarios": evidence}
+    return {"programme": key, "progress": registry.control_progress(key),
+            "registry_ms": registry_ms, "usage": asdict(work.usage), "engineering": True, "scenarios": evidence}
 
 
 T = TypeVar("T")

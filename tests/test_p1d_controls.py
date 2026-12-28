@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from math import comb
@@ -12,6 +13,7 @@ from threading import Barrier
 import pytest
 
 from backtest.models import BacktestConfig
+from research import control_generator
 from research.contracts import ResearchError
 from research.control_generator import FAMILY, calibrate, pilot_programme
 from research.controls import (
@@ -28,9 +30,10 @@ from research.controls import (
     run_controls,
     screen,
 )
-from research.manifest import digest
+from research.folds import IndexedLabel, Membership
+from research.manifest import canonical_json, digest
 from research.registry import Registry
-from research.robustness import seed_for
+from research.robustness import BootstrapSpec, seed_for
 from tools.benchmark_p1d import _portfolio
 
 
@@ -198,6 +201,51 @@ def independent_rewards(multiplier: Fraction) -> tuple[Fraction, Fraction]:
             exposure * (105 * (1 - fee) - debit))
 
 
+def test_whole_block_permutation_changes_a_causal_model_when_old_score_is_invariant() -> None:
+    # Both blocks have the same mask but opposite feature/label signs.
+    feature_rows = ((None, None),) + ((1., -1.),) * 7 + ((None, None),) + ((-1., 1.),) * 7
+    labels = feature_rows
+    moved = labels[8:] + labels[:8]
+
+    def old_score(rows: tuple[tuple[float | None, float | None], ...]) -> float:
+        return sum((1 if i % 8 in (2, 4) else -1) * (a - b)
+                   for i, (a, b) in enumerate(rows) if a is not None and b is not None)
+
+    assert old_score(labels) == old_score(moved) == 0
+    assert control_generator._fit_slope(feature_rows, labels) == 1.
+    assert control_generator._fit_slope(feature_rows, moved) == -1.
+    assert control_generator._fit_slope(feature_rows, moved) * 1.5 == -1.5
+
+
+def test_fit_ignores_a_label_from_the_validation_partition(monkeypatch) -> None:
+    _, controls = programme()
+    plan = control_generator._folds(3, "a" * 64, True)
+    fold = plan.folds[0]
+    first = ControlWork(budget(controls, fit_calls=1))
+    reference = control_generator._permuted_fit(plan, fold.fold_id, 1729, first)
+    assert first.usage.fit_calls == 1
+    original = control_generator.admit_labels
+
+    def with_validation(*args):
+        yield from original(*args)
+        t = fold.validation.start
+        label = IndexedLabel(label_id="outside-training", symbol="A", decision_ms=t, execution_ms=t,
+                             endpoint_ms=t + control_generator.BAR_MS, available_ms=t + control_generator.BAR_MS,
+                             outcome="resolved", net_r=1e9)
+        yield Membership(fold_id=fold.fold_id, partition="validation", label=label)
+
+    monkeypatch.setattr(control_generator, "admit_labels", with_validation)
+    replayed = ControlWork(budget(controls, fit_calls=1))
+    assert control_generator._permuted_fit(plan, fold.fold_id, 1729, replayed) == reference
+    assert replayed.usage.fit_calls == 1
+    with pytest.raises(ResearchError, match="control_fit_budget"):
+        replayed.start_fit()
+    spec = BootstrapSpec(family=("cash",), block_lengths=(1,), resamples=999, alpha=.05,
+                         seed=1729, plausibility_sha256="a" * 64)
+    with pytest.raises(ResearchError, match="control_inference_budget"):
+        ControlWork(budget(controls, inference_calls=0)).inference((), spec)
+
+
 def independent_variance(mean: float, active: float, squared: float, *, relative: bool) -> tuple[float, float]:
     gamma = []
     for lag in range(8):
@@ -267,6 +315,37 @@ def test_joined_stochastic_pilot_uses_real_fills_and_completes_consumed_ledger(t
         assert len(row["inference"]["lengths"]) == 3 and len(row["ledger"]) == 18
         assert tuple(c["hypothesis_id"] for c in row["inference"]["lengths"][0]["comparisons"]) == FAMILY
         assert len(row["fits"]) == (3 if row["scenario"] == "permuted-label" else 0)
+        for evidence, fold in zip(row["availability"], row["fold_plan"]["design"]["folds"], strict=True):
+            start = fold["validation"]["start"]
+            assert evidence["delayed"][0] < start
+            assert evidence["eligible_active"] == evidence["optional_funding_unavailable"] == 48
+            assert len(evidence["masked"]) == 12
+            assert all((stamp - start) // control_generator.BAR_MS % 8 in (5, 6, 7)
+                       for stamp, _ in evidence["masked"])
+        for fit, fold in zip(row["fits"], row["fold_plan"]["design"]["folds"] if row["fits"] else (), strict=True):
+            assert fit["clocks"][-1] < fold["train"]["end"] < fold["validation"]["start"]
+            assert {reason for _, reason, _ in fit["membership"]} >= {
+                None, "label_censored", "label_unavailable_at_cutoff",
+            }
+            assert all(x == y for xx, yy in zip(fit["features"], fit["labels"], strict=True)
+                       for x, y in zip(xx, yy, strict=True) if y is not None)
+            labels, permuted = fit["labels"], fit["permuted"]
+            assert [[v is None for v in r] for r in labels] == [[v is None for v in r] for r in permuted]
+            full = len(labels) // 8 * 8
+            assert Counter(map(canonical_json, (labels[i:i + 8] for i in range(0, full, 8)))) == Counter(
+                map(canonical_json, (permuted[i:i + 8] for i in range(0, full, 8))),
+            )
+            assert labels[full:] == permuted[full:]
+            pairs = [(int(x), int(y)) for xs, ys in zip(fit["features"], permuted, strict=True)
+                     for x, y in zip(xs, ys, strict=True) if x is not None and y is not None]
+            expected_slope = Fraction(sum(x * y for x, y in pairs), sum(x * x for x, _ in pairs))
+            assert fit["slope"] == float(expected_slope)
+            fold_index = int(fit["fold"].split("-")[-1])
+            trades = next(t for index, factor, arm, _, t, _, _ in row["ledger"]
+                          if index == fold_index and factor == 1 and arm == "candidate")
+            assert fit["validation_prediction_sha256"] == digest(canonical_json(
+                [(t["entry_time_ms"], t["symbol"]) for t in trades],
+            ))
         for _, factor, arm, _, trades, _, _ in row["ledger"]:
             loss, win = independent_rewards(Fraction(str(factor)))
             equity = 10_000.
@@ -299,6 +378,58 @@ def test_registered_programme_requires_separate_compute_approval(tmp_path: Path)
     with pytest.raises(ResearchError, match="control_budget_exhausted"):
         run_controls(plan, registry)
     assert registry.control_progress(plan.programme_id)["consumed"] is False
+
+
+def test_adequate_fixture_budget_still_requires_qualified_supervisor(tmp_path: Path) -> None:
+    registry = Registry(tmp_path / "approval-fixture.sqlite")
+    policy, _ = programme()
+    plan = pilot_programme(20261228, "supervisor-approval-fixture").model_copy(
+        update={"activated_policy_sha256": policy.sha256},
+    )
+    registry.register_controls(plan)
+    registry.activate_control_policy(policy)
+    registry.approve_control_budget(budget(plan, fit_calls=1800))
+    with pytest.raises(ResearchError, match="control_supervisor_unqualified"):
+        run_controls(plan, registry)
+    assert registry.control_progress(plan.programme_id) == {"state": "APPROVED", "consumed": False}
+    with sqlite3.connect(registry.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM control_attempts").fetchone() == (0,)
+
+
+def test_registry_storage_abort_preserves_started_pilot_attempt(tmp_path: Path) -> None:
+    path = tmp_path / "page-limit.sqlite"
+    registry = Registry(path)
+    plan = pilot_programme(20261228)
+    registry.begin_controls(plan, engineering_pilot=True)
+    name = plan.scenarios[0].scenario_id
+    seed = seed_for(plan.seed, f"pilot-{name}", 0)
+    registry.log_control_attempt(plan.programme_id, name, 0, seed)
+    bound = Registry(path, max_bytes=path.stat().st_size + 4096)
+    body = b"x" * 64_000
+    usage = ControlUsage(18, 1, 0, 10, 10, len(body))
+    with pytest.raises(ResearchError, match="registry_storage_limit"):
+        bound.complete_control_attempt(plan.programme_id, name, 0, False, usage=usage, artifact=body)
+    assert registry.control_progress(plan.programme_id)["unfinished"] == 1
+    with pytest.raises(ResearchError, match="control_incomplete"):
+        registry.finish_controls(plan.programme_id)
+    registry.interrupt_controls(plan.programme_id)
+    with pytest.raises(ResearchError, match="control_programme_consumed"):
+        registry.begin_controls(plan, engineering_pilot=True)
+
+
+def test_bad_artifact_cannot_complete_a_pilot(tmp_path: Path) -> None:
+    registry = Registry(tmp_path / "artifact.sqlite")
+    plan = pilot_programme(20261228)
+    registry.begin_controls(plan, engineering_pilot=True)
+    scenario = plan.scenarios[0].scenario_id
+    seed = seed_for(plan.seed, f"pilot-{scenario}", 0)
+    registry.log_control_attempt(plan.programme_id, scenario, 0, seed)
+    body = canonical_json({"scenario": scenario, "seed": "not-the-attempt-seed", "detected": False})
+    registry.complete_control_attempt(plan.programme_id, scenario, 0, False,
+                                      usage=ControlUsage(18, 1, 0, 10, 10, len(body)), artifact=body)
+    with pytest.raises(ResearchError, match="control_artifact_integrity"):
+        registry.finish_controls(plan.programme_id)
+    assert registry.control_progress(plan.programme_id)["state"] == "IN_PROGRESS"
 
 
 @pytest.mark.parametrize(("error", "state", "invalid"), (

@@ -68,7 +68,7 @@ def bind(identity: SourceIdentity, operation: Operation, reference: SnapshotRef 
     windows = tuple(ReadWindow(family=family, event=events, evidence=evidence)
                     for family in ("lifetime", "trade", "mark", "funding", "quality", "metadata", "labels"))
     grant = ScopeGrant(grant_id="coverage", requester="synthetic-reviewer", purpose="synthetic", source=identity,
-                       operations=("snapshot", "run-development"), markets=("AAA", "BBB"), evaluation=events,
+                       operations=("snapshot", "run-development"), markets=("AAA", "BBB", "CCC"), evaluation=events,
                        windows=windows, closed_through_ms=4 * W, development_end_ms=8 * W, valid_until_ms=40 * W,
                        snapshots=() if reference is None else (reference,))
     policy = ActivePolicy(requester=grant.requester, grants=(grant,), protected=())
@@ -123,6 +123,8 @@ async def run() -> dict[str, object]:
         trade("AAA", 0, "COMPLETE"), trade("AAA", 0, "COMPLETE"),
         trade("AAA", 2, "UNKNOWN"), trade("AAA", 3, "COMPLETE"),
         trade("BBB", 0, "COMPLETE"),
+        fixture("lifetime", "CCC", 0, "listing", (0, 4 * W, "generation-c", "synthetic", None, None)),
+        trade("CCC", 2, "INCOMPLETE"),
         *(fixture("mark", "AAA", i, "candle", (100, 103, 99, 101, "native", None, None)) for i in range(4)),
         fixture("funding", "AAA", 2, "regular", (.002, 120, "reported", "regular_settlement", None, 2 * W, None, None)),
         fixture("funding", "BBB", 2, "regular", (.001, None, "estimated", "regular_settlement", None, 2 * W, None, None)),
@@ -173,6 +175,8 @@ async def run() -> dict[str, object]:
                 assert old["trade", "AAA"]["totals"] == {"verified_complete": 2, "missing": 1, "unknown_quality": 1}
                 assert new["trade", "AAA"]["totals"] == {"verified_complete": 3, "unknown_quality": 1}
                 assert old["trade", "BBB"]["expected"] is None and new["trade", "BBB"]["expected"] is None
+                assert old["trade", "CCC"] == new["trade", "CCC"]
+                assert new["trade", "CCC"]["totals"] == {"incomplete": 1, "missing": 3}
                 assert old["mark", "AAA"]["totals"] == new["mark", "AAA"]["totals"] == {"verified_complete": 4}
                 assert before_body["funding_evidence"] == after_body["funding_evidence"] == {
                     "regular": 2, "reported_price": 1, "estimated_price": 1,
@@ -180,7 +184,8 @@ async def run() -> dict[str, object]:
                 return {"database": db.database, "old": first.model_dump(mode="json"),
                         "repaired": repaired.model_dump(mode="json"), "reordered": reordered.model_dump(mode="json"),
                         "old_coverage": old["trade", "AAA"], "new_coverage": new["trade", "AAA"],
-                        "unknown_lifetime": new["trade", "BBB"], "funding": after_body["funding_evidence"],
+                        "unknown_lifetime": new["trade", "BBB"], "incomplete": new["trade", "CCC"],
+                        "funding": after_body["funding_evidence"],
                         "original_coverage_sha256": baseline_audit,
                         "old_rows_by_family": before_body["records"], "new_rows_by_family": after_body["records"]}
     finally:

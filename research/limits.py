@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -14,6 +15,7 @@ from time import monotonic
 import psutil  # type: ignore[import-untyped]
 
 from research.contracts import ResearchError
+from research.windows_job import WindowsJob
 
 REPLAY_SECONDS = 180
 REPLAY_RSS = 2 << 30
@@ -47,6 +49,50 @@ class WorkerMetrics:
     peak_rss_bytes: int
     exit_code: int
     output_bytes: int
+    peak_registry_bytes: int = 0
+    peak_journal_bytes: int = 0
+    peak_scratch_bytes: int = 0
+    peak_tree_commit_bytes: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerStorage:
+    registry: Path
+    scratch: Path
+    registry_limit: int
+    journal_limit: int
+    scratch_limit: int
+
+    def sizes(self) -> tuple[int, int, int]:
+        def length(path: Path) -> int:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return 0
+            if (not stat.S_ISREG(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ResearchError("scratch_storage_limit")
+            return info.st_size
+
+        durable = length(self.registry)
+        journal = sum(length(self.registry.with_name(self.registry.name + suffix))
+                      for suffix in ("-journal", "-wal", "-shm"))
+        scratch = 0
+        for count, path in enumerate(self.scratch.rglob("*"), 1):
+            if count > 4096:
+                raise ResearchError("scratch_storage_limit")
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if (stat.S_ISLNK(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ResearchError("scratch_storage_limit")
+            if stat.S_ISREG(info.st_mode):
+                scratch += info.st_size
+            if scratch > self.scratch_limit:
+                break
+        return durable, journal, scratch
 
 
 def _stop_worker(child: subprocess.Popen[bytes], observed: psutil.Process) -> None:
@@ -61,25 +107,56 @@ def _stop_worker(child: subprocess.Popen[bytes], observed: psutil.Process) -> No
 def measure_module(
     module: str, arguments: tuple[str, ...], *, seconds: float, rss: int,
     directory: Path, stdout: Path, stderr: Path, output_limit: int | None = None,
+    storage: WorkerStorage | None = None,
+    kernel_tree_limit: bool = False,
 ) -> WorkerMetrics:
     """Run a pinned module in a new process without operational credentials."""
     permitted = {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "SYSTEMDRIVE", "COMSPEC",
                  "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL"}
     env = {key: value for key, value in os.environ.items() if key.upper() in permitted}
+    if storage is not None:
+        env.update(TEMP=str(storage.scratch), TMP=str(storage.scratch), TMPDIR=str(storage.scratch))
     started = monotonic()
     state = "completed"
     peak = 0
+    commit = None
+    peaks = (0, 0, 0)
+
+    def storage_reason() -> str | None:
+        nonlocal peaks
+        if storage is None:
+            return None
+        try:
+            sizes = storage.sizes()
+        except ResearchError as error:
+            return error.reason
+        peaks = max(peaks[0], sizes[0]), max(peaks[1], sizes[1]), max(peaks[2], sizes[2])
+        for size, limit, reason in zip(
+            sizes, (storage.registry_limit, storage.journal_limit, storage.scratch_limit),
+            ("registry_storage_limit", "journal_storage_limit", "scratch_storage_limit"), strict=True,
+        ):
+            if size > limit:
+                return reason
+        return None
 
     def output_bytes() -> int:
         return stdout.stat().st_size + stderr.stat().st_size
 
-    with stdout.open("xb") as output, stderr.open("xb") as errors, subprocess.Popen(
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if kernel_tree_limit and sys.platform != "win32":
+        raise ResearchError("worker_job_unavailable")
+    if kernel_tree_limit:
+        flags |= 0x00000004  # CREATE_SUSPENDED
+    job_context = WindowsJob(rss) if kernel_tree_limit else nullcontext()
+    with job_context as job, stdout.open("xb") as output, stderr.open("xb") as errors, subprocess.Popen(
         [sys.executable, "-B", "-m", module, *arguments], cwd=directory, env=env,
         stdout=output, stderr=errors, stdin=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        creationflags=flags,
     ) as child:
         observed = psutil.Process(child.pid)
         try:
+            if job is not None:
+                job.attach(child.pid)
             while child.poll() is None:
                 try:
                     # On Windows a virtual environment launcher owns the subprocess
@@ -92,8 +169,9 @@ def measure_module(
                     peak = max(peak, sample)
                 except psutil.NoSuchProcess:
                     break
-                if output_limit is not None and output_bytes() > output_limit:
-                    state = "artifact_limit"
+                failure = storage_reason()
+                if failure is not None or output_limit is not None and output_bytes() > output_limit:
+                    state = failure or "artifact_limit"
                     _stop_worker(child, observed)
                     break
                 if monotonic() - started > seconds or peak > rss:
@@ -105,16 +183,21 @@ def measure_module(
                 except subprocess.TimeoutExpired:
                     pass
             status = child.wait()
+            if job is not None:
+                commit = job.peak()
         except BaseException:
             _stop_worker(child, observed)
             raise
     elapsed = monotonic() - started
     retained = output_bytes()
     if state == "completed":
-        if output_limit is not None and retained > output_limit:
+        failure = storage_reason()
+        if failure is not None:
+            state = failure
+        elif output_limit is not None and retained > output_limit:
             state = "artifact_limit"
         elif elapsed > seconds:
             state = "timeout"
         elif status:
             state = "error"
-    return WorkerMetrics(state, elapsed, peak, status, retained)
+    return WorkerMetrics(state, elapsed, peak, status, retained, *peaks, commit)

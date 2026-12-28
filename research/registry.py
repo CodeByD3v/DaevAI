@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
@@ -221,9 +222,10 @@ CREATE TABLE IF NOT EXISTS release_manifest_pins_v1 (
 class Registry:
     """Atomic reservations and append-only transitions on bounded SQLite locks."""
 
-    def __init__(self, path: Path, *, clock: Callable[[], int] = utc_ms) -> None:
+    def __init__(self, path: Path, *, clock: Callable[[], int] = utc_ms, max_bytes: int | None = None) -> None:
         self.path = path
         self._clock = clock
+        self._max_bytes = max_bytes
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
 
@@ -233,9 +235,18 @@ class Registry:
             with closing(sqlite3.connect(self.path, timeout=3, isolation_level=None)) as connection:
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("PRAGMA synchronous = FULL")
+                if self._max_bytes is not None:
+                    page_bytes, = connection.execute("PRAGMA page_size").fetchone()
+                    allowed = self._max_bytes // page_bytes
+                    current, = connection.execute("PRAGMA page_count").fetchone()
+                    if allowed < 1 or current > allowed:
+                        raise ResearchError("registry_storage_limit")
+                    connection.execute(f"PRAGMA max_page_count = {allowed}")
                 yield connection
-        except sqlite3.Error:
-            raise ResearchError("registry_unavailable") from None
+        except sqlite3.Error as error:
+            reason = ("registry_storage_limit" if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+                      else "registry_unavailable")
+            raise ResearchError(reason) from None
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -812,20 +823,41 @@ class Registry:
         ).fetchone() is not None
 
     def finish_controls(self, programme_id: str, *, reason: str | None = None) -> None:
-        from research.controls import CONTROL_SCENARIOS, REPLICATIONS
+        from research.controls import CONTROL_SCENARIOS, REPLICATIONS, ControlProgramme
 
         with self._write() as connection:
             if self._control_terminal(connection, programme_id):
                 raise ResearchError("control_programme_consumed")
-            if not connection.execute("SELECT 1 FROM control_programmes WHERE id=?", (programme_id,)).fetchone():
+            saved = connection.execute("SELECT body FROM control_programmes WHERE id=?", (programme_id,)).fetchone()
+            if saved is None:
                 raise ResearchError("control_programme_unregistered")
             if reason is None:
-                count, = connection.execute(
-                    "SELECT COUNT(*) FROM control_results r JOIN control_result_artifacts_v1 a"
+                folds = decode(ControlProgramme, saved[0]).folds
+                rows = connection.execute(
+                    "SELECT a.sha, a.body, r.detected, a.scenario_id, w.seed"
+                    " FROM control_results r JOIN control_result_artifacts_v1 a"
+                    " USING (programme_id, scenario_id, replication) JOIN control_attempts w"
                     " USING (programme_id, scenario_id, replication)"
                     " WHERE r.programme_id=? AND r.detected IS NOT NULL", (programme_id,),
-                ).fetchone()
+                )
                 expected = CONTROL_SCENARIOS * (1 if self._control_pilot(connection, programme_id) else REPLICATIONS)
+                count = 0
+                for sha, body, detected, scenario, seed in rows:
+                    if digest(body) != sha:
+                        raise ResearchError("control_artifact_integrity")
+                    try:
+                        item = json.loads(body)
+                        valid = (type(item) is dict and item.get("scenario") == scenario and item.get("seed") == seed
+                                 and item.get("schema") == "synthetic-control-replication.v2"
+                                 and item.get("detected") is bool(detected) and canonical_json(item) == body
+                                 and len(item["ledger"]) == 6 * folds and len(item["paired_returns"]) == folds
+                                 and len(item["availability"]) == folds and len(item["inference"]["lengths"]) == 3
+                                 and len(item["fits"]) == (folds if scenario == "permuted-label" else 0))
+                    except (ValueError, KeyError, TypeError, RecursionError):
+                        valid = False
+                    if not valid:
+                        raise ResearchError("control_artifact_integrity")
+                    count += 1
                 if count != expected:
                     raise ResearchError("control_incomplete")
             state = "COMPLETED" if reason is None else "FAILED"
