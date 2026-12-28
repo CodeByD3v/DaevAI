@@ -2,6 +2,7 @@
 
 import os
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -25,6 +26,37 @@ from research.contracts import (
 from research.postgres import PostgresSource
 
 W = BAR_MS
+
+
+@pytest.mark.asyncio
+async def test_ordinary_login_cannot_read_disposable_protected_relation() -> None:
+    if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
+        pytest.skip("opt-in disposable PostgreSQL role isolation")
+    url = make_url(os.environ["DATABASE_URL"])
+    if url.host != "127.0.0.1" or url.database is None or not url.database.startswith("daevai_p1d_"):
+        pytest.skip("requires an explicitly named disposable loopback database")
+    account, password = f"w10_worker_{uuid4().hex}", uuid4().hex
+    table = f"w10_protected_{uuid4().hex}"
+    owner = create_async_engine(url)
+    ordinary = create_async_engine(url.set(username=account, password=password))
+    try:
+        async with owner.begin() as connection:
+            await connection.execute(text(f"CREATE ROLE {account} LOGIN PASSWORD '{password}' NOINHERIT"))
+            await connection.execute(text(f"CREATE TABLE {table} (value INT)"))
+            await connection.execute(text(f"INSERT INTO {table} VALUES (314159)"))
+            await connection.execute(text(f"REVOKE ALL ON {table} FROM PUBLIC"))
+            assert await connection.scalar(text(f"SELECT value FROM {table}")) == 314159
+        async with ordinary.connect() as connection:
+            assert await connection.scalar(text("SELECT current_user")) == account
+            with pytest.raises(DBAPIError) as rejection:
+                await connection.scalar(text(f"SELECT value FROM {table}"))
+            assert getattr(rejection.value.orig, "sqlstate", None) == "42501"
+    finally:
+        await ordinary.dispose()
+        async with owner.begin() as connection:
+            await connection.execute(text(f"DROP TABLE IF EXISTS {table}"))
+            await connection.execute(text(f"DROP ROLE IF EXISTS {account}"))
+        await owner.dispose()
 
 
 @pytest.mark.asyncio

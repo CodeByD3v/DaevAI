@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from math import comb, exp, fsum, lgamma, log, log1p
 from random import Random
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Annotated, Literal, Self, TypeVar
 
 from pydantic import Field, model_validator
@@ -16,9 +16,10 @@ from pydantic import Field, model_validator
 from backtest.models import BacktestConfig, BacktestResult
 from research.contracts import Contract, Count, Hash, Identifier, ResearchError, Stamp
 from research.limits import REPLAY_RSS, WorkerGuard
+from research.manifest import digest
 from research.registry import Registry
 from research.replay import ExecutionProjection, run_fold_arm
-from research.robustness import BootstrapSpec, Inference, PairedFold, infer
+from research.robustness import BootstrapSpec, Inference, PairedFold, infer, seed_for
 from strategy.base import TradeIntent
 
 REPLICATIONS = 600
@@ -110,11 +111,11 @@ class ControlWork:
         self.budget = budget
         self._start = monotonic()
         self._guard = WorkerGuard(budget.elapsed_ms / 1000, budget.peak_rss_bytes)
-        self._engine_calls = self._inference_calls = self._artifact_bytes = 0
+        self._engine_calls = self._inference_calls = self._fit_calls = self._artifact_bytes = 0
 
     @property
     def usage(self) -> ControlUsage:
-        return ControlUsage(self._engine_calls, self._inference_calls, 0,
+        return ControlUsage(self._engine_calls, self._inference_calls, self._fit_calls,
                             int((monotonic() - self._start) * 1000), self._guard.peak_rss,
                             self._artifact_bytes)
 
@@ -150,6 +151,12 @@ class ControlWork:
             raise ResearchError("control_artifact_budget")
         self._artifact_bytes += len(payload)
         return payload
+
+    def start_fit(self) -> None:
+        self.check()
+        if self._fit_calls >= self.budget.fit_calls:
+            raise ResearchError("control_fit_budget")
+        self._fit_calls += 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,9 +232,99 @@ def screen(scenario: ControlScenario, replications: Sequence[Replication], *, ac
 
 
 def run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple[str, Screen], ...]:
-    """Admission for the full programme. Engineering pilots cannot enrol generators."""
-    registry.check_control_budget(programme)
-    raise ResearchError("control_generator_unverified")
+    """Run the owner-approved, exactly enrolled stochastic programme."""
+    budget = registry.check_control_budget(programme)
+    _verify_generators(programme)
+    if budget.fit_calls < programme.folds * REPLICATIONS:
+        raise ResearchError("control_budget_exhausted")
+    registry.require_control_registration(programme)
+    scenarios, _ = _execute_programme(programme, registry, pilot=False)
+    return tuple((scenario.scenario_id, screen(scenario, scenarios[scenario.scenario_id], activated=True))
+                 for scenario in programme.scenarios)
+
+
+def run_control_pilot(programme: ControlProgramme, registry: Registry) -> dict[str, object]:
+    """Measure one separately named engineering attempt per scenario, without screening."""
+    _verify_generators(programme)
+    _, evidence = _execute_programme(programme, registry, pilot=True)
+    return evidence
+
+
+def _verify_generators(programme: ControlProgramme) -> None:
+    from research.control_generator import FAMILY, NULLS, proof
+
+    enrolled = tuple((scenario.scenario_id, scenario.hypothesis_id) for scenario in programme.scenarios)
+    expected = tuple((name, None) for name in NULLS) + tuple((name, name) for name in FAMILY)
+    if programme.family != FAMILY or enrolled != expected:
+        raise ResearchError("control_generator_unverified")
+    if any(scenario.proof_sha256 != proof(scenario.scenario_id, scenario.hypothesis_id, programme.folds)
+           for scenario in programme.scenarios):
+        raise ResearchError("control_generator_unverified")
+
+
+def _difference(after: ControlUsage, before: ControlUsage) -> ControlUsage:
+    return ControlUsage(after.engine_calls - before.engine_calls, after.inference_calls - before.inference_calls,
+                        after.fit_calls - before.fit_calls, after.elapsed_ms - before.elapsed_ms,
+                        after.peak_rss_bytes, after.artifact_bytes - before.artifact_bytes)
+
+
+def _execute_programme(
+    programme: ControlProgramme, registry: Registry, *, pilot: bool,
+) -> tuple[dict[str, list[Replication]], dict[str, object]]:
+    from research.control_generator import generate
+
+    key = programme.programme_id
+    reservation_started = perf_counter()
+    work = ControlWork(registry.begin_controls(programme, engineering_pilot=pilot))
+    registry_ms = (perf_counter() - reservation_started) * 1000
+    prior = ControlUsage(0, 0, 0, 0, 0, 0)
+    width = 1 if pilot else REPLICATIONS
+    namespace = "pilot" if pilot else "control"
+    results: dict[str, list[Replication]] = {scenario.scenario_id: [] for scenario in programme.scenarios}
+    evidence = []
+    try:
+        for scenario in programme.scenarios:
+            name = scenario.scenario_id
+            for index in range(width):
+                work.check()
+                seed = seed_for(programme.seed, f"{namespace}-{name}", index)
+                saved_at = perf_counter()
+                registry.log_control_attempt(key, name, index, seed)
+                registry_ms += (perf_counter() - saved_at) * 1000
+                try:
+                    result = generate(scenario, programme.folds, seed, work)
+                    artifact = work.retain(result.payload)
+                    work.check()
+                except ResearchError as error:
+                    registry.complete_control_attempt(key, name, index, None,
+                                                      usage=_difference(work.usage, prior), reason=error.reason)
+                    raise
+                used = work.usage
+                consumed = _difference(used, prior)
+                saved_at = perf_counter()
+                registry.complete_control_attempt(key, name, index, result.detected, usage=consumed, artifact=artifact)
+                registry_ms += (perf_counter() - saved_at) * 1000
+                prior = used
+                results[name].append(Replication(index, result.detected))
+                if pilot:
+                    evidence.append({"scenario": name, "seed": f"{seed:064x}", "generation_ms": result.generation_ms,
+                                     "replay_ms": result.replay_ms, "inference_ms": result.inference_ms,
+                                     "fit_ms": result.fit_ms,
+                                     "usage": asdict(consumed), "artifact_sha256": digest(artifact)})
+        work.check()
+        saved_at = perf_counter()
+        registry.finish_controls(key)
+        registry_ms += (perf_counter() - saved_at) * 1000
+    except ResearchError as error:
+        if error.reason != "registry_unavailable":
+            registry.finish_controls(key, reason=error.reason)
+        raise
+    except BaseException:
+        registry.interrupt_controls(key)
+        raise
+    return results, {"programme": key, "progress": registry.control_progress(key),
+                     "registry_ms": registry_ms, "usage": asdict(work.usage), "engineering": pilot,
+                     "scenarios": evidence}
 
 
 T = TypeVar("T")

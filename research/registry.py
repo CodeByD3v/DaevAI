@@ -126,6 +126,11 @@ CREATE TABLE IF NOT EXISTS control_budgets (
     programme_sha TEXT PRIMARY KEY,
     body BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS control_enrollments_v1 (
+    id TEXT PRIMARY KEY,
+    programme_sha TEXT NOT NULL UNIQUE,
+    body BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS control_programmes (
     id TEXT PRIMARY KEY,
     sha TEXT NOT NULL UNIQUE REFERENCES control_budgets(programme_sha),
@@ -155,6 +160,15 @@ CREATE TABLE IF NOT EXISTS control_interruptions_v1 (
     utc_ms INTEGER NOT NULL,
     reason TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS control_terminals_v1 (
+    programme_id TEXT PRIMARY KEY REFERENCES control_programmes(id),
+    state TEXT NOT NULL,
+    utc_ms INTEGER NOT NULL,
+    reason TEXT
+);
+CREATE TABLE IF NOT EXISTS control_pilot_caps_v1 (
+    programme_id TEXT PRIMARY KEY REFERENCES control_programmes(id)
+);
 CREATE TABLE IF NOT EXISTS control_result_usage_v1 (
     programme_id TEXT NOT NULL,
     scenario_id TEXT NOT NULL,
@@ -166,6 +180,16 @@ CREATE TABLE IF NOT EXISTS control_result_usage_v1 (
     peak_rss_bytes INTEGER,
     artifact_bytes INTEGER,
     reason TEXT,
+    PRIMARY KEY(programme_id, scenario_id, replication),
+    FOREIGN KEY(programme_id, scenario_id, replication)
+        REFERENCES control_results(programme_id, scenario_id, replication)
+);
+CREATE TABLE IF NOT EXISTS control_result_artifacts_v1 (
+    programme_id TEXT NOT NULL,
+    scenario_id TEXT NOT NULL,
+    replication INTEGER NOT NULL,
+    sha TEXT NOT NULL,
+    body BLOB NOT NULL,
     PRIMARY KEY(programme_id, scenario_id, replication),
     FOREIGN KEY(programme_id, scenario_id, replication)
         REFERENCES control_results(programme_id, scenario_id, replication)
@@ -694,6 +718,27 @@ class Registry:
             if body != record.canonical_bytes:
                 raise ResearchError("control_budget_conflict")
 
+    def register_controls(self, programme: ControlProgramme) -> None:
+        from research.controls import ControlProgramme
+
+        plan = decode(ControlProgramme, programme.canonical_bytes)
+        if plan.programme_id.startswith("pilot-"):
+            raise ResearchError("control_pilot_unapproved")
+        with self._write() as connection:
+            connection.execute("INSERT OR IGNORE INTO control_enrollments_v1 VALUES (?, ?, ?)",
+                               (plan.programme_id, plan.sha256, plan.canonical_bytes))
+            body = connection.execute("SELECT body FROM control_enrollments_v1 WHERE id=?",
+                                      (plan.programme_id,)).fetchone()
+            if body != (plan.canonical_bytes,):
+                raise ResearchError("control_programme_conflict")
+
+    def require_control_registration(self, programme: ControlProgramme) -> None:
+        with self._connection() as connection:
+            enrolled = connection.execute("SELECT programme_sha, body FROM control_enrollments_v1 WHERE id=?",
+                                          (programme.programme_id,)).fetchone()
+            if enrolled != (programme.sha256, programme.canonical_bytes):
+                raise ResearchError("control_programme_unregistered")
+
     @staticmethod
     def _control_budget(connection: sqlite3.Connection, plan: ControlProgramme) -> ProgrammeBudget:
         from research.controls import (
@@ -724,27 +769,102 @@ class Registry:
         with self._connection() as connection:
             return self._control_budget(connection, decode(ControlProgramme, programme.canonical_bytes))
 
-    def begin_controls(self, programme: ControlProgramme) -> ProgrammeBudget:
+    def begin_controls(self, programme: ControlProgramme, *, engineering_pilot: bool = False) -> ProgrammeBudget:
         from research.controls import ControlProgramme
 
         plan = decode(ControlProgramme, programme.canonical_bytes)
         with self._write() as connection:
-            budget = self._control_budget(connection, plan)
             if connection.execute("SELECT 1 FROM control_programmes WHERE id=? OR sha=?",
                                   (plan.programme_id, plan.sha256)).fetchone():
                 raise ResearchError("control_programme_consumed")
             if connection.execute(
                 "SELECT 1 FROM control_programmes p LEFT JOIN control_interruptions_v1 i ON i.programme_id=p.id"
-                " WHERE i.programme_id IS NULL LIMIT 1"
+                " LEFT JOIN control_terminals_v1 t ON t.programme_id=p.id"
+                " WHERE i.programme_id IS NULL AND t.programme_id IS NULL LIMIT 1"
             ).fetchone():
                 raise ResearchError("control_programme_busy")
+            if engineering_pilot:
+                from research.controls import ProgrammeBudget
+
+                if not plan.programme_id.startswith("pilot-") or plan.folds != 3:
+                    raise ResearchError("control_pilot_unapproved")
+                budget = ProgrammeBudget(programme_sha256=plan.sha256, approval_ref="bounded-engineering-pilot",
+                                         engine_calls=162, inference_calls=9, fit_calls=3, elapsed_ms=180_000,
+                                         artifact_bytes=32 << 20, peak_rss_bytes=512 << 20)
+                connection.execute("INSERT INTO control_budgets VALUES (?, ?)", (plan.sha256, budget.canonical_bytes))
+            else:
+                budget = self._control_budget(connection, plan)
             connection.execute("INSERT INTO control_programmes VALUES (?, ?, ?, ?)",
                                (plan.programme_id, plan.sha256, plan.canonical_bytes, self._clock()))
+            if engineering_pilot:
+                connection.execute("INSERT INTO control_pilot_caps_v1 VALUES (?)", (plan.programme_id,))
         return budget
+
+    @staticmethod
+    def _control_pilot(connection: sqlite3.Connection, key: str) -> bool:
+        return connection.execute("SELECT 1 FROM control_pilot_caps_v1 WHERE programme_id=?", (key,)).fetchone() is not None
+
+    @staticmethod
+    def _control_terminal(connection: sqlite3.Connection, key: str) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM control_terminals_v1 WHERE programme_id=?"
+            " UNION ALL SELECT 1 FROM control_interruptions_v1 WHERE programme_id=?", (key, key),
+        ).fetchone() is not None
+
+    def finish_controls(self, programme_id: str, *, reason: str | None = None) -> None:
+        from research.controls import CONTROL_SCENARIOS, REPLICATIONS
+
+        with self._write() as connection:
+            if self._control_terminal(connection, programme_id):
+                raise ResearchError("control_programme_consumed")
+            if not connection.execute("SELECT 1 FROM control_programmes WHERE id=?", (programme_id,)).fetchone():
+                raise ResearchError("control_programme_unregistered")
+            if reason is None:
+                count, = connection.execute(
+                    "SELECT COUNT(*) FROM control_results r JOIN control_result_artifacts_v1 a"
+                    " USING (programme_id, scenario_id, replication)"
+                    " WHERE r.programme_id=? AND r.detected IS NOT NULL", (programme_id,),
+                ).fetchone()
+                expected = CONTROL_SCENARIOS * (1 if self._control_pilot(connection, programme_id) else REPLICATIONS)
+                if count != expected:
+                    raise ResearchError("control_incomplete")
+            state = "COMPLETED" if reason is None else "FAILED"
+            connection.execute("INSERT INTO control_terminals_v1 VALUES (?, ?, ?, ?)",
+                               (programme_id, state, self._clock(), reason))
+
+    def control_progress(self, programme_id: str) -> dict[str, object]:
+        from research.controls import CONTROL_SCENARIOS, REPLICATIONS
+
+        with self._connection() as connection:
+            if not connection.execute("SELECT 1 FROM control_programmes WHERE id=?", (programme_id,)).fetchone():
+                enrolled = connection.execute("SELECT programme_sha FROM control_enrollments_v1 WHERE id=?",
+                                              (programme_id,)).fetchone()
+                if enrolled is None:
+                    raise ResearchError("control_programme_unregistered")
+                approved = connection.execute("SELECT 1 FROM control_budgets WHERE programme_sha=?",
+                                              enrolled).fetchone()
+                return {"state": "APPROVED" if approved else "REGISTERED", "consumed": False}
+            started, = connection.execute("SELECT COUNT(*) FROM control_attempts WHERE programme_id=?",
+                                          (programme_id,)).fetchone()
+            completed, invalid = connection.execute(
+                "SELECT COUNT(detected), COUNT(*)-COUNT(detected) FROM control_results WHERE programme_id=?",
+                (programme_id,),
+            ).fetchone()
+            last = connection.execute(
+                "SELECT state, reason FROM control_terminals_v1 WHERE programme_id=?"
+                " UNION ALL SELECT 'INTERRUPTED', reason FROM control_interruptions_v1"
+                " WHERE programme_id=?", (programme_id, programme_id),
+            ).fetchone()
+            state, reason = last if last else ("IN_PROGRESS" if started else "RESERVED", None)
+            return {"state": state, "reason": reason, "started": started, "completed": completed, "invalid": invalid,
+                    "scheduled": CONTROL_SCENARIOS * (1 if self._control_pilot(connection, programme_id) else REPLICATIONS),
+                    "unfinished": started - completed - invalid, "consumed": last is not None}
 
     def interrupt_controls(self, programme_id: str) -> None:
         """Cancel one consumed programme without deleting attempted work or refunding it."""
         with self._write() as connection:
+            if self._control_terminal(connection, programme_id):
+                return
             cursor = connection.execute(
                 "INSERT OR IGNORE INTO control_interruptions_v1"
                 " SELECT id, ?, 'control_interrupted' FROM control_programmes WHERE id=?",
@@ -764,13 +884,15 @@ class Registry:
             if saved is None:
                 raise ResearchError("control_programme_unregistered")
             plan = decode(ControlProgramme, saved[0])
-            if (not 0 <= index < REPLICATIONS or not any(row.scenario_id == scenario for row in plan.scenarios)
-                    or seed != seed_for(plan.seed, f"control-{scenario}", index)):
+            pilot = self._control_pilot(connection, programme_id)
+            width = 1 if pilot else REPLICATIONS
+            namespace = "pilot" if pilot else "control"
+            if (not 0 <= index < width or not any(row.scenario_id == scenario for row in plan.scenarios)
+                    or seed != seed_for(plan.seed, f"{namespace}-{scenario}", index)):
                 raise ResearchError("control_attempt_mismatch")
-            if connection.execute("SELECT 1 FROM control_interruptions_v1 WHERE programme_id=?",
-                                  (programme_id,)).fetchone():
+            if self._control_terminal(connection, programme_id):
                 raise ResearchError("control_programme_consumed")
-            position = next(i for i, row in enumerate(plan.scenarios) if row.scenario_id == scenario) * REPLICATIONS + index
+            position = next(i for i, row in enumerate(plan.scenarios) if row.scenario_id == scenario) * width + index
             attempted, = connection.execute("SELECT COUNT(*) FROM control_attempts WHERE programme_id=?",
                                             (programme_id,)).fetchone()
             completed, = connection.execute("SELECT COUNT(*) FROM control_results WHERE programme_id=?"
@@ -786,9 +908,9 @@ class Registry:
 
     def complete_control_attempt(
         self, programme_id: str, scenario: str, index: int, detected: bool | None,
-        *, usage: ControlUsage | None = None, reason: str | None = None,
+        *, usage: ControlUsage | None = None, reason: str | None = None, artifact: bytes | None = None,
     ) -> None:
-        from research.controls import ControlProgramme
+        from research.controls import ControlProgramme, ProgrammeBudget
 
         over_budget = False
         with self._write() as connection:
@@ -800,12 +922,21 @@ class Registry:
                                          (programme_id, scenario, index)).fetchone()
             if current is None:
                 raise ResearchError("control_attempt_mismatch")
+            if self._control_terminal(connection, programme_id):
+                raise ResearchError("control_programme_consumed")
             plan = decode(ControlProgramme, saved[0])
-            budget = self._control_budget(connection, plan)
+            if self._control_pilot(connection, programme_id):
+                raw, = connection.execute("SELECT body FROM control_budgets WHERE programme_sha=?",
+                                          (plan.sha256,)).fetchone()
+                budget = decode(ProgrammeBudget, raw)
+            else:
+                budget = self._control_budget(connection, plan)
             values = ((None,) * 6 if usage is None else (usage.engine_calls, usage.inference_calls, usage.fit_calls,
                       usage.elapsed_ms, usage.peak_rss_bytes, usage.artifact_bytes))
             if usage is None and detected is not None:
                 raise ResearchError("control_accounting_missing")
+            if artifact is not None and (usage is None or len(artifact) != usage.artifact_bytes):
+                raise ResearchError("control_accounting_invalid")
             if usage is not None:
                 used = connection.execute(
                     "SELECT COALESCE(SUM(engine_calls),0), COALESCE(SUM(inference_calls),0),"
@@ -825,7 +956,7 @@ class Registry:
                 if over_budget:
                     detected, reason = None, "control_budget_exhausted"
                 elif detected is not None and (usage.engine_calls, usage.inference_calls, usage.fit_calls) != (
-                    plan.folds * 3 * 2, 1, 0,
+                    plan.folds * 3 * 2, 1, plan.folds if scenario == "permuted-label" and artifact is not None else 0,
                 ):
                     detected, reason = None, "control_work_mismatch"
             if detected is None and reason is None:
@@ -836,6 +967,9 @@ class Registry:
                 raise ResearchError("control_attempt_consumed")
             connection.execute("INSERT INTO control_result_usage_v1 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                (programme_id, scenario, index, *values, reason))
+            if artifact is not None and not over_budget:
+                connection.execute("INSERT INTO control_result_artifacts_v1 VALUES (?, ?, ?, ?, ?)",
+                                   (programme_id, scenario, index, digest(artifact), artifact))
         if over_budget:
             raise ResearchError("control_budget_exhausted")
 
@@ -895,6 +1029,9 @@ class Registry:
         *, frozen_grant_sha: str | None = None,
     ) -> None:
         with self._write() as connection:
+            record = self._registration(connection, registration_id)
+            if record.purpose == "qualified_prospective" and frozen_grant_sha != record.grant_sha256:
+                raise ResearchError("access_accounting_incomplete")
             if frozen_grant_sha is not None:
                 self._check_frozen_clean(connection, frozen_grant_sha)
                 row = connection.execute(

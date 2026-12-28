@@ -144,6 +144,8 @@ class ReadLease:
             raise ResearchError("scope_denied")
         if self.operation == "evaluate-frozen" and (self._frozen_read is None or not self._frozen_read.open):
             raise ResearchError("freeze_required")
+        if self._frozen_read is not None and self._frozen_read.tracker is not None and self._frozen_read.tracker.violation:
+            raise ResearchError("contaminated_grant")
 
     def require_window(self, window: ReadWindow) -> None:
         self.require_payload()

@@ -31,7 +31,8 @@ from research.contracts import (
     SourceIdentity,
     Span,
 )
-from research.controls import ControlWork, ProgrammeBudget
+from research.control_generator import pilot_programme
+from research.controls import ControlWork, ProgrammeBudget, run_control_pilot
 from research.datasets import DatasetStore, Scalar, SourceRow
 from research.folds import arm_candles
 from research.limits import (
@@ -58,6 +59,8 @@ WORKLOADS = {
     "controls-pilot": (REPLAY_SECONDS, REPLAY_RSS),
     "overflow": (15, INFERENCE_RSS),
 }
+BASE_WORKLOADS = tuple(WORKLOADS)
+WORKLOADS["stochastic-controls-pilot"] = (REPLAY_SECONDS, INFERENCE_RSS)
 
 
 class SyntheticEvidence:
@@ -115,7 +118,8 @@ async def _snapshot(workload: str) -> dict[str, object]:
     source = SyntheticEvidence(tuple(f"M{i:03}" for i in range(markets)), periods * W)
     with TemporaryDirectory(prefix="p1d-matrix-") as directory:
         root = Path(directory)
-        store = DatasetStore(Registry(root / "registry.sqlite"), root, "w10-store", quota_bytes=1 << 30)
+        registry = Registry(root / "registry.sqlite")
+        store = DatasetStore(registry, root, "w10-store", quota_bytes=1 << 30)
         started = perf_counter()
         reference = await store.extract(_lease(source), source, root / "bundle")
         exported = perf_counter() - started
@@ -130,10 +134,12 @@ async def _snapshot(workload: str) -> dict[str, object]:
                 index_bytes = index.size_bytes
             index_elapsed = perf_counter() - index_started
         assert rows == markets * (periods * 2 + 1)
+        processing = registry.acquisition_input_accounting(reference.acquisition_id)
         return {"markets": markets, "periods": periods, "rows": rows, "export_seconds": exported,
                 "verify_seconds": verified, "rows_per_second": rows / exported, "bundle_bytes": size,
                 "shards": count, "content_id": reference.content_id, "export_gate": exported <= 180,
-                "index_seconds": index_elapsed, "index_bytes": index_bytes}
+                "index_seconds": index_elapsed, "index_bytes": index_bytes,
+                "processing": processing.model_dump(mode="json")}
 
 
 def _portfolio(markets: int, periods: int) -> tuple[BacktestConfig, ExecutionProjection]:
@@ -223,9 +229,20 @@ def _overflow() -> dict[str, object]:
     raise AssertionError("over-cap joint replay admitted")
 
 
-def run_worker(workload: str) -> dict[str, object]:
+def run_worker(workload: str, pilot_ledger: Path | None = None) -> dict[str, object]:
     if workload in ("small-snapshot", "representative"):
         return asyncio.run(_snapshot(workload))
+    if workload == "stochastic-controls-pilot":
+        if pilot_ledger is None or pilot_ledger.exists():
+            raise ResearchError("invalid_pilot_ledger")
+        started = perf_counter()
+        registry = Registry(pilot_ledger)
+        plan = pilot_programme(SEED)
+        result = run_control_pilot(plan, registry)
+        return {**result, "master_seed": plan.seed, "source_pins": {s.scenario_id: s.proof_sha256 for s in plan.scenarios},
+                "registry_bytes": pilot_ledger.stat().st_size, "ledger_sha256": digest(pilot_ledger.read_bytes()),
+                "peak_temporary_index_bytes": 0, "official_replications": 0,
+                "elapsed_seconds": perf_counter() - started}
     return {"joint-arm": _arm, "inference": _inference, "controls-pilot": _pilot, "overflow": _overflow}[workload]()
 
 
@@ -243,7 +260,10 @@ def run_matrix(out: Path, workloads: list[str], repeats: int) -> None:
             stdout = out / f"{workload}-{repeat}.json"
             error = out / f"{workload}-{repeat}.err"
             seconds, rss = WORKLOADS[workload]
-            result = measure_module("tools.benchmark_p1d", ("--worker", workload), seconds=seconds, rss=rss,
+            command: tuple[str, ...] = ("--worker", workload)
+            if workload == "stochastic-controls-pilot":
+                command += ("--pilot-ledger", str((out / f"pilot-{repeat}.sqlite").absolute()))
+            result = measure_module("tools.benchmark_p1d", command, seconds=seconds, rss=rss,
                                     directory=Path.cwd(), stdout=stdout, stderr=error,
                                     output_limit=(128 << 10) if workload == "controls-pilot" else None)
             detail = json.loads(stdout.read_bytes()) if result.state == "completed" else None
@@ -255,12 +275,13 @@ def run_matrix(out: Path, workloads: list[str], repeats: int) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--workloads", nargs="+", choices=tuple(WORKLOADS), default=list(WORKLOADS))
+    parser.add_argument("--workloads", nargs="+", choices=tuple(WORKLOADS), default=BASE_WORKLOADS)
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--worker", choices=tuple(WORKLOADS))
+    parser.add_argument("--pilot-ledger", type=Path)
     args = parser.parse_args()
     if args.worker:
-        print(json.dumps(run_worker(args.worker), allow_nan=False))
+        print(json.dumps(run_worker(args.worker, args.pilot_ledger), allow_nan=False))
     elif args.out is not None and args.repeats > 0:
         run_matrix(args.out, args.workloads, args.repeats)
     else:

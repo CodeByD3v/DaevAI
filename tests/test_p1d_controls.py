@@ -1,15 +1,19 @@
 """Exact Monte Carlo arithmetic and immutable control acceptance fixtures."""
 
+import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from math import comb
 from pathlib import Path
+from statistics import NormalDist
 from threading import Barrier
 
 import pytest
 
 from backtest.models import BacktestConfig
 from research.contracts import ResearchError
+from research.control_generator import FAMILY, calibrate, pilot_programme
 from research.controls import (
     ControlProgramme,
     ControlScenario,
@@ -20,9 +24,11 @@ from research.controls import (
     Replication,
     exact_binomial_limits,
     null_acceptance_probability,
+    run_control_pilot,
     run_controls,
     screen,
 )
+from research.manifest import digest
 from research.registry import Registry
 from research.robustness import seed_for
 from tools.benchmark_p1d import _portfolio
@@ -181,3 +187,147 @@ def test_actual_control_meter_blocks_last_arm_artifacts_timeout_and_rss(monkeypa
     with pytest.raises(ResearchError, match="worker_timeout"):
         last.replay(config, execution, (), name="final")
     assert last.usage.engine_calls == 1
+
+
+def independent_rewards(multiplier: Fraction) -> tuple[Fraction, Fraction]:
+    fee = multiplier / 1000
+    entry = 100 + multiplier / 10
+    exposure = Fraction(1, 100) / (entry - 95)
+    debit = entry * (1 + fee)
+    return (exposure * ((95 - 95 * fee) * (1 - fee) - debit),
+            exposure * (105 * (1 - fee) - debit))
+
+
+def independent_variance(mean: float, active: float, squared: float, *, relative: bool) -> tuple[float, float]:
+    gamma = []
+    for lag in range(8):
+        physical_pairs = []
+        for left in range(96 - lag):
+            right = left + lag
+            left_active, right_active = left % 8 in (2, 4), right % 8 in (2, 4)
+            left_mean, right_mean = active * left_active, active * right_active
+            product = left_mean * right_mean
+            if left // 8 == right // 8:
+                product = squared if left_active and right_active and (left == right or not relative) else 0.
+            physical_pairs.append(product - mean * (left_mean + right_mean) + mean * mean)
+        gamma.append(sum(physical_pairs) / 96)
+    variance = max(gamma[0], *(gamma[0] + sum(2 * (1 - lag / length) * gamma[lag] for lag in range(1, length))
+                               for length in (4, 6, 8)))
+    return gamma[0], variance
+
+
+def test_design_truth_before_opening_any_replication_seed() -> None:
+    normal = NormalDist()
+    z = normal.inv_cdf(119 / 120) + normal.inv_cdf(.8)
+    for cost, multiplier in (("base", Fraction(1)), ("stress", Fraction(3, 2))):
+        loss, win = independent_rewards(multiplier)
+        # There are two nonoverlapping trades every eight observations, fixed
+        # sizing, and simultaneous A/B alternatives share the same constraints.
+        assert (loss + win) / 8 < 0
+        for reference in ("cash", "ema", "take-all"):
+            values = calibrate(f"{reference}-{cost}", 3)
+            if reference == "take-all":
+                # A is preferred once and B once. When A is preferred both arms
+                # execute A. The second slot compares Bernoulli rates separated
+                # by 2d. Shared shocks cancel in expectation, as do fixed fees.
+                mean = float(win - loss) * (2 * values.preference_edge) / 8
+                d = values.preference_edge
+                split = .5 + d
+                # In the selected-B slot, the two indicators disagree with
+                # probability 2d in a shared draw and q²+(1-q)² independently.
+                discordance = (2 * d + split**2 + (1 - split)**2) / 2
+                squared = discordance * float((win - loss)**2) / 2
+            else:
+                p = values.probability
+                mean = (p * float(win) + (1 - p) * float(loss)) / 4
+                squared = p * float(win**2) + (1 - p) * float(loss**2)
+            gamma0, variance = independent_variance(mean, 4 * mean, squared, relative=reference == "take-all")
+            assert values.expected_effect == pytest.approx(mean, abs=1e-15)
+            assert values.gamma0 == pytest.approx(gamma0, abs=1e-15)
+            assert values.expected_effect == pytest.approx(z * (variance / 288) ** .5, abs=1e-14)
+
+
+def test_joined_stochastic_pilot_uses_real_fills_and_completes_consumed_ledger(tmp_path: Path) -> None:
+    path = tmp_path / "pilot.sqlite"
+    registry = Registry(path)
+    plan = pilot_programme(20261228)
+    pilot = run_control_pilot(plan, registry)
+    assert pilot["engineering"] is True
+    assert registry.control_progress(plan.programme_id) == {
+        "state": "COMPLETED", "reason": None, "started": 9, "completed": 9, "invalid": 0, "scheduled": 9,
+        "unfinished": 0, "consumed": True,
+    }
+    with sqlite3.connect(path) as db:
+        saved = db.execute("SELECT sha, body FROM control_result_artifacts_v1 ORDER BY scenario_id").fetchall()
+        assert db.execute("SELECT SUM(engine_calls), SUM(inference_calls), SUM(fit_calls), SUM(artifact_bytes)"
+                          " FROM control_result_usage_v1").fetchone() == (162, 9, 3, sum(len(body) for _, body in saved))
+    for sha, body in saved:
+        assert digest(body) == sha
+        row = json.loads(body)
+        assert len(row["inference"]["lengths"]) == 3 and len(row["ledger"]) == 18
+        assert tuple(c["hypothesis_id"] for c in row["inference"]["lengths"][0]["comparisons"]) == FAMILY
+        assert len(row["fits"]) == (3 if row["scenario"] == "permuted-label" else 0)
+        for _, factor, arm, _, trades, _, _ in row["ledger"]:
+            loss, win = independent_rewards(Fraction(str(factor)))
+            equity = 10_000.
+            for trade in trades:
+                expected = equity * float(win if trade["exit_reason"] == "TARGET" else loss)
+                assert trade["net_pnl"] == pytest.approx(expected, abs=3e-10)
+                equity += expected
+            if arm == "take-all":
+                assert {trade["symbol"] for trade in trades} == {"A"}
+            if arm == "candidate":
+                assert sum(trade["symbol"] == "A" for trade in trades) == 12
+    with pytest.raises(ResearchError, match="control_programme_consumed"):
+        run_control_pilot(plan, Registry(path))
+
+
+def test_registered_programme_requires_separate_compute_approval(tmp_path: Path) -> None:
+    registry = Registry(tmp_path / "official.sqlite")
+    policy, _ = programme()
+    plan = pilot_programme(20261228, "registered-engineering-example").model_copy(
+        update={"activated_policy_sha256": policy.sha256},
+    )
+    registry.register_controls(plan)
+    assert registry.control_progress(plan.programme_id)["state"] == "REGISTERED"
+    registry.activate_control_policy(policy)
+    with pytest.raises(ResearchError, match="control_budget_unapproved"):
+        run_controls(plan, registry)
+    # An insufficient fit reservation must stop before the official seed schedule.
+    registry.approve_control_budget(budget(plan, fit_calls=1799))
+    assert registry.control_progress(plan.programme_id)["state"] == "APPROVED"
+    with pytest.raises(ResearchError, match="control_budget_exhausted"):
+        run_controls(plan, registry)
+    assert registry.control_progress(plan.programme_id)["consumed"] is False
+
+
+@pytest.mark.parametrize(("error", "state", "invalid"), (
+    ("control_artifact_budget", "FAILED", 1),
+    ("worker_interrupted", "INTERRUPTED", 0),
+))
+def test_joined_programme_persists_failed_or_interrupted_attempt(
+    tmp_path: Path, monkeypatch, error: str, state: str, invalid: int,
+) -> None:
+    path = tmp_path / "bounded.sqlite"
+    registry = Registry(path)
+    plan = pilot_programme(20261228)
+
+    def exhausted(_scenario, _folds, _seed, work: ControlWork):
+        if error == "worker_interrupted":
+            raise KeyboardInterrupt
+        work.retain(b"x" * (1 + work.budget.artifact_bytes))
+
+    monkeypatch.setattr("research.control_generator.generate", exhausted)
+    if error == "worker_interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            run_control_pilot(plan, registry)
+    else:
+        with pytest.raises(ResearchError, match=error):
+            run_control_pilot(plan, registry)
+    fresh = Registry(path)
+    result = fresh.control_progress(plan.programme_id)
+    assert (result["state"], result["started"], result["invalid"], result["unfinished"]) == (
+        state, 1, invalid, 1 - invalid,
+    )
+    with pytest.raises(ResearchError, match="control_programme_consumed"):
+        run_control_pilot(plan, fresh)
