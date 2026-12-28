@@ -6,12 +6,19 @@ import argparse
 import gzip
 import json
 import sqlite3
+import subprocess
+import sys
+from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
+from time import sleep
 from typing import Any
+
+import psutil  # type: ignore[import-untyped]
 
 from research import control_generator
 from research.controls import ControlWork, ProgrammeBudget
+from research.limits import WorkerStorage, measure_module
 from research.robustness import seed_for
 
 MASTER_SEED = 20261229
@@ -65,15 +72,77 @@ def compare(directory: Path, archive: Path) -> dict[str, object]:
             "canonical_bytes": sum(len(raw) for _, raw in left.values()), "scenarios": evidence}
 
 
+def host_child(mode: str, database: Path) -> None:
+    if mode == "commit":
+        try:
+            allocation = bytearray(112 << 20)
+        except MemoryError:
+            print("112 MiB allocation denied", flush=True)
+            return
+        raise AssertionError(f"Kernel accepted {len(allocation)} bytes")
+    if mode == "timeout":
+        descendant = subprocess.Popen([sys.executable, "-B", "-c", "from time import sleep; sleep(60)"])
+        print(descendant.pid, flush=True)
+        sleep(60)
+        raise AssertionError("Timeout failed")
+    with sqlite3.connect(database) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("CREATE TABLE witness(value BLOB)")
+        db.execute("INSERT INTO witness VALUES (zeroblob(2097152))")
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE witness SET value=randomblob(2097152)")
+        print("uncommitted rollback journal", flush=True)
+        sleep(60)
+        raise AssertionError("Sampled rollback journal limit failed")
+
+
+def exercise_host(directory: Path) -> dict[str, object]:
+    directory.mkdir()
+    scratch = directory / "scratch"
+    scratch.mkdir()
+    database = directory / "journal.sqlite"
+    storage = WorkerStorage(database, scratch, 32 << 20, 1 << 20, 8 << 20)
+    evidence = {}
+    for mode, state in (("commit", "completed"), ("timeout", "timeout"), ("journal", "journal_storage_limit")):
+        out = directory / (mode + ".txt")
+        result = measure_module("docs.engineering.evidence.p1d_ir27_integrity_probe",
+                                ("--child", mode, "--database", str(database)),
+                                directory=Path.cwd(), stdout=out, stderr=out.with_suffix(".err"),
+                                seconds=5 if mode == "timeout" else 30, rss=96 << 20,
+                                kernel_tree_limit=True, storage=storage)
+        assert result.state == state, (mode, result)
+        assert result.peak_tree_commit_bytes is not None and 0 < result.peak_tree_commit_bytes <= 96 << 20
+        if mode == "commit":
+            assert out.read_text().strip() == "112 MiB allocation denied"
+        elif mode == "timeout":
+            assert not psutil.pid_exists(int(out.read_text().strip()))
+        else:
+            assert result.peak_journal_bytes > 1 << 20
+            with sqlite3.connect(database) as db:
+                assert db.execute("SELECT value=zeroblob(2097152) FROM witness").fetchone() == (1,)
+        evidence[mode] = asdict(result)
+    return {"native_job_commit_cap_bytes": 96 << 20, "requested_commit_bytes": 112 << 20,
+            "sampled_rollback_journal_cap_bytes": 1 << 20, "descendant_terminated": True,
+            "uncommitted_update_rolled_back": True, "exercises": evidence}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--pilots", type=Path)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--host", type=Path)
+    parser.add_argument("--child", choices=("commit", "timeout", "journal"))
+    parser.add_argument("--database", type=Path)
     args = parser.parse_args()
     if args.baseline:
         print(json.dumps(baseline()))
     elif args.pilots is not None and args.archive is not None:
         print(json.dumps(compare(args.pilots, args.archive), indent=2))
+    elif args.host is not None:
+        print(json.dumps(exercise_host(args.host.resolve()), indent=2))
+    elif args.child is not None and args.database is not None:
+        host_child(args.child, args.database)
     else:
-        parser.error("provide --baseline or both --pilots and --archive")
+        parser.error("provide --baseline, --host, or both --pilots and --archive")

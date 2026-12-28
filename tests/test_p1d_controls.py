@@ -368,6 +368,27 @@ def test_joined_stochastic_pilot_uses_real_fills_and_completes_consumed_ledger(t
             exercise_artifact_rejection(row, plan, registry)
     with pytest.raises(ResearchError, match="control_programme_consumed"):
         run_control_pilot(plan, Registry(path))
+    # Verify terminal failure with a fully formed, rehashed artifact in a disposable ledger copy.
+    altered = Registry(tmp_path / "rehashed-artifact.sqlite")
+    with sqlite3.connect(path) as source, sqlite3.connect(altered.path) as target:
+        source.backup(target)
+        target.execute("DELETE FROM control_terminals_v1")
+        body, = target.execute("SELECT body FROM control_result_artifacts_v1 WHERE scenario_id='cash-base'").fetchone()
+        changed = json.loads(body)
+        changed["ledger"][0][3] += 1
+        body = canonical_json(changed)
+        target.execute("UPDATE control_result_artifacts_v1 SET sha=?, body=? WHERE scenario_id='cash-base'",
+                       (digest(body), body))
+    with pytest.raises(ResearchError, match="control_artifact_integrity"):
+        altered.finish_controls(plan.programme_id)
+    assert altered.control_progress(plan.programme_id) == {
+        "state": "FAILED", "reason": "control_artifact_integrity", "started": 9, "completed": 8, "invalid": 1,
+        "scheduled": 9, "unfinished": 0, "consumed": True,
+    }
+    with sqlite3.connect(altered.path) as db:
+        assert db.execute("SELECT scenario_id, replication, reason FROM control_artifact_rejections_v1").fetchall() == [
+            ("cash-base", 0, "control_artifact_integrity"),
+        ]
 
 
 def exercise_artifact_rejection(row: dict, plan: ControlProgramme, registry: Registry) -> None:

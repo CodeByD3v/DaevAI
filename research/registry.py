@@ -199,6 +199,15 @@ CREATE TABLE IF NOT EXISTS control_result_artifacts_v1 (
     FOREIGN KEY(programme_id, scenario_id, replication)
         REFERENCES control_results(programme_id, scenario_id, replication)
 );
+CREATE TABLE IF NOT EXISTS control_artifact_rejections_v1 (
+    programme_id TEXT NOT NULL,
+    scenario_id TEXT NOT NULL,
+    replication INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY(programme_id, scenario_id, replication),
+    FOREIGN KEY(programme_id, scenario_id, replication)
+        REFERENCES control_results(programme_id, scenario_id, replication)
+);
 CREATE TABLE IF NOT EXISTS study_designs (
     registration_id TEXT PRIMARY KEY REFERENCES registrations(id),
     body BLOB NOT NULL
@@ -910,8 +919,8 @@ class Registry:
                 scenarios = {item.scenario_id: item for item in programme.scenarios}
                 rows = connection.execute(
                     "SELECT a.sha, CASE WHEN length(a.body)<=? THEN a.body END,"
-                    " r.detected, a.scenario_id, w.replication, w.seed"
-                    " FROM control_results r JOIN control_result_artifacts_v1 a"
+                    " r.detected, r.scenario_id, w.replication, w.seed"
+                    " FROM control_results r LEFT JOIN control_result_artifacts_v1 a"
                     " USING (programme_id, scenario_id, replication) JOIN control_attempts w"
                     " USING (programme_id, scenario_id, replication)"
                     " WHERE r.programme_id=? AND r.detected IS NOT NULL",
@@ -922,10 +931,15 @@ class Registry:
                     for sha, body, detected, scenario, index, seed in rows:
                         if resource_check is not None:
                             resource_check()
-                        if (body is None or scenario not in scenarios or index != 0
-                                or seed != f"{seed_for(programme.seed, f'pilot-{scenario}', 0):064x}"):
-                            raise ResearchError("control_artifact_integrity")
-                        verify_control_artifact(body, sha, programme, scenarios[scenario], index, seed, bool(detected))
+                        try:
+                            if (body is None or scenario not in scenarios or index != 0
+                                    or seed != f"{seed_for(programme.seed, f'pilot-{scenario}', 0):064x}"):
+                                raise ResearchError("control_artifact_integrity")
+                            verify_control_artifact(body, sha, programme, scenarios[scenario], index, seed, bool(detected))
+                        except ResearchError as error:
+                            connection.execute("INSERT INTO control_artifact_rejections_v1 VALUES (?, ?, ?, ?)",
+                                               (programme_id, scenario, index, error.reason))
+                            raise
                         count += 1
                     if resource_check is not None:
                         resource_check()
@@ -954,8 +968,10 @@ class Registry:
             started, = connection.execute("SELECT COUNT(*) FROM control_attempts WHERE programme_id=?",
                                           (programme_id,)).fetchone()
             completed, invalid = connection.execute(
-                "SELECT COUNT(detected), COUNT(*)-COUNT(detected) FROM control_results WHERE programme_id=?",
-                (programme_id,),
+                "WITH counts AS (SELECT COUNT(*) total, COUNT(CASE WHEN a.reason IS NULL THEN r.detected END) valid"
+                " FROM control_results r LEFT JOIN control_artifact_rejections_v1 a"
+                " USING (programme_id, scenario_id, replication) WHERE r.programme_id=?)"
+                " SELECT valid, total-valid FROM counts", (programme_id,),
             ).fetchone()
             last = connection.execute(
                 "SELECT state, reason FROM control_terminals_v1 WHERE programme_id=?"
