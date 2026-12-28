@@ -15,6 +15,7 @@ from research.contracts import (
     MAX_SNAPSHOT_BYTES,
     AccessEvent,
     Freeze,
+    InputAccounting,
     Outcome,
     ReadPlan,
     Registration,
@@ -82,6 +83,10 @@ CREATE TABLE IF NOT EXISTS access_events (
     body BLOB NOT NULL,
     audit BLOB
 );
+CREATE TABLE IF NOT EXISTS access_input_accounting_v1 (
+    freeze_id TEXT PRIMARY KEY REFERENCES consumed(freeze_id),
+    body BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS acquisitions (
     id TEXT PRIMARY KEY,
     root_id TEXT NOT NULL,
@@ -102,6 +107,10 @@ CREATE TABLE IF NOT EXISTS acquisition_events (
     utc_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS acquisition_history ON acquisition_events(id, sequence);
+CREATE TABLE IF NOT EXISTS acquisition_input_accounting_v1 (
+    id TEXT PRIMARY KEY REFERENCES acquisitions(id),
+    body BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS coverage_audits (
     id TEXT PRIMARY KEY,
     acquisition_id TEXT NOT NULL REFERENCES acquisitions(id),
@@ -405,17 +414,27 @@ class Registry:
             status = "RECORDED"
         finally:
             session.open = False
-            counts = session.counts
+            tracker = session.tracker
+            summary = (tracker.summary() if tracker is not None else
+                       InputAccounting(families={}, completeness="unknown", contamination="unknown"))
+            if tracker is not None and tracker.violation:
+                status = "CONTAMINATED"
+            complete = summary.completeness == "complete"
             event = AccessEvent.model_validate({
                 "access_id": access_id, "state": status, "utc_ms": self._clock(),
-                "reason": None if status == "RECORDED" else "evaluation_interrupted",
-                "rows": None if counts is None else sum(row[0] for row in counts.values()),
-                "byte_count": None if counts is None else sum(row[1] for row in counts.values()),
+                "reason": summary.reason or (None if status == "RECORDED" else "evaluation_interrupted"),
+                "rows": sum(counts.received_records for counts in summary.families.values()) if complete else None,
+                "byte_count": summary.received_bytes,
             })
             with self._write() as connection:
+                if status == "CONTAMINATED":
+                    connection.execute("INSERT OR IGNORE INTO contamination VALUES (?, ?, ?)",
+                                       (freeze.grant_sha256, event.utc_ms, event.reason))
                 connection.execute("INSERT INTO access_events VALUES (NULL, ?, ?, ?)", (
-                    freeze.freeze_id, event.canonical_bytes, None if counts is None else canonical_json(counts),
+                    freeze.freeze_id, event.canonical_bytes, None,
                 ))
+                connection.execute("INSERT INTO access_input_accounting_v1 VALUES (?, ?)",
+                                   (freeze.freeze_id, summary.canonical_bytes))
 
     def _log_denial(self, freeze_id: str, reason: str) -> None:
         event = AccessEvent(access_id=uuid4().hex, state="DENIED", utc_ms=self._clock(), reason=reason,
@@ -441,12 +460,24 @@ class Registry:
                                 reason="worker_interrupted")
             connection.execute("INSERT INTO access_events (freeze_id, body) VALUES (?, ?)",
                                (freeze_id, event.canonical_bytes))
+            unknown = InputAccounting(families={}, completeness="unknown", contamination="unknown",
+                                      reason="worker_interrupted")
+            connection.execute("INSERT INTO access_input_accounting_v1 VALUES (?, ?)",
+                               (freeze_id, unknown.canonical_bytes))
 
     def access_events(self, freeze_id: str) -> tuple[AccessEvent, ...]:
         with self._connection() as connection:
             return tuple(decode(AccessEvent, body) for body, in connection.execute(
                 "SELECT body FROM access_events WHERE freeze_id=? ORDER BY sequence", (freeze_id,),
             ))
+
+    def frozen_input_accounting(self, freeze_id: str) -> InputAccounting:
+        with self._connection() as connection:
+            row = connection.execute("SELECT body FROM access_input_accounting_v1 WHERE freeze_id=?",
+                                     (freeze_id,)).fetchone()
+            if row is None:
+                return InputAccounting(families={}, completeness="unknown", contamination="unknown")
+            return decode(InputAccounting, row[0])
 
     def mark_frozen_contaminated(self, freeze_id: str) -> None:
         freeze = self.freeze(freeze_id)
@@ -512,6 +543,7 @@ class Registry:
 
     def prepare_acquisition(
         self, lease: ReadLease, reference: SnapshotRef, size: int, *, audit_id: str, audit_sha: str,
+        accounting: InputAccounting | None = None,
     ) -> None:
         lease.require_payload()
         with self._write() as connection:
@@ -526,6 +558,9 @@ class Registry:
                                 size, self._clock()))
             connection.execute("INSERT INTO coverage_audits VALUES (?, ?, ?, ?, NULL)",
                                (audit_id, reference.acquisition_id, reference.manifest_sha256, audit_sha))
+            if accounting is not None:
+                connection.execute("INSERT INTO acquisition_input_accounting_v1 VALUES (?, ?)",
+                                   (reference.acquisition_id, accounting.canonical_bytes))
 
     def publish_acquisition(self, lease: ReadLease, reference: SnapshotRef) -> None:
         lease.require_payload()
@@ -557,11 +592,22 @@ class Registry:
                 raise ResearchError("snapshot_integrity")
             return str(row[0])
 
-    def fail_acquisition(self, acquisition_id: str) -> None:
+    def fail_acquisition(self, acquisition_id: str, *, accounting: InputAccounting | None = None) -> None:
         with self._write() as connection:
             if self._last_acquisition(connection, acquisition_id)[0] == "STARTED":
                 connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'ERROR', NULL, NULL, NULL, ?)",
                                    (acquisition_id, self._clock()))
+                if accounting is not None:
+                    connection.execute("INSERT INTO acquisition_input_accounting_v1 VALUES (?, ?)",
+                                       (acquisition_id, accounting.canonical_bytes))
+
+    def acquisition_input_accounting(self, acquisition_id: str) -> InputAccounting:
+        with self._connection() as connection:
+            row = connection.execute("SELECT body FROM acquisition_input_accounting_v1 WHERE id=?",
+                                     (acquisition_id,)).fetchone()
+            if row is None:
+                return InputAccounting(families={}, completeness="unknown", contamination="unknown")
+            return decode(InputAccounting, row[0])
 
     def snapshot_location(self, lease: ReadLease, reference: SnapshotRef, root_id: str) -> str:
         lease.require_snapshot(reference)
@@ -851,6 +897,23 @@ class Registry:
         with self._write() as connection:
             if frozen_grant_sha is not None:
                 self._check_frozen_clean(connection, frozen_grant_sha)
+                row = connection.execute(
+                    "SELECT c.access_id, a.body FROM consumed c"
+                    " JOIN access_input_accounting_v1 a ON a.freeze_id=c.freeze_id"
+                    " JOIN freezes f ON f.id=c.freeze_id"
+                    " WHERE c.freeze_id=? AND c.grant_sha=? AND f.registration_id=?",
+                    (run_id, frozen_grant_sha, registration_id),
+                ).fetchone()
+                if row is None:
+                    raise ResearchError("access_accounting_incomplete")
+                summary = decode(InputAccounting, row[1])
+                events = (decode(AccessEvent, body) for body, in connection.execute(
+                    "SELECT body FROM access_events WHERE freeze_id=? ORDER BY sequence DESC", (run_id,),
+                ))
+                final = next((event for event in events if event.access_id == row[0]), None)
+                if (final is None or final.state != "RECORDED" or summary.completeness != "complete"
+                        or summary.contamination != "none_observed"):
+                    raise ResearchError("access_accounting_incomplete")
             connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
                                (run_id, registration_id, requester, path, projection))
             connection.execute("INSERT INTO release_manifest_pins_v1 VALUES (?, ?)", (run_id, manifest_sha))

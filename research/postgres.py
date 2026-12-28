@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,13 +24,15 @@ from research.contracts import (
     MAX_RECORD_BYTES,
     ReadWindow,
     ResearchError,
+    SourceContractViolation,
     SourceIdentity,
+    SourceRecordRejection,
 )
 from research.datasets import SourceRow
 
 _PAGE = 4096
 _QUERY = text("""
-SELECT symbol, event_ms,
+SELECT family, symbol, event_ms,
        CASE WHEN octet_length(kind) <= 256 THEN kind END AS kind,
        CASE WHEN octet_length(record_id) <= 256 THEN record_id END AS record_id,
        observed_ms, received_ms, available_ms, attestation_ms,
@@ -67,6 +70,7 @@ class PostgresRead:
             raise ResearchError("source_cursor_in_use")
         self._reading = True
         identity = self._lease.grant.source
+        market_ids = dict.fromkeys(self._lease.plan.markets, 0)
         try:
             async with self._connection.stream(_QUERY, {
                 "family": window.family, "markets": list(self._lease.plan.markets), "venue": identity.venue,
@@ -80,13 +84,19 @@ class PostgresRead:
                 async for partition in stream.mappings().partitions(_PAGE):
                     self._lease.require_window(window)
                     for item in partition:
+                        if item.family != window.family or window.family == "funding" and item.attestation_ms is None:
+                            raise SourceContractViolation("source_outside_read_window")
+                        row = SourceRow(window.family, item.symbol, item.event_ms, item.kind, item.record_id,
+                                        item.observed_ms, item.received_ms, item.available_ms, item.availability_ref, ())
+                        row.verify_scope(window, market_ids, funding_attestation=item.attestation_ms)
                         if (not isinstance(item.payload, list) or item.kind is None or item.record_id is None):
-                            raise ResearchError("invalid_source_record")
-                        if window.family == "funding" and (len(item.payload) < 6 or item.payload[5] != item.attestation_ms):
-                            raise ResearchError("invalid_source_record")
-                        yield SourceRow(window.family, item.symbol, item.event_ms, item.kind, item.record_id,
-                                        item.observed_ms, item.received_ms, item.available_ms, item.availability_ref,
-                                        tuple(item.payload))
+                            raise SourceRecordRejection("invalid_source_record")
+                        row = replace(row, payload=tuple(item.payload))
+                        if window.family == "funding":
+                            row.verify_scope(window, market_ids)
+                            if row.payload[5] != item.attestation_ms:
+                                raise SourceRecordRejection("invalid_source_record")
+                        yield row
         except SQLAlchemyError as exc:
             reason = "statement_timeout" if getattr(getattr(exc, "orig", None), "sqlstate", "") == "57014" else "source_read_failed"
             raise ResearchError(reason) from None

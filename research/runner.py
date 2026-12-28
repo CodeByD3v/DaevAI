@@ -18,7 +18,7 @@ from pydantic import Field
 
 from backtest.models import BacktestConfig
 from features.registry import FeatureProfile
-from research.access import ReadLease, authorize, utc_ms
+from research.access import InputTracker, ReadLease, authorize, utc_ms
 from research.contracts import (
     BAR_MS,
     REGISTRATION_BYTES,
@@ -290,11 +290,13 @@ class Coordinator:
         run_id = freeze.freeze_id
         with self.registry.frozen_access(lease, freeze) as enrolled:
             enrolled.require_payload()
-            fields = {"status": "INSUFFICIENT", "reason": "synthetic_freeze_fixture",
-                      "freeze_sha256": freeze.sha256}
-            manifest = publish(out, {"registration_sha256": record.sha256, **fields},
-                               {"decision.json": fields}, operation={"run_id": run_id, "utc_ms": self.clock()},
-                               max_bytes=min(64 << 10, self.store.quota_bytes))
+            enrolled.track_source(InputTracker(complete=True))
+        fields = {"status": "INSUFFICIENT", "reason": "synthetic_freeze_fixture",
+                  "freeze_sha256": freeze.sha256}
+        self.registry.require_frozen_clean(freeze)
+        manifest = publish(out, {"registration_sha256": record.sha256, **fields},
+                           {"decision.json": fields}, operation={"run_id": run_id, "utc_ms": self.clock()},
+                           max_bytes=min(64 << 10, self.store.quota_bytes))
         projection = str(manifest["projection_sha256"])
         self.registry.record_release(run_id, record.registration_id, grant.requester, out.name, projection,
                                      digest(canonical_json(manifest)), frozen_grant_sha=freeze.grant_sha256)
@@ -321,20 +323,19 @@ class Coordinator:
             async with self.store.capture_frozen(enrolled, _SyntheticSource(lease.grant), record.dataset_sha256) as snapshot:
                 outputs = _run_study(snapshot, plan, spec, self.root)
                 reference = snapshot.manifest.reference
-            inference = outputs["inference.json"]
-            fields = {"status": "RECORDED", "reason": "non_confirmatory_evidence",
-                      "freeze_sha256": freeze.sha256, "folds": len(plan.folds),
-                      "inference_status": "available" if isinstance(inference, dict) and "lengths" in inference
-                      else "insufficient"}
-            enrolled.recheck()
-            self.registry.require_frozen_clean(freeze)
-            manifest = publish(
-                out, {"registration_sha256": record.sha256, "dataset_content_id": reference.content_id, **fields},
-                {"decision.json": fields}, operation={
-                    "run_id": freeze.freeze_id, "utc_ms": self.clock(),
-                    "snapshot": reference.model_dump(mode="json"), "access_scope_sha256": lease.plan.sha256,
-                }, max_bytes=min(64 << 10, spec.max_report_bytes),
-            )
+        inference = outputs["inference.json"]
+        fields = {"status": "RECORDED", "reason": "non_confirmatory_evidence",
+                  "freeze_sha256": freeze.sha256, "folds": len(plan.folds),
+                  "inference_status": "available" if isinstance(inference, dict) and "lengths" in inference
+                  else "insufficient"}
+        self.registry.require_frozen_clean(freeze)
+        manifest = publish(
+            out, {"registration_sha256": record.sha256, "dataset_content_id": reference.content_id, **fields},
+            {"decision.json": fields}, operation={
+                "run_id": freeze.freeze_id, "utc_ms": self.clock(),
+                "snapshot": reference.model_dump(mode="json"), "access_scope_sha256": lease.plan.sha256,
+            }, max_bytes=min(64 << 10, spec.max_report_bytes),
+        )
         projection = str(manifest["projection_sha256"])
         self.registry.record_release(freeze.freeze_id, record.registration_id, lease.grant.requester, out.name,
                                      projection, digest(canonical_json(manifest)), frozen_grant_sha=freeze.grant_sha256)

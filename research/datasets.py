@@ -29,7 +29,7 @@ from time import monotonic
 from typing import BinaryIO, Protocol, Self, TypeAlias, cast
 from uuid import uuid4
 
-from research.access import ReadLease, utc_ms
+from research.access import InputCounters, InputTracker, ReadLease, utc_ms
 from research.contracts import (
     BAR_MS,
     DAY_MS,
@@ -46,7 +46,9 @@ from research.contracts import (
     Shard,
     SnapshotManifest,
     SnapshotRef,
+    SourceContractViolation,
     SourceIdentity,
+    SourceRecordRejection,
     Span,
 )
 from research.coverage import CoverageBuilder, WindowCoverage
@@ -56,6 +58,8 @@ from research.registry import Registry
 
 _BUCKET_MS = 7 * DAY_MS
 _EXPORT_SECONDS = 180
+# The approved 1 GiB decoded-byte ceiling is independent of the retained quota.
+_DECODED_BYTES = MAX_SNAPSHOT_BYTES
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _KINDS: dict[Family, tuple[str, ...]] = {
     "lifetime": ("listing", "delivery", "generation"),
@@ -124,27 +128,15 @@ class SourceRow:
     payload: tuple[Scalar, ...]
 
     def verify(self, window: ReadWindow, markets: dict[str, int]) -> None:
-        if (self.family != window.family or self.symbol not in markets or not _stamp(self.event_ms)
-                or not window.event.start <= self.event_ms < window.event.end):
-            raise ResearchError("source_outside_read_window")
+        self.verify_scope(window, markets)
+        self._verify_payload()
+
+    def _verify_payload(self) -> None:
         bar = self.family in ("trade", "mark")
-        if bar and (self.event_ms % BAR_MS or self.event_ms + BAR_MS > window.event.end):
-            raise ResearchError("source_outside_read_window")
-        if self.observed_ms is None or self.received_ms is None:
-            raise ResearchError("source_version_unproved")
         clocks = (self.observed_ms, self.received_ms, self.available_ms)
-        for stamp in clocks:
-            if stamp is not None and (not _stamp(stamp) or not window.evidence.start <= stamp < window.evidence.end):
-                raise ResearchError("source_outside_read_window")
         attested = self.event_ms + (BAR_MS if bar else 0)
         if self.family == "funding":
-            if len(self.payload) != len(_PAYLOAD["funding"]):
-                raise ResearchError("invalid_record")
-            event = self.payload[5]
-            if (type(event) is not int or not window.evidence.start <= event < window.evidence.end
-                    or self.kind == "regular" and event != self.event_ms):
-                raise ResearchError("source_outside_read_window")
-            attested = event
+            attested = cast(int, self.payload[5])
         known = [attested, *(stamp for stamp in clocks if stamp is not None)]
         if (self.kind not in _KINDS[self.family] or not _text(self.record_id)
                 or (self.availability_ref is not None and not _text(self.availability_ref))
@@ -156,6 +148,30 @@ class SourceRow:
                 _field(kind, value) for kind, value in zip(fields, self.payload, strict=True))
                 or (self.available_ms is None and self.payload[-1] is None)):
             raise ResearchError("invalid_record")
+
+    def verify_scope(
+        self, window: ReadWindow, markets: dict[str, int], *, funding_attestation: int | None = None,
+    ) -> None:
+        if (self.family != window.family or type(self.symbol) is not str or self.symbol not in markets
+                or not _stamp(self.event_ms)
+                or not window.event.start <= self.event_ms < window.event.end):
+            raise SourceContractViolation("source_outside_read_window")
+        bar = self.family in ("trade", "mark")
+        if bar and (self.event_ms % BAR_MS or self.event_ms + BAR_MS > window.event.end):
+            raise SourceContractViolation("source_outside_read_window")
+        if self.observed_ms is None or self.received_ms is None:
+            raise SourceContractViolation("source_version_unproved")
+        clocks = (self.observed_ms, self.received_ms, self.available_ms)
+        for stamp in clocks:
+            if stamp is not None and (not _stamp(stamp) or not window.evidence.start <= stamp < window.evidence.end):
+                raise SourceContractViolation("source_outside_read_window")
+        if self.family == "funding":
+            if funding_attestation is None and (type(self.payload) is not tuple or len(self.payload) < 6):
+                raise SourceContractViolation("source_version_unproved")
+            event = self.payload[5] if funding_attestation is None else funding_attestation
+            if (type(event) is not int or not window.evidence.start <= event < window.evidence.end
+                    or self.kind == "regular" and event != self.event_ms):
+                raise SourceContractViolation("source_outside_read_window")
 
     def encode(self, market_id: int) -> bytes:
         line = canonical_json({"v": (
@@ -309,13 +325,17 @@ def _merged_rows(
 
 
 class _ShardWriter:
-    def __init__(self, directory: Path, limit: int, deadline: float) -> None:
+    def __init__(self, directory: Path, limit: int, deadline: float, tracker: InputTracker) -> None:
         self.directory = directory
         self.limit = limit
         self.deadline = deadline
         self.shards: list[Shard] = []
         self.total_rows = 0
         self.total_bytes = 0
+        self.received = 0
+        self.decoded = 0
+        self.tracker = tracker
+        self.guard = WorkerGuard(_EXPORT_SECONDS, REPLAY_RSS)
         self.file: BinaryIO | None = None
         self._hash = hashlib.sha256()
         self._rows = self._size = self._first = self._last = 0
@@ -341,18 +361,57 @@ class _ShardWriter:
         coverage: WindowCoverage | None,
     ) -> None:
         lease.require_window(window)
-        account_reads = lease.operation == "evaluate-frozen"
+        counts = self.tracker.families.setdefault(window.family, InputCounters())
         ordering = _Ordering()
         bucket = part = 0
         try:
-            async for row in source.rows(window):
+            rows = aiter(source.rows(window))
+            while True:
+                try:
+                    row = await anext(rows)
+                except StopAsyncIteration:
+                    break
+                except (SourceContractViolation, SourceRecordRejection) as error:
+                    counts.received_records += 1
+                    counts.rejected_records += 1
+                    if isinstance(error, SourceContractViolation):
+                        self.tracker.violation = error.reason
+                    raise
+                except ResearchError as error:
+                    if error.reason in {"source_read_failed", "invalid_source_record", "statement_timeout",
+                                        "source_cursor_in_use", "scope_denied", "freeze_required"}:
+                        raise ResearchError(error.reason) from None
+                    raise ResearchError("source_read_failed") from None
+                except Exception:  # noqa: BLE001 - do not surface a provider's exception payload
+                    raise ResearchError("source_read_failed") from None
+                counts.received_records += 1
+                self.received += 1
                 if monotonic() > self.deadline:
                     raise ResearchError("snapshot_timeout")
-                row.verify(window, ids)
-                line = row.encode(ids[row.symbol])
-                if account_reads:
-                    lease.account(row.family, rows=1, size=len(line))
+                if self.received % 4096 == 0:
+                    self.guard.check()
+                try:
+                    if type(row) is not SourceRow:
+                        raise SourceContractViolation("source_version_unproved")
+                    row.verify_scope(window, ids)
+                    if self.received > MAX_RECORDS:
+                        raise ResearchError("decoded_rows_limit")
+                    row._verify_payload()
+                    counts.validated_records += 1
+                    line = row.encode(ids[row.symbol])
+                    counts.decoded_bytes += len(line)
+                    self.decoded += len(line)
+                    if self.decoded > _DECODED_BYTES:
+                        raise ResearchError("decoded_bytes_limit")
+                except SourceContractViolation as error:
+                    counts.rejected_records += 1
+                    self.tracker.violation = error.reason
+                    raise
+                except ResearchError:
+                    counts.rejected_records += 1
+                    raise
                 if not ordering.offer(row, line, "source_order"):
+                    counts.duplicate_records += 1
                     continue
                 next_bucket = row.event_ms // _BUCKET_MS
                 if (self.file is None or bucket != next_bucket or self._size + len(line) > MAX_SHARD_BYTES
@@ -369,6 +428,8 @@ class _ShardWriter:
                     raise ResearchError("snapshot_size_limit")
                 self._hash.update(line)
                 self.file.write(line)
+                counts.retained_records += 1
+                counts.retained_bytes += len(line)
                 self._rows += 1
                 self._size += len(line)
                 self._last = row.event_ms
@@ -377,6 +438,9 @@ class _ShardWriter:
             self.finish(segment, bucket, part, window)
             if coverage is not None:
                 coverage.finish()
+        except ResearchError as error:
+            self.tracker.reason = error.reason
+            raise
         finally:
             if self.file is not None:
                 self.file.close()
@@ -475,11 +539,17 @@ class DatasetStore:
         with TemporaryDirectory(prefix=".frozen-", dir=self.root) as private:
             staging = Path(private) / "input"
             staging.mkdir()
+            tracker = InputTracker()
+            lease.track_source(tracker)
             try:
                 async with asyncio.timeout(_EXPORT_SECONDS):
-                    manifest = await self._build(lease, source, staging, uuid4().hex, limit, self.clock(), None)
+                    manifest = await self._build(lease, source, staging, uuid4().hex, limit, self.clock(), None, tracker)
             except TimeoutError:
+                tracker.reason = "snapshot_timeout"
                 raise ResearchError("snapshot_timeout") from None
+            except ResearchError as error:
+                tracker.reason = error.reason
+                raise
             if manifest.content_id != expected_content:
                 raise ResearchError("snapshot_integrity")
             scratch = TemporaryDirectory(prefix="verified-", dir=private)
@@ -507,18 +577,19 @@ class DatasetStore:
         key, limit = self.registry.reserve_acquisition(lease, self.root_id, destination.name, self.quota_bytes)
         staging = self.root / f".staged-{key}"
         prepared = False
+        tracker = InputTracker()
         try:
             if shutil.disk_usage(self.root).free < limit:
                 raise ResearchError("snapshot_quota")
             staging.mkdir()
             started = self.clock()
             async with asyncio.timeout(_EXPORT_SECONDS):
-                manifest = await self._build(lease, source, staging, key, limit, started, parent)
+                manifest = await self._build(lease, source, staging, key, limit, started, parent, tracker)
             reference = manifest.reference
             self.registry.prepare_acquisition(
                 lease, reference, sum(shard.size for shard in manifest.shards)
                 + manifest.coverage_bytes + len(manifest.canonical_bytes),
-                audit_id=manifest.audit_id, audit_sha=manifest.coverage_sha256,
+                audit_id=manifest.audit_id, audit_sha=manifest.coverage_sha256, accounting=tracker.summary(),
             )
             prepared = True
             # Reserve the destination with an exclusive mkdir in the private root.
@@ -527,24 +598,29 @@ class DatasetStore:
             self.registry.publish_acquisition(lease, reference)
             return reference
         except TimeoutError:
+            tracker.reason = "snapshot_timeout"
             raise ResearchError("snapshot_timeout") from None
         except OSError:
+            tracker.reason = "snapshot_publication_error"
             raise ResearchError("snapshot_publication_error") from None
+        except ResearchError as error:
+            tracker.reason = error.reason
+            raise
         finally:
             if not prepared:
                 if staging.is_dir():
                     shutil.rmtree(staging)
-                self.registry.fail_acquisition(key)
+                self.registry.fail_acquisition(key, accounting=tracker.summary())
 
     async def _build(
         self, lease: ReadLease, source: SnapshotSource, staging: Path, key: str, limit: int, started: int,
-        parent: SnapshotRef | None,
+        parent: SnapshotRef | None, tracker: InputTracker,
     ) -> SnapshotManifest:
         windows = tuple(sorted(lease.windows, key=_window_key))
         markets = tuple(sorted(lease.plan.markets))
         ids = {market: index for index, market in enumerate(markets)}
         deadline = monotonic() + _EXPORT_SECONDS
-        writer = _ShardWriter(staging, limit, deadline)
+        writer = _ShardWriter(staging, limit, deadline, tracker)
         audit = CoverageBuilder(markets)
         lease.require_payload()
         async with source.open(lease) as session:
@@ -564,6 +640,11 @@ class DatasetStore:
                     combined.finish()
                 if monotonic() > deadline:
                     raise ResearchError("snapshot_timeout")
+        if tracker.violation:
+            raise SourceContractViolation(tracker.violation)
+        if tracker.reason:
+            raise ResearchError(tracker.reason)
+        tracker.complete = True
         audit_id = uuid4().hex
         manifest = SnapshotManifest(
             acquisition_id=key, content_id="0" * 64, source=source.identity,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from time import time_ns
 from typing import TypeVar
 
@@ -13,12 +13,14 @@ from research.contracts import (
     BAR_MS,
     ActivePolicy,
     Family,
+    InputAccounting,
     Operation,
     ReadPlan,
     ReadWindow,
     ResearchError,
     ScopeGrant,
     SnapshotRef,
+    SourceCounts,
     Span,
 )
 
@@ -83,15 +85,36 @@ def _scope(
 
 
 @dataclass(slots=True)
+class InputCounters:
+    received_records: int = 0
+    validated_records: int = 0
+    rejected_records: int = 0
+    duplicate_records: int = 0
+    retained_records: int = 0
+    decoded_bytes: int = 0
+    retained_bytes: int = 0
+
+
+@dataclass(slots=True)
+class InputTracker:
+    families: dict[Family, InputCounters] = field(default_factory=dict)
+    complete: bool = False
+    violation: str | None = None
+    reason: str | None = None
+
+    def summary(self) -> InputAccounting:
+        return InputAccounting(
+            families={family: SourceCounts.model_validate(asdict(counts)) for family, counts in self.families.items()},
+            completeness="complete" if self.complete else "incomplete",
+            contamination="possible" if self.violation else "none_observed",
+            reason=self.violation or self.reason,
+        )
+
+
+@dataclass(slots=True)
 class _FrozenRead:
     open: bool = True
-    counts: dict[Family, tuple[int, int]] | None = None
-
-    def account(self, family: Family, rows: int, size: int) -> None:
-        if self.counts is None:
-            self.counts = {}
-        old_rows, old_size = self.counts.get(family, (0, 0))
-        self.counts[family] = old_rows + rows, old_size + size
+    tracker: InputTracker | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,9 +161,10 @@ class ReadLease:
         self.require_window(window)
         return callback(window)
 
-    def account(self, family: Family, *, rows: int, size: int) -> None:
-        if self._frozen_read is not None:
-            self._frozen_read.account(family, rows, size)
+    def track_source(self, tracker: InputTracker) -> None:
+        if self._frozen_read is None or not self._frozen_read.open or self._frozen_read.tracker is not None:
+            raise ResearchError("freeze_required")
+        self._frozen_read.tracker = tracker
 
 
 def authorize(

@@ -10,6 +10,7 @@ import pytest
 from backtest.models import BacktestConfig
 from features.registry import FeatureProfile
 from research.access import ReadLease, authorize
+from research.availability import AvailabilityIndex
 from research.contracts import (
     BAR_MS,
     ActivePolicy,
@@ -68,6 +69,65 @@ def lease(operation: Operation = "snapshot", reference: SnapshotRef | None = Non
                     source=source, purpose=grant.purpose, markets=grant.markets, evaluation=scope,
                     windows=windows, snapshot=reference)
     return authorize(plan, lambda: policy, operation, clock=lambda: 3 * W)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit_kind", ("rows", "bytes"))
+async def test_duplicate_input_exhausts_processing_before_retention(tmp_path: Path, monkeypatch, limit_kind) -> None:
+    approved = lease()
+    registry = Registry(tmp_path / "registry.sqlite")
+    store = DatasetStore(registry, tmp_path, "research-root", quota_bytes=8 << 20)
+    row = trade()
+    if limit_kind == "rows":
+        monkeypatch.setattr("research.datasets.MAX_RECORDS", 2)
+    else:
+        monkeypatch.setattr("research.datasets._DECODED_BYTES", 2 * len(row.encode(0)))
+    unique = await store.extract(approved, FixtureSource(approved.plan.source, (row,)), tmp_path / "unique")
+    exact = await store.extract(approved, FixtureSource(approved.plan.source, (row,) * 2), tmp_path / "exact")
+    assert exact.content_id == unique.content_id
+    with pytest.raises(ResearchError, match=f"^decoded_{limit_kind}_limit$"):
+        await store.extract(approved, FixtureSource(approved.plan.source, (row,) * 3), tmp_path / "overflow")
+    assert not (tmp_path / "overflow").exists() and not list(tmp_path.glob(".staged-*"))
+    counts = registry.acquisition_input_accounting(exact.acquisition_id).families["trade"]
+    assert counts.received_records == counts.validated_records == 2
+    assert counts.duplicate_records == counts.retained_records == 1
+    assert counts.decoded_bytes == 2 * counts.retained_bytes
+
+
+@pytest.mark.asyncio
+async def test_window_and_family_changes_do_not_reset_decoded_limit(tmp_path: Path, monkeypatch) -> None:
+    row = trade()
+    mark = replace(row, family="mark", payload=(100, 103, 99, 101, "native", None, None))
+    scope = Span(start=0, end=2 * W)
+    wide = Span(start=0, end=3 * W)
+    tight = Span(start=0, end=2 * W)
+    approved = lease(windows=(
+        ReadWindow(family="trade", event=scope, evidence=wide),
+        ReadWindow(family="trade", event=scope, evidence=tight),
+        ReadWindow(family="mark", event=scope, evidence=wide),
+    ))
+    registry = Registry(tmp_path / "registry.sqlite")
+    store = DatasetStore(registry, tmp_path, "research-root", quota_bytes=8 << 20)
+    monkeypatch.setattr("research.datasets.MAX_RECORDS", 2)
+    with pytest.raises(ResearchError, match="^decoded_rows_limit$"):
+        await store.extract(approved, FixtureSource(approved.plan.source, (row, mark)), tmp_path / "overflow")
+    assert not (tmp_path / "overflow").exists() and not tuple(tmp_path.glob(".staged-*"))
+
+
+@pytest.mark.asyncio
+async def test_availability_index_read_cap_cleans_index_scratch(tmp_path: Path, monkeypatch) -> None:
+    approved = lease()
+    registry = Registry(tmp_path / "registry.sqlite")
+    store = DatasetStore(registry, tmp_path, "research-root", quota_bytes=8 << 20)
+    reference = await store.extract(
+        approved, FixtureSource(approved.plan.source, (trade(), trade(opened=W))), tmp_path / "retained",
+    )
+    monkeypatch.setattr("research.availability.MAX_RECORDS", 1)
+    with store.open_snapshot(lease("run-development", reference), reference) as snapshot:
+        with pytest.raises(ResearchError, match="^availability_index_limit$"):
+            AvailabilityIndex(snapshot, tmp_path)
+        assert not tuple(tmp_path.glob("availability-*"))
+        assert len(list(snapshot.rows())) == 2
 
 
 @pytest.mark.asyncio

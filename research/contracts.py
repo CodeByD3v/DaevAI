@@ -45,6 +45,14 @@ class ResearchError(ValueError):
         super().__init__(reason)
 
 
+class SourceContractViolation(ResearchError):
+    """An enrolled provider returned a record whose scope cannot be established."""
+
+
+class SourceRecordRejection(ResearchError):
+    """A provider received an authorized row that cannot be normalized."""
+
+
 class Contract(BaseModel):
     """Only typed fields form the canonical commitment."""
 
@@ -386,3 +394,21 @@ class AccessEvent(Contract):
     reason: Reason | None = None
     rows: Count | None = None
     byte_count: Stamp | None = None
+
+
+class SourceCounts(Contract):
+    received_records: Count
+    validated_records: Count
+    rejected_records: Count
+    duplicate_records: Count
+    retained_records: Count
+    decoded_bytes: Stamp
+    retained_bytes: Stamp
+
+
+class InputAccounting(Contract):
+    families: dict[Family, SourceCounts]
+    completeness: Literal["complete", "incomplete", "unknown"]
+    contamination: Literal["none_observed", "possible", "unknown"]
+    received_bytes: Stamp | None = None
+    reason: Reason | None = None

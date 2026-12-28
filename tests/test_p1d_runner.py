@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from research.contracts import (
 from research.manifest import canonical_json, digest
 from research.registry import Registry
 from research.robustness import BootstrapSpec
-from research.runner import Coordinator, StudyDesign, runtime_identity
+from research.runner import Coordinator, StudyDesign, _SyntheticSource, runtime_identity
 
 W = BAR_MS
 PIN = "c" * 64
@@ -78,7 +79,10 @@ def frozen_fixture_content(source: SourceIdentity, windows: tuple[ReadWindow, ..
     return sha256(json.dumps(descriptor, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-@pytest.mark.parametrize("fault", (None, "contamination", "pin", "interruption"))
+@pytest.mark.parametrize("fault", (
+    None, "contamination", "pin", "interruption", "source-event", "source-clock",
+    "source-market", "source-family", "source-malformed", "source-failure", "journal",
+))
 def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_path: Path, monkeypatch, fault) -> None:
     registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 40 * W)
     source = SourceIdentity(name="synthetic-full-fixture", venue="synthetic", network="testnet",
@@ -133,6 +137,80 @@ def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_p
         with pytest.raises(ResearchError, match="contaminated_grant"):
             coordinator.evaluate_frozen(freeze.freeze_id, output)
         assert [item.state for item in registry.access_events(freeze.freeze_id)] == ["CONTAMINATED", "DENIED"]
+        return
+    if fault and (fault.startswith("source-") or fault == "journal"):
+        original = _SyntheticSource.rows
+        received = []
+        sentinel = "PROHIBITED-RAW-TEST-VALUE"
+
+        class ProhibitedPayload:
+            def __len__(self) -> int:
+                raise AssertionError("inspected prohibited payload")
+
+        async def faulty(self, window):
+            async for index, row in async_enumerate(original(self, window)):
+                received.append(window.family)
+                if window.family != "trade" or index == 0:
+                    yield row
+                    continue
+                assert index == 1, "provider was advanced after rejecting its response"
+                if fault == "source-failure":
+                    received.pop()
+                    raise RuntimeError(sentinel)
+                if fault == "source-malformed":
+                    yield replace(row, payload=())
+                else:
+                    changes = {
+                        "source-event": {"event_ms": window.event.end},
+                        "source-clock": {"available_ms": window.evidence.end},
+                        "source-market": {"symbol": sentinel},
+                        "source-family": {"family": "quality"},
+                        "journal": {"event_ms": window.event.end},
+                    }
+                    yield replace(row, **changes[fault], payload=ProhibitedPayload())
+
+        async def async_enumerate(rows):
+            index = 0
+            async for row in rows:
+                yield index, row
+                index += 1
+
+        monkeypatch.setattr(_SyntheticSource, "rows", faulty)
+        if fault == "journal":
+            with sqlite3.connect(registry.path) as db:
+                db.execute("CREATE TRIGGER stop_journal BEFORE INSERT ON contamination"
+                           " BEGIN SELECT RAISE(ABORT, 'test write failure'); END")
+        violation = fault not in ("source-malformed", "source-failure")
+        error = ("registry_unavailable" if fault == "journal" else
+                 "source_outside_read_window" if violation else
+                 "invalid_record" if fault == "source-malformed" else "source_read_failed")
+        with pytest.raises(ResearchError, match=f"^{error}$") as rejected:
+            coordinator.evaluate_frozen(freeze.freeze_id, output)
+        assert sentinel not in str(rejected.value)
+        assert not output.exists() and not list(tmp_path.glob(".frozen-*"))
+        access = registry.access_events(freeze.freeze_id)
+        if fault == "journal":
+            assert [item.state for item in access] == ["STARTED"]
+            with pytest.raises(ResearchError, match="access_accounting_incomplete"):
+                registry.record_release(freeze.freeze_id, record.registration_id, grant.requester, output.name,
+                                        PIN, PIN, frozen_grant_sha=grant.sha256)
+            registry.mark_frozen_interrupted(freeze.freeze_id)
+        else:
+            state = "CONTAMINATED" if violation else "INTERRUPTED"
+            assert [item.state for item in access] == ["STARTED", state]
+        accounting = registry.frozen_input_accounting(freeze.freeze_id)
+        assert accounting.received_bytes is None
+        assert accounting.completeness == ("unknown" if fault == "journal" else "incomplete")
+        if fault != "journal":
+            counts = accounting.families["trade"]
+            assert counts.received_records == received.count("trade")
+            assert counts.validated_records == counts.retained_records == 1
+            assert counts.rejected_records == int(fault != "source-failure")
+            assert accounting.contamination == ("possible" if violation else "none_observed")
+        assert sentinel.encode() not in registry.path.read_bytes()
+        retry = "contaminated_grant" if violation and fault != "journal" else "grant_consumed"
+        with pytest.raises(ResearchError, match=retry):
+            coordinator.evaluate_frozen(freeze.freeze_id, output)
         return
     if fault in ("pin", "interruption"):
         def interrupt(*_args):
