@@ -8,6 +8,13 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 The [IR27 remediation record](P1D_IR27_REMEDIATION.md) reports the review findings,
 new synthetic evidence, and open verification since the `8c62ec0` checkpoint.
+The final application and test tree at `537b14757d5ea89e191e6ac9a220be617a535e02`
+passed 1,109 standard tests with 25 PostgreSQL opt-in skips and 1,134 tests with
+disposable PostgreSQL with zero skips. Ruff and MyPy passed across the applicable
+files. The predeclared five-repeat representative P1-C run passed the original
+throughput, latency, memory and determinism gates. Full stochastic generator
+verification, the aggregate control programme and separate-principal isolation
+remain open. F07 and F12 remain open pending independent review and owner sign-off.
 The original acceptance checks below keep their recorded revision and result.
 
 Fetched main `36cc63f08977904231fa20e8ab5689dd532b64f9` is the PR #26 merge. Its tree is

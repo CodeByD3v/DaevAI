@@ -8,6 +8,37 @@ The [acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md) preserves
 the historical counts. The [W10 matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
 records each executed requirement and remaining limitation.
 
+## Final verification
+
+The final application and test tree was verified at
+`537b14757d5ea89e191e6ac9a220be617a535e02`. The implementation and test
+files match `fa8ea62d312523ee26112aca11ab30e5414341a8`. Subsequent commits
+retain documentation and evidence only.
+
+| Check | Executed result |
+| --- | --- |
+| Standard suite | 1,109 passed, 25 PostgreSQL opt-in skips, 83.89 s. |
+| Disposable PostgreSQL 18 suite | 1,134 passed, zero skips, 105.86 s. The loopback-only cluster was migrated to `d7e2b4f9a601` and stopped after the run. |
+| Frozen P1-B differential | All four trade/mark and diagnostic-off/on projections passed in both suites. |
+| Audited-main financial artifacts | All 20 retained comparisons matched between `fa8ea62d312523ee26112aca11ab30e5414341a8` and `d076cceb6ab38268f739bb61ca225272976d398e`. [Archived projection](evidence/p1d_ir27_replay.json) |
+| Static and repository checks | Ruff clean, MyPy clean across 188 files, local links and whitespace clean. |
+
+Commands used for the final suites and static checks on Windows CPython 3.11.9:
+
+```text
+python -B -m pytest -p no:cacheprovider -v -rs -o faulthandler_timeout=25
+alembic upgrade head
+alembic current
+python -B -m pytest -p no:cacheprovider -v -rs -o faulthandler_timeout=25
+ruff check --no-cache .
+mypy --explicit-package-bases --cache-dir <writable-cache> .
+git diff --check
+```
+
+The second pytest run used `DAEVAI_RUN_DB_TESTS=1` and disposable loopback
+credentials. An earlier standard attempt ended before pytest emitted a
+summary. Its partial transcript supplies no final result.
+
 ## Findings
 
 | Finding | Root cause and change | Executed regression and scope |
@@ -37,6 +68,17 @@ same-grant contenders. The Windows test process was outside the Administrator
 role and had no enrolled second synthetic OS identity. Separate-identity
 filesystem and database isolation remain unverified.
 No actual protected data or production service was used.
+
+### Reproduced failures
+
+The targeted red checks used the working implementation immediately before
+the corresponding fix. Pytest reported `DID NOT RAISE ResearchError` for
+both the acquisition mutation and trade-window gap. Disposable PostgreSQL
+reached the intentionally malformed unauthorized payload and returned
+`invalid_source_record`. The retained split-segment fixture raised
+`execution_conflict` on its proved child version. The new full frozen fixture
+initially raised `frozen_release_unapproved`. The committed fixtures preserve
+these scenarios with their original expected outcomes.
 
 ## Control readiness
 
@@ -78,9 +120,37 @@ full-programme budget, and the integrated generator proof is incomplete.
 
 ## Timing and handoff
 
-The controlled representative work follows the [preregistered timing plan](evidence/p1d_ir27_performance_plan.md).
-Its results and any failed gates are recorded separately from the earlier seven
-workloads. The [PR diff](https://github.com/CodeByD3v/DaevAI/pull/27/files)
+The controlled representative work followed the [preregistered timing plan](evidence/p1d_ir27_performance_plan.md).
+Every ABBA/BAAB worker completed on the same host and interpreter, with identical
+input counts. The four encoded workers produced the same stream digest.
+
+| Diagnostic variant | Baseline samples at `e4c39af` | Candidate samples at `537b147` |
+| --- | --- | --- |
+| Compute, decisions/s | 15,766.81 and 14,666.60 | 15,743.95 and 14,711.11 |
+| Encoded, decisions/s | 7,631.87 and 7,757.60 | 7,529.11 and 7,713.05 |
+
+The diagnostic did not isolate a reproducible compute slowdown. The candidate's
+two encoded samples averaged about 0.96% below the baseline's two samples.
+That comparison alone does not establish a regression or independently close a gate.
+The one predeclared five-repeat candidate run at
+`537b14757d5ea89e191e6ac9a220be617a535e02` passed the original thresholds
+with medians of **15,751.16 compute and 7,640.12 encoded decisions/s**.
+P95/P99 latency was 108/169 µs and RSS uplift was 7.95 MiB. Deterministic
+bytes and same-input checks passed. The two historical representative misses
+remain in the acceptance record.
+[Paired samples](evidence/p1d_ir27_p1c_paired.json) ·
+[Unchanged five-repeat run](evidence/p1d_ir27_p1c_representative.json)
+
+The P1-D matrix at `fa8ea62d312523ee26112aca11ab30e5414341a8` repeated all six
+engineering workload shapes twice. Both 519-market acquisitions retained
+2,273,739 rows and matching content IDs. Export completed in 127.59 and 138.53 s,
+with offline verification in 81.17 and 84.80 s and indexing in 87.05 and 87.33 s.
+Shard and coverage size was 349,333,709 bytes and the index used 61,845,504 bytes.
+The 249,660-candle replay arm ran in 1.34 and 1.36 s. Six-comparison inference
+took 2.18 and 2.28 s. Both over-limit plans were rejected.
+[Raw P1-D matrix](evidence/p1d_ir27_p1d_resources.json)
+
+The [PR diff](https://github.com/CodeByD3v/DaevAI/pull/27/files)
 shows the exact source/test changes. The [commit list](https://github.com/CodeByD3v/DaevAI/pull/27/commits)
 keeps the evidence attributable to the relevant implementation revisions.
 F07 and F12 remain open pending independent implementation acceptance and owner
