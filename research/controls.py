@@ -94,6 +94,22 @@ class ProgrammeBudget(Contract):
     peak_rss_bytes: Annotated[int, Field(gt=0, le=REPLAY_RSS)]
 
 
+class OfficialHostEnvelope(Contract):
+    schema_version: Literal["daevai.research.control-host.v1"] = "daevai.research.control-host.v1"
+    programme_id: Identifier
+    programme_sha256: Hash
+    budget_sha256: Hash
+    runtime_sha256: Hash
+    generator_proofs: tuple[Hash, ...]
+    independent_review_ref: Identifier
+    owner_approval_ref: Identifier
+    execution_identity: Identifier
+    supervisor_sha256: Hash
+    private_commit_bytes: Annotated[int, Field(gt=0)]
+    registry_bytes: Annotated[int, Field(gt=0)]
+    transient_bytes: Annotated[int, Field(gt=0)]
+
+
 @dataclass(frozen=True, slots=True)
 class ControlUsage:
     engine_calls: int
@@ -232,18 +248,12 @@ def screen(scenario: ControlScenario, replications: Sequence[Replication], *, ac
 
 
 def run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple[str, Screen], ...]:
-    """Preflight an official programme without opening an unqualified host's seed schedule."""
-    budget = registry.check_control_budget(programme)
-    _verify_generators(programme)
-    if budget.fit_calls < programme.folds * REPLICATIONS:
-        raise ResearchError("control_budget_exhausted")
-    registry.require_control_registration(programme)
-    raise ResearchError("control_supervisor_unqualified")
+    """Use the same durable boundary as direct registry callers."""
+    registry.begin_controls(programme)
 
 
 def run_control_pilot(programme: ControlProgramme, registry: Registry) -> dict[str, object]:
     """Measure one separately named engineering attempt per scenario, without screening."""
-    _verify_generators(programme)
     return _execute_pilot(programme, registry)
 
 
@@ -270,7 +280,7 @@ def _execute_pilot(programme: ControlProgramme, registry: Registry) -> dict[str,
 
     key = programme.programme_id
     reservation_started = perf_counter()
-    work = ControlWork(registry.begin_controls(programme, engineering_pilot=True))
+    work = ControlWork(registry.begin_control_pilot(programme))
     registry_ms = (perf_counter() - reservation_started) * 1000
     prior = ControlUsage(0, 0, 0, 0, 0, 0)
     evidence = []
@@ -299,21 +309,24 @@ def _execute_pilot(programme: ControlProgramme, registry: Registry) -> dict[str,
             evidence.append({"scenario": name, "seed": f"{seed:064x}", "generation_ms": result.generation_ms,
                              "replay_ms": result.replay_ms, "inference_ms": result.inference_ms,
                              "fit_ms": result.fit_ms, "seal_ms": result.seal_ms,
+                             "dataset_ms": result.dataset_ms, "admission_ms": result.admission_ms,
                              "artifact_transaction_ms": retention_ms,
                              "usage": asdict(consumed), "artifact_sha256": digest(artifact)})
         work.check()
         saved_at = perf_counter()
-        registry.finish_controls(key)
-        registry_ms += (perf_counter() - saved_at) * 1000
+        registry.finish_controls(key, resource_check=work.check)
+        terminal_validation_ms = (perf_counter() - saved_at) * 1000
     except ResearchError as error:
-        if error.reason not in ("registry_unavailable", "registry_storage_limit"):
+        if (error.reason not in ("registry_unavailable", "registry_storage_limit")
+                and registry.control_progress(key)["state"] not in ("FAILED", "COMPLETED", "INTERRUPTED")):
             registry.finish_controls(key, reason=error.reason)
         raise
     except BaseException:
         registry.interrupt_controls(key)
         raise
     return {"programme": key, "progress": registry.control_progress(key),
-            "registry_ms": registry_ms, "usage": asdict(work.usage), "engineering": True, "scenarios": evidence}
+            "registry_ms": registry_ms, "terminal_validation_ms": terminal_validation_ms,
+            "usage": asdict(work.usage), "engineering": True, "scenarios": evidence}
 
 
 T = TypeVar("T")

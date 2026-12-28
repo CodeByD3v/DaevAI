@@ -62,7 +62,7 @@ def run_child(root: Path, mode: str) -> None:
             sleep(30)
     else:
         programme = pilot_programme(20261229, "pilot-hard-termination-fixture")
-        registry.begin_controls(programme, engineering_pilot=True)
+        registry.begin_control_pilot(programme)
         first = programme.scenarios[0]
         registry.log_control_attempt(programme.programme_id, first.scenario_id, 0,
                                      seed_for(programme.seed, f"pilot-{first.scenario_id}", 0))

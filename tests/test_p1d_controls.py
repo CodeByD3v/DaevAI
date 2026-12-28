@@ -4,7 +4,9 @@ import json
 import sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from fractions import Fraction
+from hashlib import sha256
 from math import comb
 from pathlib import Path
 from statistics import NormalDist
@@ -15,12 +17,14 @@ import pytest
 from backtest.models import BacktestConfig
 from research import control_generator
 from research.contracts import ResearchError
+from research.control_artifacts import verify_control_artifact
 from research.control_generator import FAMILY, calibrate, pilot_programme
 from research.controls import (
     ControlProgramme,
     ControlScenario,
     ControlUsage,
     ControlWork,
+    OfficialHostEnvelope,
     PolicyActivation,
     ProgrammeBudget,
     Replication,
@@ -125,20 +129,15 @@ def test_exact_policy_activation_does_not_authorize_compute(tmp_path: Path) -> N
 def test_control_reservation_survives_invalid_replacement_and_process_restart(tmp_path: Path) -> None:
     path = tmp_path / "research.sqlite"
     registry = Registry(path)
-    policy, one = programme()
-    other = one.model_copy(update={"programme_id": "competitor"})
-    registry.activate_control_policy(policy)
-    for item in (one, other):
-        registry.approve_control_budget(budget(item))
-        with pytest.raises(ResearchError, match="control_generator_unverified"):
-            run_controls(item, registry)
+    one = pilot_programme(6, "pilot-compete-one")
+    other = pilot_programme(6, "pilot-compete-two")
     barrier = Barrier(2)
 
     def compete(item: ControlProgramme) -> str:
         registrar = Registry(path)
         barrier.wait(timeout=5)
         try:
-            registrar.begin_controls(item)
+            registrar.begin_control_pilot(item)
         except ResearchError as error:
             assert error.reason == "control_programme_busy"
             return ""
@@ -147,21 +146,23 @@ def test_control_reservation_survives_invalid_replacement_and_process_restart(tm
     with ThreadPoolExecutor(2) as worker:
         winners = [name for name in worker.map(compete, (one, other)) if name]
     winner, = winners
-    seed = seed_for(one.seed, "control-null-0", 0)
+    name = one.scenarios[0].scenario_id
+    next_name = one.scenarios[1].scenario_id
+    seed = seed_for(one.seed, f"pilot-{name}", 0)
     with pytest.raises(ResearchError, match="control_attempt_mismatch"):
-        registry.log_control_attempt(winner, "null-0", 0, seed + 1)
-    registry.log_control_attempt(winner, "null-0", 0, seed)
-    usage = ControlUsage(18, 1, 0, 220_001, 10 << 20, 12)
+        registry.log_control_attempt(winner, name, 0, seed + 1)
+    registry.log_control_attempt(winner, name, 0, seed)
+    usage = ControlUsage(18, 1, 0, 180_001, 10 << 20, 12)
     with pytest.raises(ResearchError, match="control_budget_exhausted"):
-        registry.complete_control_attempt(winner, "null-0", 0, True, usage=usage)
+        registry.complete_control_attempt(winner, name, 0, True, usage=usage)
     with pytest.raises(ResearchError, match="control_attempt_consumed"):
-        registry.log_control_attempt(winner, "null-0", 0, seed)
+        registry.log_control_attempt(winner, name, 0, seed)
     with pytest.raises(ResearchError, match="control_incomplete"):
-        registry.log_control_attempt(winner, "null-0", 1, seed_for(one.seed, "control-null-0", 1))
+        registry.log_control_attempt(winner, next_name, 0, seed_for(one.seed, f"pilot-{next_name}", 0))
     winner_plan = one if winner == one.programme_id else other
     Registry(path).interrupt_controls(winner)
     with pytest.raises(ResearchError, match="control_programme_consumed"):
-        Registry(path).begin_controls(winner_plan)
+        Registry(path).begin_control_pilot(winner_plan)
 
 
 def test_actual_control_meter_blocks_last_arm_artifacts_timeout_and_rss(monkeypatch) -> None:
@@ -219,10 +220,12 @@ def test_whole_block_permutation_changes_a_causal_model_when_old_score_is_invari
 
 def test_fit_ignores_a_label_from_the_validation_partition(monkeypatch) -> None:
     _, controls = programme()
-    plan = control_generator._folds(3, "a" * 64, True)
+    scenario = pilot_programme(20261229).scenarios[1]
+    dataset = control_generator.replication_dataset(scenario, 3, 1729)
+    plan = control_generator._folds(3, scenario.proof_sha256, True, dataset.sha256)
     fold = plan.folds[0]
     first = ControlWork(budget(controls, fit_calls=1))
-    reference = control_generator._permuted_fit(plan, fold.fold_id, 1729, first)
+    reference = control_generator._permuted_fit(control_generator._training_rows(dataset, plan, fold), fold.fold_id, 1729, first)
     assert first.usage.fit_calls == 1
     original = control_generator.admit_labels
 
@@ -236,7 +239,7 @@ def test_fit_ignores_a_label_from_the_validation_partition(monkeypatch) -> None:
 
     monkeypatch.setattr(control_generator, "admit_labels", with_validation)
     replayed = ControlWork(budget(controls, fit_calls=1))
-    assert control_generator._permuted_fit(plan, fold.fold_id, 1729, replayed) == reference
+    assert control_generator._permuted_fit(control_generator._training_rows(dataset, plan, fold), fold.fold_id, 1729, replayed) == reference
     assert replayed.usage.fit_calls == 1
     with pytest.raises(ResearchError, match="control_fit_budget"):
         replayed.start_fit()
@@ -292,6 +295,7 @@ def test_design_truth_before_opening_any_replication_seed() -> None:
             gamma0, variance = independent_variance(mean, 4 * mean, squared, relative=reference == "take-all")
             assert values.expected_effect == pytest.approx(mean, abs=1e-15)
             assert values.gamma0 == pytest.approx(gamma0, abs=1e-15)
+            assert values.planning_variance == pytest.approx(variance, abs=1e-15)
             assert values.expected_effect == pytest.approx(z * (variance / 288) ** .5, abs=1e-14)
 
 
@@ -317,16 +321,19 @@ def test_joined_stochastic_pilot_uses_real_fills_and_completes_consumed_ledger(t
         assert len(row["fits"]) == (3 if row["scenario"] == "permuted-label" else 0)
         for evidence, fold in zip(row["availability"], row["fold_plan"]["design"]["folds"], strict=True):
             start = fold["validation"]["start"]
-            assert evidence["delayed"][0] < start
+            if start == 192 * control_generator.BAR_MS:
+                assert evidence["delayed"][0] < start
+            else:
+                assert evidence["delayed"] is None
             assert evidence["eligible_active"] == evidence["optional_funding_unavailable"] == 48
             assert len(evidence["masked"]) == 12
             assert all((stamp - start) // control_generator.BAR_MS % 8 in (5, 6, 7)
                        for stamp, _ in evidence["masked"])
         for fit, fold in zip(row["fits"], row["fold_plan"]["design"]["folds"] if row["fits"] else (), strict=True):
             assert fit["clocks"][-1] < fold["train"]["end"] < fold["validation"]["start"]
-            assert {reason for _, reason, _ in fit["membership"]} >= {
-                None, "label_censored", "label_unavailable_at_cutoff",
-            }
+            reasons = {reason for _, reason, _ in fit["membership"]}
+            assert reasons >= {None, "label_censored"}
+            assert ("label_unavailable_at_cutoff" in reasons) == (fit["fold"] == "fold-0")
             assert all(x == y for xx, yy in zip(fit["features"], fit["labels"], strict=True)
                        for x, y in zip(xx, yy, strict=True) if y is not None)
             labels, permuted = fit["labels"], fit["permuted"]
@@ -357,8 +364,53 @@ def test_joined_stochastic_pilot_uses_real_fills_and_completes_consumed_ledger(t
                 assert {trade["symbol"] for trade in trades} == {"A"}
             if arm == "candidate":
                 assert sum(trade["symbol"] == "A" for trade in trades) == 12
+        if row["scenario"] == "permuted-label":
+            exercise_artifact_rejection(row, plan, registry)
     with pytest.raises(ResearchError, match="control_programme_consumed"):
         run_control_pilot(plan, Registry(path))
+
+
+def exercise_artifact_rejection(row: dict, plan: ControlProgramme, registry: Registry) -> None:
+    mutations: tuple[tuple[tuple[str | int, ...], object], ...] = (
+        (("proof",), "a" * 64),
+        (("dataset_sha256",), "a" * 64),
+        (("runtime_sha256",), "a" * 64),
+        (("replication",), 1),
+        (("ledger", 1), row["ledger"][0]),
+        (("ledger", 0, 3), 23),
+        (("ledger", 0, 4, 0, "fees"), 40.),
+        (("ledger", 0, 5), {}),
+        (("inference", "lengths", 0, "comparisons"), row["inference"]["lengths"][0]["comparisons"][:-1]),
+        (("inference", "lengths", 0, "comparisons", 0, "hypothesis_id"), "unregistered"),
+        (("inference", "lengths", 0, "block_length"), 5),
+        (("inference", "resamples"), 4998),
+        (("inference", "lengths", 0, "comparisons", 0, "raw_p"), -0.1),
+        (("inference", "lengths", 0, "comparisons", 0, "adjusted_p"), .123456),
+        (("fold_plan", "design", "folds", 0, "validation", "end"), 4 * control_generator.BAR_MS),
+        (("inference", "seed"), row["inference"]["seed"] + 1),
+        (("detected",), not row["detected"]),
+        (("fits",), []),
+        (("availability", 0, "masked"), []),
+        (("paired_returns", 0, "rows", 0, 0), .1),
+        (("paired_returns", 0, "rows"), [[.1] * 6 for _ in range(96)]),
+    )
+    scenario = next(s for s in plan.scenarios if s.scenario_id == row["scenario"])
+    for path, value in mutations:
+        bad = json.loads(canonical_json(row))
+        target = bad
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        body = canonical_json(bad)
+        assert body != canonical_json(row), path
+        with pytest.raises(ResearchError, match="control_artifact_integrity"):
+            verify_control_artifact(body, sha256(body).hexdigest(), plan, scenario, 0, row["seed"], bad["detected"])
+    # JSON's non-finite extension must fail even when the received bytes have a matching digest.
+    row["inference"]["lengths"][0]["comparisons"][0]["raw_p"] = float("nan")
+    body = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    with pytest.raises(ResearchError, match="control_artifact_integrity"):
+        verify_control_artifact(body, sha256(body).hexdigest(), plan, scenario, 0, row["seed"], row["detected"])
+    assert registry.control_progress(plan.programme_id)["state"] == "COMPLETED"
 
 
 def test_registered_programme_requires_separate_compute_approval(tmp_path: Path) -> None:
@@ -389,7 +441,7 @@ def test_adequate_fixture_budget_still_requires_qualified_supervisor(tmp_path: P
     registry.register_controls(plan)
     registry.activate_control_policy(policy)
     registry.approve_control_budget(budget(plan, fit_calls=1800))
-    with pytest.raises(ResearchError, match="control_supervisor_unqualified"):
+    with pytest.raises(ResearchError, match="control_host_unqualified"):
         run_controls(plan, registry)
     assert registry.control_progress(plan.programme_id) == {"state": "APPROVED", "consumed": False}
     with sqlite3.connect(registry.path) as db:
@@ -400,7 +452,7 @@ def test_registry_storage_abort_preserves_started_pilot_attempt(tmp_path: Path) 
     path = tmp_path / "page-limit.sqlite"
     registry = Registry(path)
     plan = pilot_programme(20261228)
-    registry.begin_controls(plan, engineering_pilot=True)
+    registry.begin_control_pilot(plan)
     name = plan.scenarios[0].scenario_id
     seed = seed_for(plan.seed, f"pilot-{name}", 0)
     registry.log_control_attempt(plan.programme_id, name, 0, seed)
@@ -414,13 +466,180 @@ def test_registry_storage_abort_preserves_started_pilot_attempt(tmp_path: Path) 
         registry.finish_controls(plan.programme_id)
     registry.interrupt_controls(plan.programme_id)
     with pytest.raises(ResearchError, match="control_programme_consumed"):
-        registry.begin_controls(plan, engineering_pilot=True)
+        registry.begin_control_pilot(plan)
+
+
+def test_replication_dataset_exists_before_fold_specific_fit() -> None:
+    g = control_generator
+    programme = pilot_programme(20261229)
+    scenario = programme.scenarios[1]
+    seed = seed_for(programme.seed, "pilot-permuted-label", 0)
+    dataset = g.replication_dataset(scenario, 3, seed)
+    plan = g._folds(3, scenario.proof_sha256, True, dataset.sha256)
+    assert sha256(dataset.canonical_bytes()).hexdigest() == dataset.sha256
+    raw = json.loads(dataset.canonical_bytes())
+    labels = {r["label_id"]: r for r in raw["labels"]}
+    observations = {(m["symbol"], row["bar"]["open_time_ms"] + g.BAR_MS): row
+                    for m in raw["markets"] for row in m["candles"]}
+    features = []
+    for fold in plan.folds:
+        clocks, values, outcomes, membership = g._training_rows(dataset, plan, fold)
+        admitted = {}
+        for label in labels.values():
+            if label["decision_ms"] >= fold.train.end:
+                continue
+            if label["outcome"] == "censored":
+                reason = "label_censored"
+            elif label["endpoint_ms"] > fold.train.end:
+                reason = "label_purged"
+            elif label["available_ms"] > fold.train.end:
+                reason = "label_unavailable_at_cutoff"
+            else:
+                reason = None
+                admitted[label["decision_ms"], label["symbol"]] = label["net_r"]
+            assert (label["label_id"], reason, label["available_ms"]) in membership
+        assert outcomes == tuple(tuple(admitted.get((t, symbol)) for symbol in ("A", "B")) for t in clocks)
+        assert values == tuple(tuple(observations[symbol, t]["bar"]["volume"] - 15
+                                     for symbol in ("A", "B")) for t in clocks)
+        features.append(values)
+        start, end = fold.train.start, fold.train.end
+        independent_slice = {
+            "start": start, "end": end, "markets": [{
+                "symbol": market["symbol"],
+                "candles": [c for c in market["candles"] if start <= c["bar"]["open_time_ms"] < end],
+                "marks": [m for m in market["marks"] if start <= m["open_time_ms"] < end],
+                "funding": [f for f in market["funding"] if start <= f[0] <= end],
+            } for market in raw["markets"]],
+            "labels": [r for r in raw["labels"] if start <= r["decision_ms"] < end],
+        }
+        assert dataset.slice_sha256(start, end) == sha256(json.dumps(
+            independent_slice, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode()).hexdigest()
+    assert features[0] == features[1][:len(features[0])] == features[2][:len(features[0])]
+    first, second, _ = plan.folds
+    warm = second.validation.start - g.WARMUP * g.BAR_MS
+    slices = (g._seal_series(dataset, first.validation, g._PROFILE, warm=first.validation.start),
+              g._seal_series(dataset, second.validation, g._PROFILE, warm=warm))
+    overlaps = [{(r.symbol, r.close_ms): asdict(r.candle.bar) for r in rows
+                 if r.candle is not None and warm < r.close_ms < first.validation.end} for rows in slices]
+    assert len(overlaps[0]) == (g.WARMUP - 1) * 2 and overlaps[0] == overlaps[1]
+    assert all(bar == observations[key]["bar"] for key, bar in overlaps[0].items())
+    for symbol, bars in dataset.execution(first.validation).trade.items():
+        assert bars[-g.WARMUP:] == tuple(candle.bar for candle in dataset.candles(symbol, warm, first.validation.end))
+    permutations = set()
+    for permutation_seed in (1729, 1730):
+        _, fit = g._permuted_fit(g._training_rows(dataset, plan, first), first.fold_id, permutation_seed,
+                                ControlWork(budget(programme, fit_calls=1)))
+        permutations.add(fit["permutation_sha256"])
+        assert dataset.sha256 == sha256(dataset.canonical_bytes()).hexdigest()
+    assert len(permutations) == 2
+    changed = g.replication_dataset(scenario, 3, seed + 1)
+    assert changed.sha256 != dataset.sha256
+    assert dict(changed.domains)["replication-markets"] != dict(dataset.domains)["replication-markets"]
+    a, b = dataset.markets
+    row = a.candles[0]
+    revised = replace(row, bar=replace(row.bar, volume=row.bar.volume + .5))
+    new = replace(dataset, markets=(replace(a, candles=(revised, *a.candles[1:])), b))
+    assert new.sha256 != dataset.sha256
+    for fold in plan.folds:
+        assert new.slice_sha256(0, fold.train.end) != dataset.slice_sha256(0, fold.train.end)
+        assert new.slice_sha256(fold.validation.start, fold.validation.end) == dataset.slice_sha256(
+            fold.validation.start, fold.validation.end,
+        )
+    future = first.validation.end // g.BAR_MS + 1
+    row = a.candles[future]
+    updated = replace(row, bar=replace(row.bar, volume=row.bar.volume + .5))
+    changed_future = replace(dataset, markets=(replace(a, candles=(
+        *a.candles[:future], updated, *a.candles[future + 1:],
+    )), b))
+    assert changed_future.sha256 != dataset.sha256
+    assert changed_future.slice_sha256(0, first.validation.end) == dataset.slice_sha256(0, first.validation.end)
+    assert g._training_rows(changed_future, plan, first) == g._training_rows(dataset, plan, first)
+    with pytest.raises(ResearchError, match="control_dataset_scope"):
+        dataset.candles("A", 0, dataset.end + g.BAR_MS)
+
+
+@pytest.mark.parametrize(("case", "reason"), (
+    ("policy", "control_policy_unapproved"),
+    ("owner", "control_budget_unapproved"),
+    ("enrollment", "control_programme_unregistered"),
+    ("altered", "control_budget_unapproved"),
+    ("generator", "control_generator_unverified"),
+    ("missing-host", "control_host_unqualified"),
+    ("another-host", "control_host_unqualified"),
+    ("host-runtime", "control_host_mismatch"),
+    ("host-limits", "control_host_mismatch"),
+    ("host-approval", "control_host_mismatch"),
+    ("fit-budget", "control_budget_exhausted"),
+    ("replay-budget", "control_budget_exhausted"),
+    ("inference-budget", "control_budget_exhausted"),
+    ("supervisor", "control_supervisor_unqualified"),
+    ("consumed", "control_programme_consumed"),
+    ("competing", "control_programme_busy"),
+))
+def test_direct_official_reservation_denies_unqualified_host(tmp_path: Path, monkeypatch, case, reason) -> None:
+    registry = Registry(tmp_path / "direct-fixture.sqlite")
+    policy, _ = programme()
+    plan = pilot_programme(20261229, "official-admission-fixture").model_copy(
+        update={"activated_policy_sha256": policy.sha256},
+    )
+    if case == "generator":
+        plan = plan.model_copy(update={"scenarios": (
+            plan.scenarios[0].model_copy(update={"proof_sha256": "a" * 64}), *plan.scenarios[1:],
+        )})
+    if case != "enrollment":
+        registry.register_controls(plan)
+    if case != "policy":
+        registry.activate_control_policy(policy)
+    approval = budget(plan, fit_calls=1799 if case == "fit-budget" else 1800, peak_rss_bytes=128 << 20,
+                      engine_calls=97_199 if case == "replay-budget" else 97_200,
+                      inference_calls=5399 if case == "inference-budget" else 5400)
+    if case not in ("policy", "owner"):
+        registry.approve_control_budget(approval)
+    if case in ("supervisor", "another-host", "host-runtime", "host-limits", "host-approval"):
+        other = plan.model_copy(update={"programme_id": "other-fixture"}) if case == "another-host" else plan
+        if other != plan:
+            registry.register_controls(other)
+        registry.register_control_host(OfficialHostEnvelope(
+            programme_id=other.programme_id, programme_sha256=other.sha256, budget_sha256=approval.sha256,
+            runtime_sha256="a" * 64 if case == "host-runtime" else control_generator.runtime_identity(),
+            generator_proofs=tuple(item.proof_sha256 for item in other.scenarios), independent_review_ref="fixture",
+            owner_approval_ref="other-owner" if case == "host-approval" else approval.approval_ref,
+            execution_identity="fixture", supervisor_sha256="a" * 64, private_commit_bytes=512 << 20,
+            registry_bytes=(3 << 30) - int(case == "host-limits"), transient_bytes=512 << 20,
+        ))
+    if case == "altered":
+        plan = plan.model_copy(update={"seed": plan.seed + 1})
+    pilot = pilot_programme(10, "pilot-competing")
+    if case == "competing":
+        registry.begin_control_pilot(pilot)
+    if case == "consumed":
+        # Seed a historical reservation only in this disposable SQLite fixture.
+        with sqlite3.connect(registry.path) as db:
+            db.execute("INSERT INTO control_programmes VALUES (?, ?, ?, 1)",
+                       (plan.programme_id, plan.sha256, plan.canonical_bytes))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Denied reservation reached seed derivation or execution")
+
+    monkeypatch.setattr("research.robustness.seed_for", forbidden)
+    monkeypatch.setattr(control_generator, "seed_for", forbidden)
+    monkeypatch.setattr(control_generator, "generate", forbidden)
+    monkeypatch.setattr(ControlWork, "replay", forbidden)
+    monkeypatch.setattr(ControlWork, "inference", forbidden)
+    monkeypatch.setattr(ControlWork, "start_fit", forbidden)
+    with pytest.raises(ResearchError, match=reason):
+        registry.begin_controls(plan)
+    with sqlite3.connect(registry.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM control_programmes").fetchone() == (
+            int(case in ("competing", "consumed")),)
+        assert db.execute("SELECT COUNT(*) FROM control_attempts").fetchone() == (0,)
 
 
 def test_bad_artifact_cannot_complete_a_pilot(tmp_path: Path) -> None:
     registry = Registry(tmp_path / "artifact.sqlite")
     plan = pilot_programme(20261228)
-    registry.begin_controls(plan, engineering_pilot=True)
+    registry.begin_control_pilot(plan)
     scenario = plan.scenarios[0].scenario_id
     seed = seed_for(plan.seed, f"pilot-{scenario}", 0)
     registry.log_control_attempt(plan.programme_id, scenario, 0, seed)
@@ -429,7 +648,8 @@ def test_bad_artifact_cannot_complete_a_pilot(tmp_path: Path) -> None:
                                       usage=ControlUsage(18, 1, 0, 10, 10, len(body)), artifact=body)
     with pytest.raises(ResearchError, match="control_artifact_integrity"):
         registry.finish_controls(plan.programme_id)
-    assert registry.control_progress(plan.programme_id)["state"] == "IN_PROGRESS"
+    assert registry.control_progress(plan.programme_id)["state"] == "FAILED"
+    assert registry.control_progress(plan.programme_id)["reason"] == "control_artifact_integrity"
 
 
 @pytest.mark.parametrize(("error", "state", "invalid"), (

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from math import fsum, sqrt
 from random import Random
 from statistics import NormalDist
@@ -71,6 +71,7 @@ BLOCKS = (4, 6, 8)
 RESAMPLES = 4999
 ALPHA = .05
 POWER = .8
+GENERATOR = "synthetic-paired-shocks.v3"
 MARKETS = ("A", "B")
 ARMS = ("cash", "ema", "take-all")
 FAMILY = tuple(f"{arm}-{cost}" for cost in ("base", "stress") for arm in ARMS)
@@ -170,7 +171,7 @@ def calibrate(hypothesis: str, folds: int) -> Calibration:
 
 def proof(scenario_id: str, hypothesis: str | None, folds: int) -> str:
     plan = {
-        "source_runtime": runtime_identity(), "generator": "synthetic-paired-shocks.v2",
+        "source_runtime": runtime_identity(), "generator": GENERATOR,
         "scenario": scenario_id, "hypothesis": hypothesis,
         "calibration": asdict(calibrate(hypothesis, folds)) if hypothesis is not None else None,
         "folds": folds, "periods": PERIODS, "group": GROUP, "slots": SLOTS, "block_lengths": BLOCKS,
@@ -264,53 +265,174 @@ class AvailabilityFixture:
     masked: tuple[tuple[int, str], ...]
 
 
-def _availability(span: Span, seed: int) -> AvailabilityFixture:
-    rng = Random(seed)
+def _availability(span: Span, rng: Random) -> AvailabilityFixture:
     warm = span.start - WARMUP * BAR_MS
     delayed = (warm + (rng.randrange(3, 7) + 1) * BAR_MS, rng.choice(MARKETS))
     masked = tuple((span.start + (group + rng.choice(_CASH_MISSING_SLOTS)) * BAR_MS, rng.choice(MARKETS))
-                   for group in range(0, PERIODS, GROUP))
+                   for group in range(0, (span.end - span.start) // BAR_MS, GROUP))
     return AvailabilityFixture(delayed, masked)
 
 
+_DOMAINS = ("replication-training", "replication-opportunities", "replication-markets", "replication-missingness")
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetCandle:
+    bar: Bar
+    available_ms: int
+    record_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetMarket:
+    symbol: str
+    candles: tuple[DatasetCandle, ...]
+    marks: tuple[MarkBar, ...]
+    funding: tuple[Settlement, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicationDataset:
+    scenario: str
+    replication: int
+    runtime_sha256: str
+    proof_sha256: str
+    domains: tuple[tuple[str, str], ...]
+    markets: tuple[DatasetMarket, ...]
+    labels: tuple[IndexedLabel, ...]
+    availability: AvailabilityFixture
+    opportunities: tuple[tuple[int, int], ...]
+    sha256: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "sha256", digest(self.canonical_bytes()))
+
+    @property
+    def end(self) -> int:
+        return len(self.markets[0].candles) * BAR_MS
+
+    def canonical_bytes(self) -> bytes:
+        return canonical_json({
+            "generator": GENERATOR, "source": "control-fixture.close-receipt.v1", "scenario": self.scenario,
+            "replication": self.replication, "runtime": self.runtime_sha256, "proof": self.proof_sha256,
+            "domains": self.domains, "markets": [asdict(item) for item in self.markets],
+            "labels": [item.model_dump(mode="json") for item in self.labels],
+            "availability": asdict(self.availability), "opportunities": self.opportunities,
+        })
+
+    def candles(self, market: str, start: int, end: int) -> tuple[DatasetCandle, ...]:
+        if market not in MARKETS or not 0 <= start <= end <= self.end or start % BAR_MS or end % BAR_MS:
+            raise ResearchError("control_dataset_scope")
+        return self.markets[MARKETS.index(market)].candles[start // BAR_MS:end // BAR_MS]
+
+    def slice_sha256(self, start: int, end: int) -> str:
+        return digest(canonical_json({
+            "start": start, "end": end,
+            "markets": [{
+                "symbol": market.symbol,
+                "candles": [asdict(row) for row in self.candles(market.symbol, start, end)],
+                "marks": [asdict(mark) for mark in market.marks[start // BAR_MS:end // BAR_MS]],
+                "funding": [event for event in market.funding if start <= event.time_ms <= end],
+            } for market in self.markets],
+            "labels": [label.model_dump(mode="json") for label in self.labels if start <= label.decision_ms < end],
+        }))
+
+    def execution(self, span: Span) -> ExecutionProjection:
+        trade = {s: tuple(row.bar for row in self.candles(s, span.start, span.end)) for s in MARKETS}
+        marks = {m.symbol: m.marks[span.start // BAR_MS:span.end // BAR_MS] for m in self.markets}
+        funding = {m.symbol: [e for e in m.funding if span.start <= e.time_ms <= span.end] for m in self.markets}
+        return ExecutionProjection(trade, marks, FundingSchedule(0, stored=funding, strict=True), span)
+
+
+def replication_dataset(
+    scenario: ControlScenario, folds: int, seed: int, *, replication: int = 0,
+) -> ReplicationDataset:
+    if not 3 <= folds <= 12 or not 0 <= replication < 600:
+        raise ResearchError("control_dataset_scope")
+    available_seeds = {name: seed_for(seed, name, 0) for name in _DOMAINS}
+    span = Span(start=2 * PERIODS * BAR_MS, end=(folds + 2) * PERIODS * BAR_MS)
+    fitted = scenario.scenario_id == "permuted-label"
+    training_end = PERIODS + (folds - 1) * 2
+    rng = Random(available_seeds["replication-training"])
+    coefficients = tuple(rng.choice((-2., -1., 1., 2.)) for _ in range(training_end // GROUP + 1))
+    opportunities = Random(available_seeds["replication-opportunities"])
+    choices = tuple(pair for _ in range(folds) for pair in _groups(scenario.scenario_id, opportunities))
+    calibration = None if scenario.hypothesis_id is None else calibrate(scenario.hypothesis_id, folds)
+    realized = _paths(span, choices, Random(available_seeds["replication-markets"]),
+                      .5 if calibration is None else calibration.probability,
+                      0. if calibration is None else calibration.preference_edge)
+    fixture = _availability(span, Random(available_seeds["replication-missingness"]))
+    masked = frozenset(fixture.masked)
+    series = []
+    for priority, symbol in enumerate(MARKETS):
+        bars = tuple(Bar(i * BAR_MS, PRICE, PRICE + 1, PRICE - 1, PRICE,
+                         15. + coefficients[i // GROUP] * (1 if priority == 0 else -1)
+                         if fitted and i < training_end else 10.) for i in range(2 * PERIODS))
+        candles = []
+        for bar in (*bars, *realized.trade[symbol]):
+            close = bar.open_time_ms + BAR_MS
+            key = close, symbol
+            causal = replace(bar, taker_buy_volume=None if key in masked else bar.volume * .6)
+            candles.append(DatasetCandle(causal, close + int(key == fixture.delayed), f"{symbol}-{close}"))
+        marks = tuple(MarkBar(b.open_time_ms, b.open, b.high, b.low, b.close) for b in bars)
+        funding = tuple(Settlement(t, 0., RateSource.EXACT_SETTLEMENT, PRICE)
+                        for t in range(0, span.end + 1, 2 * BAR_MS))
+        series.append(DatasetMarket(symbol, tuple(candles), (*marks, *realized.marks[symbol]), funding))
+    labels = []
+    if fitted:
+        for i in range(training_end - 1):
+            t = (i + 1) * BAR_MS
+            for market in series:
+                censored = i % GROUP == 0 and market.symbol == "B"
+                late = i % GROUP == 1 and market.symbol == "A"
+                available = max(t + BAR_MS, (PERIODS + 1) * BAR_MS) if late else t + BAR_MS
+                labels.append(IndexedLabel(
+                    label_id=f"{i}-{market.symbol}", symbol=market.symbol, decision_ms=t, execution_ms=t,
+                    endpoint_ms=t + BAR_MS, available_ms=available, outcome="censored" if censored else "resolved",
+                    net_r=None if censored else market.candles[i].bar.volume - 15.,
+                ))
+    return ReplicationDataset(scenario.scenario_id, replication, runtime_identity(), scenario.proof_sha256,
+                              tuple((name, f"{value:064x}") for name, value in available_seeds.items()),
+                              tuple(series), tuple(labels), fixture, choices)
+
+
 def _seal_series(
-    span: Span, series: Mapping[str, Sequence[Bar]], pin: str, profile: FeatureProfile, *,
-    warm: int, fixture: AvailabilityFixture | None = None,
+    dataset: ReplicationDataset, span: Span, profile: FeatureProfile, *, warm: int,
 ) -> tuple[SealedDecisionInput, ...]:
     markets = tuple(MarketKey(symbol, "4h") for symbol in MARKETS)
-    scope = DatasetScope(pin, pin, "synthetic", "testnet", "control-fixture", "synthetic",
-                         "synthetic-clocks.v1", markets, warm, span.end)
+    scope = DatasetScope(dataset.sha256, dataset.proof_sha256, "synthetic", "testnet", "control-fixture", "synthetic",
+                         "synthetic-clocks.v1", markets, 0, dataset.end)
     sha = scope_sha256(scope)
     request = ResearchRequest(sha, scope.network, scope.source, scope.evidence_class,
                               markets, warm + BAR_MS, span.end, warm + BAR_MS, warm)
-    masked = frozenset(fixture.masked) if fixture is not None else frozenset()
 
     def opened(window: ReadWindow) -> Iterator[Observation]:
         if window.stream.family != "candle":
             return
         key = window.stream.market
-        warmup = (Bar(t, PRICE, PRICE + 1, PRICE - 1, PRICE, 10.) for t in range(warm, span.start, BAR_MS))
-        for bar in (*warmup, *series[key.symbol]):
-            if window.start_ms <= bar.open_time_ms < window.end_ms:
-                time = bar.open_time_ms + BAR_MS
-                stamp = time + int(fixture is not None and (time, key.symbol) == fixture.delayed)
-                evidence = Evidence(sha, scope.network, scope.source, key, f"{key.symbol}-{time}",
-                                    time, stamp, stamp, "synthetic-clock")
-                visible = replace(bar, taker_buy_volume=None if (time, key.symbol) in masked else bar.volume * .6)
-                yield CandleObservation(evidence, visible, "COMPLETE", "synthetic", False)
+        start, end = max(warm, window.start_ms), min(span.end, window.end_ms)
+        if start >= end:
+            return
+        for row in dataset.candles(key.symbol, start, end):
+            time = row.bar.open_time_ms + BAR_MS
+            evidence = Evidence(sha, scope.network, scope.source, key, row.record_id,
+                                time, row.available_ms, row.available_ms, "synthetic-clock")
+            yield CandleObservation(evidence, row.bar, "COMPLETE", "synthetic", False)
 
     inputs = ApprovedInputs(sha, scope.network, scope.source, scope.evidence_class, opened)
     return tuple(seal_decisions(scope, request, inputs, profile))
 
 
 def _check_availability(
-    sealed: Sequence[SealedDecisionInput], fixture: AvailabilityFixture, span: Span,
+    sealed: Sequence[SealedDecisionInput], dataset: ReplicationDataset, span: Span,
 ) -> dict[str, object]:
+    fixture = dataset.availability
     table = {(item.close_ms, item.symbol): item for item in sealed}
-    delayed = table[fixture.delayed]
-    if delayed.candle is not None or not delayed.snapshot.abstain:
+    delayed = table.get(fixture.delayed)
+    if delayed is not None and (delayed.candle is not None or not delayed.snapshot.abstain):
         raise ResearchError("control_missingness_mismatch")
-    for stamp, symbol in fixture.masked:
+    masked = tuple(key for key in fixture.masked if span.start < key[0] < span.end)
+    for stamp, symbol in masked:
         item = table[stamp, symbol]
         recovered = table.get((stamp + BAR_MS, symbol))
         if (item.candle is None or item.snapshot.required_missing != (_TAKER,)
@@ -323,11 +445,11 @@ def _check_availability(
             or any(item.candle is None or item.snapshot.abstain
                    or item.snapshot.values[_FUNDING_INDEX] is not None for item in active)):
         raise ResearchError("control_frequency_unavailable")
-    return {"delayed": fixture.delayed, "masked": fixture.masked, "eligible_active": len(active),
+    return {"delayed": fixture.delayed if delayed is not None else None, "masked": masked, "eligible_active": len(active),
             "optional_funding_unavailable": len(active)}
 
 
-def _folds(folds: int, pin: str, fitted: bool) -> FoldPlan:
+def _folds(folds: int, pin: str, fitted: bool, dataset_sha256: str) -> FoldPlan:
     members = tuple(Fold(
         fold_id=f"fold-{index}", train=Span(start=0, end=(PERIODS + index * 2) * BAR_MS),
         validation=Span(start=(index + 2) * PERIODS * BAR_MS, end=(index + 3) * PERIODS * BAR_MS),
@@ -343,7 +465,7 @@ def _folds(folds: int, pin: str, fitted: bool) -> FoldPlan:
     registration = Registration(
         registration_id="synthetic-controls", owner_approval="synthetic-contract",
         independent_reviewer="arithmetic-oracle", hypothesis="synthetic matched portfolio controls",
-        registered_ms=0, purpose="synthetic", grant_sha256=pin, dataset_sha256=pin, replay_sha256=pin,
+        registered_ms=0, purpose="synthetic", grant_sha256=pin, dataset_sha256=dataset_sha256, replay_sha256=pin,
         policy_sha256=pin, specification_sha256=pin, endpoint="paired-return", deadline_ms=evidence.end,
         candidate_budget=Budget(configurations=0, fits=0, evaluations=0),
         control_budget=Budget(configurations=1, fits=folds if fitted else 0, evaluations=6 * folds),
@@ -356,6 +478,7 @@ def _folds(folds: int, pin: str, fitted: bool) -> FoldPlan:
 
 
 Matrix = tuple[tuple[float | None, ...], ...]
+TrainingRows = tuple[tuple[int, ...], Matrix, Matrix, tuple[tuple[str, str | None, int | None], ...]]
 
 
 def _fit_slope(features: Matrix, labels: Matrix) -> float:
@@ -367,32 +490,28 @@ def _fit_slope(features: Matrix, labels: Matrix) -> float:
     return fsum(x * y for x, y in pairs) / square
 
 
-def _permuted_fit(plan: FoldPlan, fold_id: str, seed: int, work: ControlWork) -> tuple[float, dict[str, object]]:
-    training = next(fold.train for fold in plan.folds if fold.fold_id == fold_id)
-    rng = Random(seed_for(seed, "training-features", 0))
+def _training_rows(
+    dataset: ReplicationDataset, plan: FoldPlan, fold: Fold,
+) -> TrainingRows:
+    training = fold.train
     clocks = tuple(range(training.start + BAR_MS, training.end, BAR_MS))
-    coefficients = tuple(rng.choice((-2., -1., 1., 2.)) for _ in range(len(clocks) // GROUP + 1))
-    bars = {symbol: tuple(Bar(t - BAR_MS, PRICE, PRICE + 1, PRICE - 1, PRICE,
-                              15. + coefficients[i // GROUP] * (1 if symbol == "A" else -1))
-                          for i, t in enumerate(clocks)) for symbol in MARKETS}
-    sealed = _seal_series(training, bars, plan.registration_sha256, _TRAIN_PROFILE, warm=training.start)
-    observed = {(item.close_ms, item.symbol): item.candle.bar.volume - 15.
-                for item in sealed if item.candle is not None and item.candle.evidence.available_ms == item.cutoff_ms}
-    labels = []
-    for i, t in enumerate(clocks):
-        for symbol in MARKETS:
-            censored = i % GROUP == 0 and symbol == "B"
-            late = i % GROUP == 1 and symbol == "A"
-            labels.append(IndexedLabel(
-                label_id=f"{i}-{symbol}", symbol=symbol, decision_ms=t, execution_ms=t, endpoint_ms=t + BAR_MS,
-                available_ms=training.end + BAR_MS if late else t + BAR_MS,
-                outcome="censored" if censored else "resolved",
-                net_r=None if censored else observed[t, symbol],
-            ))
-    membership = tuple(row for row in admit_labels(plan, labels) if row.fold_id == fold_id and row.partition == "train")
-    accepted = {(row.label.decision_ms, row.label.symbol): row.label.net_r for row in membership if row.reason is None}
-    features = tuple(tuple(observed.get((t, key)) for key in MARKETS) for t in clocks)
-    matrix = tuple(tuple(accepted.get((t, key)) for key in MARKETS) for t in clocks)
+    sealed = _seal_series(dataset, training, _TRAIN_PROFILE, warm=training.start)
+    observed = {(row.close_ms, row.symbol): row.candle.bar.volume - 15.
+                for row in sealed if row.candle is not None and row.candle.evidence.available_ms == row.cutoff_ms}
+    labels = (label for label in dataset.labels if training.start <= label.decision_ms < training.end)
+    members = tuple(row for row in admit_labels(plan, labels) if row.fold_id == fold.fold_id and row.partition == "train")
+    accepted = {(row.label.decision_ms, row.label.symbol): row.label.net_r for row in members if row.reason is None}
+    feature_rows = tuple(tuple(observed.get((t, key)) for key in MARKETS) for t in clocks)
+    label_rows = tuple(tuple(accepted.get((t, key)) for key in MARKETS) for t in clocks)
+    membership = tuple((row.label.label_id, row.reason, row.label.available_ms) for row in members)
+    return clocks, feature_rows, label_rows, membership
+
+
+def _permuted_fit(
+    rows: TrainingRows,
+    fold_id: str, seed: int, work: ControlWork,
+) -> tuple[float, dict[str, object]]:
+    clocks, features, matrix, membership = rows
     permutation_seed = seed_for(seed, "joint-permutation", 0)
     permuted = block_permute(matrix, GROUP, permutation_seed)
     work.start_fit()
@@ -400,10 +519,7 @@ def _permuted_fit(plan: FoldPlan, fold_id: str, seed: int, work: ControlWork) ->
     work.check()
     return slope, {"fold": fold_id, "clocks": clocks, "features": features, "labels": matrix,
                    "permuted": permuted, "slope": slope, "seed": f"{permutation_seed:064x}",
-                   "membership": tuple((row.label.label_id, row.reason, row.label.available_ms) for row in membership),
-                   "permutation_sha256": digest(canonical_json(permuted))}
-
-
+                   "membership": membership, "permutation_sha256": digest(canonical_json(permuted))}
 @dataclass(frozen=True, slots=True)
 class GeneratedControl:
     detected: bool
@@ -413,6 +529,8 @@ class GeneratedControl:
     inference_ms: float
     fit_ms: tuple[float, ...]
     seal_ms: tuple[float, ...]
+    dataset_ms: float
+    admission_ms: tuple[float, ...]
 
 
 def generate(scenario: ControlScenario, folds: int, seed: int, work: ControlWork) -> GeneratedControl:
@@ -421,10 +539,12 @@ def generate(scenario: ControlScenario, folds: int, seed: int, work: ControlWork
             scenario.kind == "alternative" and scenario.scenario_id != scenario.hypothesis_id):
         raise ResearchError("control_generator_mismatch")
     started = perf_counter()
-    calibration = None if scenario.hypothesis_id is None else calibrate(scenario.hypothesis_id, folds)
+    dataset = replication_dataset(scenario, folds, seed)
+    dataset_ms = (perf_counter() - started) * 1000
+    started = perf_counter()
     pin = scenario.proof_sha256
     fitted = scenario.scenario_id == "permuted-label"
-    plan = _folds(folds, pin, fitted)
+    plan = _folds(folds, pin, fitted, dataset.sha256)
     paired: list[PairedFold] = []
     ledger = []
     replay_ms: list[float] = []
@@ -432,25 +552,34 @@ def generate(scenario: ControlScenario, folds: int, seed: int, work: ControlWork
     fit_evidence = []
     fit_ms: list[float] = []
     seal_ms: list[float] = []
+    admission_ms: list[float] = []
     availability_evidence = []
+    commitments = []
     for fold, membership in enumerate(plan.folds):
         work.check()
         window = membership.validation
-        preference = _groups(scenario.scenario_id, Random(seed_for(seed, "opportunities", fold)))
-        execution = _paths(window, preference, Random(seed_for(seed, "market", fold)),
-                           .5 if calibration is None else calibration.probability,
-                           0. if calibration is None else calibration.preference_edge)
-        fixture = _availability(window, seed_for(seed, "decision-missingness", fold))
         sealing = perf_counter()
-        sealed = _seal_series(window, execution.trade, pin, _PROFILE, warm=window.start - WARMUP * BAR_MS,
-                              fixture=fixture)
+        warm = window.start - WARMUP * BAR_MS
+        execution = dataset.execution(window)
+        sealed = _seal_series(dataset, window, _PROFILE, warm=warm)
+        commitments.append({
+            "fold": membership.fold_id, "train_sha256": dataset.slice_sha256(membership.train.start, membership.train.end),
+            "warmup_sha256": dataset.slice_sha256(warm, window.start),
+            "validation_sha256": dataset.slice_sha256(window.start, window.end),
+            "decisions_sha256": digest(canonical_json(tuple(
+                (item.symbol, item.cutoff_ms, item.snapshot.snapshot_sha256) for item in sealed
+            ))),
+        })
         seal_ms.append((perf_counter() - sealing) * 1000)
-        availability_evidence.append(_check_availability(sealed, fixture, window))
+        availability_evidence.append(_check_availability(sealed, dataset, window))
         slope = 1.
         fit = None
         if fitted:
             fit_started = perf_counter()
-            slope, fit = _permuted_fit(plan, membership.fold_id, seed_for(seed, "fit", fold), work)
+            training = _training_rows(dataset, plan, membership)
+            admission_ms.append((perf_counter() - fit_started) * 1000)
+            fit_started = perf_counter()
+            slope, fit = _permuted_fit(training, membership.fold_id, seed_for(seed, "fit", fold), work)
             fit_ms.append((perf_counter() - fit_started) * 1000)
         releases = {}
         for name, policy in (("candidate", _SignalPolicy(False, slope)),
@@ -462,7 +591,9 @@ def generate(scenario: ControlScenario, folds: int, seed: int, work: ControlWork
                 tuple((stamp, symbol) for stamp, symbol, _ in releases["candidate"]),
             ))
             fit_evidence.append(fit)
-        generation_ms += (perf_counter() - started) * 1000 - seal_ms[-1] - (fit_ms[-1] if fitted else 0.)
+        generation_ms += (perf_counter() - started) * 1000 - seal_ms[-1]
+        if fitted:
+            generation_ms -= admission_ms[-1] + fit_ms[-1]
         differences: list[tuple[float, ...]] = []
         for factor in FACTORS:
             config = stress_costs(CONFIG, factor)
@@ -492,10 +623,12 @@ def generate(scenario: ControlScenario, folds: int, seed: int, work: ControlWork
     detected = any(item.adjusted_p <= ALPHA for item in comparisons
                    if scenario.hypothesis_id is None or item.hypothesis_id == scenario.hypothesis_id)
     payload = canonical_json({
-        "schema": "synthetic-control-replication.v2", "scenario": scenario.scenario_id, "proof": pin,
+        "schema_version": "synthetic-control-replication.v3", "scenario": scenario.scenario_id, "proof": pin,
+        "replication": dataset.replication, "dataset_sha256": dataset.sha256, "runtime_sha256": dataset.runtime_sha256,
+        "commitments": commitments,
         "seed": f"{seed:064x}", "detected": detected, "ledger": ledger, "inference": asdict(inference),
         "fold_plan": plan.model_dump(mode="json"), "fits": fit_evidence, "availability": availability_evidence,
         "paired_returns": [asdict(fold) for fold in paired],
     })
     return GeneratedControl(detected, payload, generation_ms, tuple(replay_ms), inference_ms,
-                            tuple(fit_ms), tuple(seal_ms))
+                            tuple(fit_ms), tuple(seal_ms), dataset_ms, tuple(admission_ms))
