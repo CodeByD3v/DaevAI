@@ -69,6 +69,24 @@ Actual prospective replay requires a separately approved source and tested OS
 permissions. Current latest-row tables cannot supply missing point-in-time evidence.
 Economic and venue qualification remain open.
 
+For an interrupted frozen attempt, consult the event state and the versioned
+`frozen_input_accounting` record under the coordinator principal. A denied
+request has zero reads. An interrupted iterator can report observed counts
+with incomplete status. An absent final journal has unknown counters.
+Possible contamination or incomplete clean accounting prevents release.
+
+## Run a bounded engineering control pilot
+
+```powershell
+python -B -m tools.benchmark_p1d --out '<fresh-synthetic-output-directory>' --workloads stochastic-controls-pilot --repeats 1
+```
+
+The pilot executes one replication per scenario with pilot-only seed domains.
+Its output includes a summary and a SQLite ledger with exact artifacts.
+Use the [control evidence](P1D_IR27_FINAL_REMEDIATION.md) to assess measured
+resource use and assumptions. Full programme execution requires an independently
+reviewed registration and separate aggregate compute approval.
+
 See the [implementation acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
 and [executed traceability](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md) for the status
 of the resource, security and statistical checks.

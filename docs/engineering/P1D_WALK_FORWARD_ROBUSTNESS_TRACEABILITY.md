@@ -4,6 +4,8 @@
 
 This page preserves the specification-era plan. The dated [implementation results](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
 record the executed evidence, partial cases and open work.
+The [final PR #27 follow-up](P1D_IR27_FINAL_REMEDIATION.md) maps new source and
+control fixtures to the original scenario IDs.
 
 **PLANNED — NOT EXECUTED** applies to every W10 scenario and subcase below. No W10
 application code, strategy run, dataset extraction or

@@ -44,6 +44,16 @@ the engineering control pilot accounts for actual work. The full stochastic cont
 programme, OS isolation and independent implementation acceptance remain open.
 [IR27 evidence](engineering/P1D_IR27_REMEDIATION.md)
 
+**PR #27 final engineering follow-up.** Local source accounting now distinguishes
+received, validated, rejected, duplicate and written records. Unauthorized returns
+consume the frozen grant and block release. Aggregate decoded-input work is
+bounded before duplicate elimination. The nine stochastic mechanisms use metered
+synthetic replay, fit and inference and a durable terminal ledger. The official
+5,400-replication programme requires separate approval. The restricted-process
+and database-login probes cover disposable local resources. Independent
+acceptance and deployment-bound isolation remain open.
+[Final remediation](engineering/P1D_IR27_FINAL_REMEDIATION.md)
+
 **2026-12-18 P1-A closeout.** PR #22 merged on 2026-12-17 at 13:17 UTC as `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. P1-A and the tested F04 remediation are merged and locally verified. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files on the merge revision. The mark replay workflow uses independently reviewed dataset and scope pins on an authorized research database. [P1-A acceptance](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md) · [Runbook](RUNBOOK.md#p1-a-historical-replay-on-a-research-database)
 
 F06 full funding and venue qualification, F07 historical coverage, F12 immutable snapshots, F03 full account isolation, M01 collector memory, F05 production restore, rollback and ARM qualification, ASTSUSDT venue coverage, prospective holdout and economic qualification, and F10 / P3-A paper and backtest parity remain open. The other unresolved findings remain with their assigned packages. [Finding register](engineering/13_PHASE_4_1_HEAD_AUDIT_AND_REMEDIATION.md#3-finding-register)

@@ -6,6 +6,11 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+The [final PR #27 follow-up](P1D_IR27_FINAL_REMEDIATION.md) records source
+contamination, decoded-input bounds and joined stochastic control evidence
+after independent review of `6b7a188`. The later fixes and verification are
+attributed separately from the original and interim results below.
+
 The [IR27 remediation record](P1D_IR27_REMEDIATION.md) reports the review findings,
 new synthetic evidence, and open verification since the `8c62ec0` checkpoint.
 The final application and test tree at `537b14757d5ea89e191e6ac9a220be617a535e02`

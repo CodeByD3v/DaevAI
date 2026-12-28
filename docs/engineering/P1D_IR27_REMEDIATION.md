@@ -1,5 +1,8 @@
 # PR #27 implementation remediation
 
+The [final follow-up](P1D_IR27_FINAL_REMEDIATION.md) records IR27-05–07,
+the synthetic security evidence and the latest acceptance status.
+
 The independently reviewed starting head was
 `8c62ec0a300bc2d9591022dc27ca0cfe150984b9`. The local branch and remote draft
 matched after fetching. The governing specification remains the PR #26 merge at

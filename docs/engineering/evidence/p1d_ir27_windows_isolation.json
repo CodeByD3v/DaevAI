@@ -1,0 +1,9 @@
+{
+  "exit": 0,
+  "principal": "restricted low-integrity process",
+  "blockedPaths": [
+    "vault/synthetic-raw.txt",
+    "vault-link/synthetic-raw.txt",
+    "synthetic-alias.txt"
+  ]
+}
