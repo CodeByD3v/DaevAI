@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from asyncpg.exceptions import InvalidPasswordError  # type: ignore[import-untyped]
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -46,6 +47,14 @@ async def test_ordinary_login_cannot_read_disposable_protected_relation() -> Non
             await connection.execute(text(f"INSERT INTO {table} VALUES (314159)"))
             await connection.execute(text(f"REVOKE ALL ON {table} FROM PUBLIC"))
             assert await connection.scalar(text(f"SELECT value FROM {table}")) == 314159
+        if os.getenv("DAEVAI_W10_SCRAM_TEST") == "1":
+            invalid = create_async_engine(url.set(username=account, password="deliberately-invalid-test-password"))
+            try:
+                with pytest.raises(InvalidPasswordError, match="password authentication failed"):
+                    async with invalid.connect():
+                        pytest.fail("disposable role accepted the wrong password")
+            finally:
+                await invalid.dispose()
         async with ordinary.connect() as connection:
             assert await connection.scalar(text("SELECT current_user")) == account
             with pytest.raises(DBAPIError) as rejection:
