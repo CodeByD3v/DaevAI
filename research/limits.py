@@ -114,6 +114,10 @@ def measure_module(
     permitted = {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "SYSTEMDRIVE", "COMSPEC",
                  "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL"}
     env = {key: value for key, value in os.environ.items() if key.upper() in permitted}
+    if kernel_tree_limit:
+        # The single-worker pilot needs no BLAS thread pool. Its startup private
+        # commit can otherwise exceed the whole job budget before replay starts.
+        env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
     if storage is not None:
         env.update(TEMP=str(storage.scratch), TMP=str(storage.scratch), TMPDIR=str(storage.scratch))
     started = monotonic()
