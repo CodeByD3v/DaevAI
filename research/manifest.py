@@ -12,10 +12,11 @@ if TYPE_CHECKING:
     from research.contracts import Contract
 
 T = TypeVar("T", bound="Contract")
+_CANONICAL_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def canonical_json(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return _CANONICAL_ENCODER.encode(value).encode("utf-8")
 
 
 def digest(raw: bytes) -> str:

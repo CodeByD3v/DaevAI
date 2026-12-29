@@ -6,8 +6,9 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from research.contracts import BAR_MS, Family, ReadWindow, ResearchError
 from research.manifest import canonical_json, digest
@@ -29,6 +30,11 @@ class _Interval:
     proof: str
 
 
+@lru_cache(maxsize=4096)
+def _single_proof(record_id: str) -> str:
+    return digest(canonical_json((record_id,)))
+
+
 class _CandleCoverage:
     def __init__(self, window: ReadWindow, life: tuple[tuple[int, int], ...] | None) -> None:
         self.window = window
@@ -46,7 +52,8 @@ class _CandleCoverage:
             item.end_ms = end
             item.count += count
             if proof:
-                item.proof = digest(canonical_json((item.proof, proof)))
+                # Both operands are ASCII digests or the empty string. This is their exact canonical JSON.
+                item.proof = digest(f'["{item.proof}","{proof}"]'.encode("ascii"))
         else:
             self.intervals.append(_Interval(start, end, state, count, proof))
 
@@ -74,7 +81,7 @@ class _CandleCoverage:
             state = "out_of_lifetime"
         else:
             state = "conflict" if conflict else self._state(selected)
-        proof = digest(canonical_json(proof_ids))
+        proof = _single_proof(proof_ids[0]) if len(proof_ids) == 1 else digest(canonical_json(proof_ids))
         self.append(opened, opened + BAR_MS, state, proof)
         self.next_ms = opened + BAR_MS
 
@@ -82,8 +89,8 @@ class _CandleCoverage:
         if selected is None:
             return "unknown_quality"
         try:
-            opened, high, low, close = (float(str(value)) for value in selected.payload[:4])
-        except (ValueError, OverflowError):
+            opened, high, low, close = (float(cast(str | int | float, value)) for value in selected.payload[:4])
+        except (TypeError, ValueError, OverflowError):
             return "incomplete"
         if not (0 < low <= min(opened, close) <= max(opened, close) <= high < float("inf")):
             return "incomplete"

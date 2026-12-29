@@ -20,7 +20,7 @@ from contextlib import (
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from heapq import merge
-from itertools import groupby, pairwise
+from itertools import groupby
 from math import isfinite
 from operator import itemgetter
 from pathlib import Path
@@ -107,11 +107,13 @@ def _number(value: object) -> bool:
     return False
 
 
+def _optional(check: Callable[[object], bool]) -> Callable[[object], bool]:
+    return lambda value: value is None or check(value)
+
+
 _FIELD_CHECKS = {"d": _number, "i": _stamp, "s": _text, "b": lambda item: type(item) is bool}
-
-
-def _field(kind: str, value: Scalar) -> bool:
-    return value is None and kind.endswith("?") or _FIELD_CHECKS[kind[0]](value)
+_PAYLOAD_CHECKS = {family: tuple(_optional(_FIELD_CHECKS[kind[0]]) if kind.endswith("?") else _FIELD_CHECKS[kind]
+                                for kind in fields) for family, fields in _PAYLOAD.items()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,20 +135,19 @@ class SourceRow:
 
     def _verify_payload(self) -> None:
         bar = self.family in ("trade", "mark")
-        clocks = (self.observed_ms, self.received_ms, self.available_ms)
         attested = self.event_ms + (BAR_MS if bar else 0)
         if self.family == "funding":
             attested = cast(int, self.payload[5])
-        known = [attested, *(stamp for stamp in clocks if stamp is not None)]
+        observed, received, available = self.observed_ms, self.received_ms, self.available_ms
         if (self.kind not in _KINDS[self.family] or not _text(self.record_id)
                 or (self.availability_ref is not None and not _text(self.availability_ref))
-                or any(left > right for left, right in pairwise(known))
-                or (self.available_ms is not None and not self.availability_ref)):
+                or observed is None or received is None or not attested <= observed <= received
+                or (available is not None and (received > available or not self.availability_ref))):
             raise ResearchError("invalid_record")
-        fields = _PAYLOAD[self.family]
-        if (len(fields) != len(self.payload) or not all(
-                _field(kind, value) for kind, value in zip(fields, self.payload, strict=True))
-                or (self.available_ms is None and self.payload[-1] is None)):
+        checks = _PAYLOAD_CHECKS[self.family]
+        if (len(checks) != len(self.payload) or not all(
+                check(value) for check, value in zip(checks, self.payload, strict=True))
+                or (available is None and self.payload[-1] is None)):
             raise ResearchError("invalid_record")
 
     def verify_scope(
