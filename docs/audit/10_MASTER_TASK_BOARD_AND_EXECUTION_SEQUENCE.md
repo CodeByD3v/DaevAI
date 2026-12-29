@@ -102,6 +102,7 @@ flowchart LR
 | `TASK-STA-01` | Power/MDE simulation across `15m`/`1h`/`4h` + **freeze `doc 12`** | `P1-High` | `LOCAL-CPU` | M | `CMP-03`, `BIN-05` |
 | `TASK-STA-04` | Hard-enforce `development_end_ms` holdout guard + `signed_risk` fix | `P1-High` | `LOCAL-CPU` | S | `CMP-03`, `STA-01` |
 | `TASK-STA-02` | Build `analytics/validation.py` (Purged K-Fold, CPCV, SPA/RC, Politis–White bootstrap, `N_eff`, placebo) | `P1-High` | `LOCAL-CPU` | M | `CMP-03`, `CMP-06` |
+| `TASK-REF-09` | Vectorize PR #27 `research/robustness.py` `infer()` RNG loop + mirror-dedup/2-way SEs | `P1-High` | `LOCAL-CPU` | S | `STA-02` |
 | `TASK-REF-06` | Add RAS/PBO/FDR, HAC-SE IC, no-trade-level-Sharpe guard & perp-funding parity vectors | `P1-High` | `LOCAL-CPU` | M | `STA-02` |
 | `TASK-REF-05` | Append-only DuckDB trade/skipped-setup journal & feature-key parity test | `P2-Med` | `LOCAL-CPU` | S–M | `CMP-03`, `ML-02` |
 | `TASK-STA-03` | Lean vol/risk/tail estimators (EWMA, HAR-RV, Ledoit–Wolf, ES, ADF/KPSS/Hill) | `P2-Med` | `LOCAL-CPU` | M | `STA-02` |

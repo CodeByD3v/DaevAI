@@ -55,6 +55,11 @@ None of `docs/engineering/07`–`13` include:
 4. **`!forceOrder@arr` 1 Hz throttle bias** (Binance caps liquidation stream at 1 event/symbol/sec, severely undercounting cascade peaks — treat strictly as lower-bound indicator!).
 5. **Token redenominations / ticker migrations** (`1000SHIB`, contract swaps) and **single-quote USDT depeg** tail risk.
 
+### 2.6 P1-D Exact Binomial Monte Carlo Review (`origin/main` PR #26 & Draft PR #27)
+- **What is sound (keep):** P1-D §9 R02 replaces `doc 12`'s flawed literal rule (`X <= 20/400` only passes **55.91%** for a perfectly calibrated null; `Y >= 320/400` only **52.99%** at 80% power) with **600 exact binomial replications** (`X <= 44` across 3 nulls, `Y >= 454` across 6 known-edge alternatives; union bound `<= 0.0397` to block a valid pipeline, `<= 0.0146` to accept a bad one). `research/robustness.py` cleanly centers moving-block bootstraps at exact conditional expectations, preserves fold boundaries, and shares common PCG64 indices across arms (`[S]` PR #27).
+- **Compute bottleneck measured in PR #27 (`p1d_ir27_final_resources.json`):** `research/controls.py` launches `9 × 600 × folds × 3 × 2` = **`97,200` full `Backtester` calls** at `folds=3` (`129,600` at 4, `388,800` at 12). The **1-rep tiny pilot** took `14.98 s` (`162` engine calls, `9` `infer()` calls, `2.70 MB`) → **~2.5 hours & ~1.62 GB** uncompressed even on the toy pilot! **~86% of that time** (`1,436 ms` vs `~77 ms` replay on `ema-stress`) is spent rebuilding `PCG64(seed_for(...))` via SHA-256 and hashing index bytes inside a Python loop per replicate (`TASK-REF-09`).
+- **Statistical caveats:** Passing synthetic controls validates *plumbing*, **not** `alpha = 0.05` on real crypto returns with $\nu \le 4$ fat tails or regime shifts; indifference bands still accept `47.8%` at true FPR `7.5%` and `37.3%` at true detection `75%`; `power_for_variance()` uses a Gaussian `NormalDist` approximation that underestimates skewed/fat-tailed sample needs. *(Requires owner approval before overriding `doc 12`'s existing literal rule.)*
+
 ---
 
 ## 3. Ready-to-Fill `doc 12` Preregistration Skeleton
