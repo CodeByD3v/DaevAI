@@ -19,6 +19,14 @@ applies preregistered costs, and repeats against the same retained data with the
 source disabled. The two report projection digests must match. Fixture data, database
 and outputs are temporary. [Fixture source](../../tests/test_p1d_runner.py)
 
+For an explicitly enrolled disposable PostgreSQL development source, set
+`DAEVAI_RESEARCH_DATABASE_URL` and `DAEVAI_RESEARCH_SOURCE_REVISION` under the
+trusted coordinator account. The grant must pin the database, TCP endpoint,
+principal, schema, evidence relation and catalogue digest. The CLI uses
+the PostgreSQL adapter only on the enrolled snapshot path. The retained
+`run-development` command needs no SQL credentials. These settings apply
+to fixture or separately authorized research sources.
+
 ## Use existing synthetic enrollments
 
 The coordinator operator supplies the absolute paths and the independently pinned
@@ -83,6 +91,9 @@ python -B -m docs.engineering.evidence.p1d_ir27_integrity_probe --pilots '<same-
 ```
 
 The pilot executes one replication per scenario with pilot-only seed domains.
+The matrix coordinator enrolls exact programme names and commitments in
+one bounded engineering ledger before starting workers. A failed or
+interrupted reservation still consumes its enrolled allocation.
 Its output includes a summary and a SQLite ledger with exact artifacts.
 The current v3 fixture uses master seed `20261229`, one immutable
 replication history, independently seeded missingness and fold-local
@@ -105,10 +116,10 @@ host envelope it returns `control_host_unqualified`. Matching local
 envelope fixtures still return `control_supervisor_unqualified`.
 A qualified supervisor must demonstrate exact process-tree working-set
 and hard transient storage enforcement under the independently reviewed
-execution configuration. The [measured budget](P1D_CONTROL_COMPUTE_PROPOSAL.md)
-shows the wall-time projection exceeds the proposed cap. Official
-execution also requires separate owner approval. Pilot timings and
-outcomes remain engineering evidence.
+execution configuration. The latest pilot projects below the provisional
+wall-time cap on the engineering workstation. Official execution also
+requires separate owner approval. Pilot timings and outcomes remain
+engineering evidence. [Measured budget and host requirements](P1D_CONTROL_COMPUTE_PROPOSAL.md)
 
 See the [implementation acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
 and [executed traceability](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md) for the status

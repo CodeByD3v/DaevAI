@@ -185,6 +185,12 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F07 — Historical gap inventory is process-local (data recovery)
 
+**2026-12-29 engineering checkpoint.** The P1-D coverage audit retains
+funding schedule evidence, price provenance and instrument generations
+in addition to immutable gap and repair history. Joined exclusion and
+availability acceptance and owner sign-off are open. Actual venue
+coverage remains separately qualified. [F07 engineering record](evidence/p1d_f07_engineering_acceptance.md)
+
 **2026-12-26 checkpoint.** P1-C merged at `803247334741b919ddedb011ec29e726bec4b1fa`.
 Feature-level gap handling and availability checks are locally verified. Historical coverage
 qualification and prospective availability evidence remain open. P1-D proposes the persisted,
@@ -239,6 +245,11 @@ reproducible coverage-audit option for authorized research scope. [P1-C merge](P
 **Tests:** never-filled, partial entry, reduce-only/expiry pending, duplicate restart, crash around fill/commit, unknown remote state (testnet later), reserved capacity release. **Expected outcome:** every order has an auditable terminal or recoverable state; restored exposure remains protected and no duplicate fills occur. Pending paper order restoration itself is not mandatory if durable cancellation is chosen.
 
 ### F12 — Fingerprints are not immutable input snapshots (P1-D)
+
+**2026-12-29 engineering checkpoint.** The retained-input path now
+verifies the enrolled PostgreSQL schema-qualified relation and principal
+before family payload reads. Full cross-family and restricted-worker
+fault acceptance and owner sign-off are open. [F12 engineering record](evidence/p1d_f12_engineering_acceptance.md)
 
 **2026-12-26 checkpoint.** P1-A verifies P0-D input fingerprints in bound mark intake and
 P1-C commits dependencies in individual feature snapshots. F12 remains open. P1-D proposes retaining

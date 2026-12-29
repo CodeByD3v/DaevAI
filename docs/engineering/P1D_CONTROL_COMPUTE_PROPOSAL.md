@@ -1,5 +1,73 @@
 # P1-D stochastic control compute proposal
 
+## Optimized snapshot checkpoint
+
+The complete repeated matrix at `433a71110fd70239f59a2b936fefb5eab8497ec4`
+completed both enrolled pilots in 19.125 and 19.813 seconds. Terminal
+checks took 2.034 and 2.222 seconds. Both retained 2,744,516 bytes and
+matched all nine canonical artifacts. Both retained 162 replay calls,
+9 inferences and 3 fits per pilot.
+
+The slower external observation scales to 11,887.8 seconds. The
+maximum accounted attempt plus the slower terminal mean projects
+11,290.7 seconds. These estimates remain below the 14,400-second
+provisional cap. Dedicated host qualification, exact hard memory
+and transient storage enforcement, and separate owner compute
+approval remain mandatory. No change is made to the proposed caps.
+[Latest raw resources](evidence/p1d_optimized_resources.json) ·
+[Independent oracle](evidence/p1d_optimized_independent.json)
+
+## 2026-12-29 · Enrolled pilot remeasurement
+
+Measured application `a749df896a97470878c709cc26ae54cf917a800b`.
+Two fresh workers completed their exact named authorizations in one
+engineering ledger. Each recorded 162 replays, 9 inferences, 3 fits,
+and 2,744,516 canonical artifact bytes. Each terminal state had nine
+completed scenarios and zero invalid or unfinished attempts. All nine
+canonical artifact pairs matched. Three nulls had no rejections.
+Five designated alternatives rejected. Cash-base did not reject its
+designated hypothesis. These results describe one fixed engineering
+replication per scenario.
+
+| Measurement | Observed result |
+| --- | --- |
+| External elapsed, two workers | 19.828 s and 19.344 s |
+| Worker elapsed, two workers | 18.502 s and 18.001 s |
+| Dataset generation per replication | 49.66–77.79 ms |
+| Fold sealing | 35.40–51.41 ms |
+| Training admission / fit | 17.76–54.55 ms / 0.36–0.84 ms per fitted fold |
+| Portfolio / inference | 2.55–9.80 ms per arm / 1,355.62–1,566.18 ms per replication |
+| Retention / other registry operations | 8.04–41.01 ms per artifact / 99.56 and 112.73 ms per worker |
+| Streamed terminal verification | 1.920 s and 1.880 s |
+| Sampled tree working set | 96,604,160 and 97,640,448 bytes |
+| Windows Job reported peak private commit | 69,935,104 and 70,434,816 bytes |
+| Shared durable registry | 3,072,000 bytes after the first pilot and 5,828,608 after both |
+| Sampled journal and scratch | 29,240 bytes journal on each. Zero scratch bytes. |
+
+Scaling the slower full-pilot elapsed time gives 11,896.8 seconds.
+Scaling the slowest accounted attempt of 2.031 seconds plus .2133
+seconds of terminal verification per artifact gives 12,119.2 seconds.
+Both bounded projections fall under 14,400 seconds. The previous
+over-cap projection below remains retained. The largest artifact
+still projects to 1,782,194,400 bytes at 5,400 records. Applying the
+two-pilot registry-to-artifact ratio gives approximately 1.89 GB of
+durable storage. These projections require confirmation on the
+selected execution host under the exact hard limits and with approved
+margin. The 97,200 replay, 5,400 inference and 1,800 fit design is unchanged.
+
+On this Windows account, the native Job and interruption exercises
+verified allocation denial and termination. NTFS quota inspection
+failed with access denied. The account is non-administrative. WSL
+inventory was denied, and the local Docker Desktop Linux engine pipe
+was absent. There is no identified host with an independently proved
+hard transient-storage limit and exact process-tree working-set limit.
+The current official reservation path remains closed pending a
+qualified host and explicit owner compute approval.
+
+[Raw enrolled workloads](evidence/p1d_enrolled_resources.json) ·
+[Independent inference and chronology](evidence/p1d_enrolled_independent.json) ·
+[Native host observations](evidence/p1d_enrolled_native_host.json)
+
 ## 2026-12-28 · V3 immutable-history follow-up
 
 The experimental thresholds, support and portfolio rules are unchanged.

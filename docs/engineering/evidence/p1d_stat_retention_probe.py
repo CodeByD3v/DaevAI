@@ -12,7 +12,7 @@ from unittest.mock import Mock
 from sqlalchemy.engine import make_url
 
 from docs.engineering.evidence.p1d_final_oracles import cross_process
-from research.access import authorize
+from research.access import ReadLease, authorize
 from research.contracts import (
     BAR_MS,
     ActivePolicy,
@@ -54,6 +54,63 @@ async def reject_socket() -> str:
         assert error.reason == "source_binding_mismatch"
         engine.connect.assert_not_called()
         return error.reason
+
+
+def corruption_matrix(store: DatasetStore, lease: ReadLease, reference: SnapshotRef, bundle: Path) -> dict[str, object]:
+    """No consumer receives a verified snapshot after any substituted retained byte."""
+    with store.open_snapshot(lease, reference) as snapshot:
+        shards = {entry.window.family: bundle / entry.name for entry in snapshot.manifest.shards}
+    rows = {family: path.read_bytes() for family, path in shards.items()}
+    assert len(shards) == 7
+
+    def refuses() -> None:
+        try:
+            with store.open_snapshot(lease, reference):
+                raise AssertionError("changed snapshot admitted to consumers")
+        except ResearchError as error:
+            assert error.reason == "snapshot_integrity", error.reason
+
+    substitutions = 0
+    for index, (family, path) in enumerate(shards.items()):
+        body = rows[family]
+        neighbour = tuple(rows.values())[(index + 1) % len(rows)]
+        for invalid in (None, body[:-1], b"!" + body[1:], neighbour):
+            path.unlink()
+            if invalid is not None:
+                path.write_bytes(invalid)
+            refuses()
+            if invalid is not None:
+                path.unlink()
+            path.write_bytes(body)
+            substitutions += 1
+
+    manifest_path = bundle / "snapshot-manifest.json"
+    manifest = manifest_path.read_bytes()
+    changed = json.loads(manifest)
+    changed["shards"][0]["rows"] += 1
+    manifest_path.write_bytes(json.dumps(changed, sort_keys=True, separators=(",", ":")).encode())
+    refuses()
+    manifest_path.write_bytes(manifest)
+
+    trade_path = shards["trade"]
+    external = bundle.parent / "identical-outside-shard.jsonl"
+    external.write_bytes(rows["trade"])
+    trade_path.unlink()
+    symlink = "unavailable"
+    try:
+        trade_path.symlink_to(external)
+        refuses()
+        symlink = "denied"
+    except (OSError, NotImplementedError):
+        pass
+    finally:
+        if trade_path.is_symlink():
+            trade_path.unlink()
+        trade_path.write_bytes(rows["trade"])
+    with store.open_snapshot(lease, reference) as snapshot:
+        assert len(tuple(snapshot.rows())) == len(rows)
+    return {"families": sorted(shards), "shard_failures_before_consumption": substitutions,
+            "descriptor_count": "denied", "same_bytes_outside_symlink": symlink, "original_reopened": True}
 
 
 async def retained_mutations() -> dict[str, object]:
@@ -102,7 +159,9 @@ async def retained_mutations() -> dict[str, object]:
                 assert len(retained) == len(before)
                 assert set(retained) == {*before[:i], row, *before[i + 1:]}
         assert len(set(fingerprints.values())) == len(changed)
-        return {"original_content": original.content_id, "individual_mutations": fingerprints}
+        original_lease = lease("run-development", original, windows=windows)
+        return {"original_content": original.content_id, "individual_mutations": fingerprints,
+                "corruption": corruption_matrix(store, original_lease, original, root / "original" / original.acquisition_id)}
 
 
 async def run() -> dict[str, object]:

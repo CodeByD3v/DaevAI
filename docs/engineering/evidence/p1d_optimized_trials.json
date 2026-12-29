@@ -1,0 +1,68 @@
+{
+  "process_allocations": [
+    "budget_exhausted",
+    "reserved"
+  ],
+  "race_events": [
+    "STARTED",
+    "EXPOSED",
+    "ERROR"
+  ],
+  "crash_events": [
+    "STARTED",
+    "INTERRUPTED"
+  ],
+  "variant_events": [
+    [
+      "STARTED",
+      null
+    ],
+    [
+      "ERROR",
+      "infrastructure_before_result"
+    ],
+    [
+      "STARTED",
+      null
+    ],
+    [
+      "EXPOSED",
+      null
+    ],
+    [
+      "ERROR",
+      "fixture_exposed"
+    ],
+    [
+      "STARTED",
+      null
+    ],
+    [
+      "REJECTED",
+      "cancelled_before_execution"
+    ],
+    [
+      "STARTED",
+      null
+    ],
+    [
+      "RECORDED",
+      null
+    ]
+  ],
+  "charged_configurations_fits_evaluations": [
+    [
+      "candidate",
+      3,
+      3,
+      3
+    ],
+    [
+      "control",
+      1,
+      1,
+      1
+    ]
+  ],
+  "immutable_amendment": true
+}

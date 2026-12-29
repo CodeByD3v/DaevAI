@@ -6,6 +6,30 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### 2026-12-29 · Enrolled controls and optimized export checkpoint
+
+The exact tested application revision is
+`433a71110fd70239f59a2b936fefb5eab8497ec4`. The full standard suite
+passed 1,161 tests with 26 PostgreSQL opt-in skips. The full disposable
+SCRAM PostgreSQL suite passed 1,187 with zero skips. All four frozen
+P1-B projections, the 20 audited-main artifact comparisons, both
+repeats of each seven-workload resource case, and the independent
+synthetic control checks passed. The representative exports finished
+in 62.678 and 59.782 seconds under the unchanged 180-second guard.
+The earlier deadline failure and both subsequent passing runs are
+retained. [Commands, exact runs and raw evidence](evidence/p1d_enrolled_verification.md)
+
+The current matrix records 17 passed, 29 partial, 2 blocked and one
+downstream. The host cannot attest the hard process-tree working-set
+and transient storage limits. Preliminary aggregate timing projections
+are below the provisional cap. Official programme reservations,
+replications and seed consumption remain zero. The full control run,
+remaining joined acceptance fixtures and independent review precede
+merge approval. F07 and F12 engineering sign-off remains open.
+[F07](evidence/p1d_f07_engineering_acceptance.md) ·
+[F12](evidence/p1d_f12_engineering_acceptance.md) ·
+[W10 result by scenario](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
+
 ### 2026-12-28 · Walk-forward integrity follow-up
 
 The reviewed baseline is `0f3f11f29d50e14f23e58af50f06af1a141b2d38`.

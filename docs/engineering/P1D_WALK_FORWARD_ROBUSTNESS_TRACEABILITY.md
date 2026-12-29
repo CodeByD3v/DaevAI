@@ -15,6 +15,11 @@ W10-18, IR27-11 to W10-14–15 and W10-39–40, and IR27-12 to W10-25,
 W10-29 and W10-39–41. Native resource and interruption checks extend
 W10-29–31 and W10-48. The executed matrix preserves each outstanding
 subcase and approval dependency.
+The optimized checkpoint retains fresh-process trial accounting for
+W10-15, the paired-market dependence and support oracle for W10-22,
+all-family retained corruption evidence for W10-06 and W10-12, and
+the measured W10-29–31 resource reruns. The approved assertions below
+retain their original wording.
 
 **PLANNED — NOT EXECUTED** applies to every W10 scenario and subcase below. No W10
 application code, strategy run, dataset extraction or

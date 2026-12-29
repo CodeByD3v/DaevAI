@@ -1,5 +1,10 @@
 # PR #27 implementation remediation
 
+The December 29 checkpoint adds durable engineering enrollment, verified
+official admission in an isolated fixture, typed terminal integration, and
+coordinator fixes. Its tested scope and remaining approvals are tracked in
+the [final follow-up](P1D_IR27_FINAL_REMEDIATION.md).
+
 The [final follow-up](P1D_IR27_FINAL_REMEDIATION.md) records IR27-05–07,
 the synthetic security evidence and the latest acceptance status.
 

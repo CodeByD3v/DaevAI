@@ -1,5 +1,48 @@
 # PR #27 final implementation follow-up
 
+## 2026-12-29 · Enrolled controls, independently pinned power, and source identity
+
+The published review baseline is `0f3f11f29d50e14f23e58af50f06af1a141b2d38`.
+The immutable-history implementation and its original local evidence remain
+at `083f9f1e457ebf60c34576f0bf16fd889cfb540f`. The next application
+checkpoint is `a749df896a97470878c709cc26ae54cf917a800b`.
+
+The registry now records an immutable engineering envelope with exact named
+programme commitments and cumulative work, elapsed, artifact and storage
+limits. A reservation consumes its full allocation, even if the worker
+terminates before it can report usage. The benchmark enrolls both named
+fresh-process pilots in one ledger. Their seeds remain in the pilot namespace.
+The official branch checks the schedule commitment without deriving a seed,
+verifies the host and application bindings, and records the authoritative
+admission atomically. Its terminal path uses the same streamed semantic
+verification as engineering. A positive reservation test uses an isolated
+fixture and prohibits seed derivation and execution. No available official
+host attestation has been established.
+
+The development-power path uses the exact approved prior report and
+paired-return artifact, checks the prior dataset and reviewer pins, and
+requires eligible, independently reviewed pre-registration or pre-freeze
+evidence. It never hands the current validation portfolio to power planning.
+Nonstationary or unavailable evidence is explicit. Hard inference and
+publication failures propagate as errors. A known coverage insufficiency
+retains reasons and scope without publishing financial artifacts as complete.
+The statistical report records the binding block-length veto. Estimated
+settlement-price use discloses the unsupported sensitivity case pending a
+registered, qualified alternative-price projection.
+
+PostgreSQL admission verifies the connected endpoint, session and execution
+principal, exact schema-qualified relation, and a pinned catalogue commitment
+before family reads. The extractor locks the enrolled relation before the
+repeatable-read payload view and never falls back to an unqualified name.
+Development extraction can use an enrolled provider through the coordinator.
+Retained replay stays offline. The coverage audit now records independently
+proved funding due keys, rates and price provenance, uncovered schedule
+intervals and lifetime generations. It does not infer missing settlement
+cadence from observed settlements. Export has an independent timeout for a
+stalled source. Platform, protected-principal integration, additional
+publication faults and empirical qualification remain separate acceptance
+items in the executed matrix.
+
 ## Walk-forward integrity and official admission
 
 This follow-up starts at reviewed draft head `0f3f11f29d50e14f23e58af50f06af1a141b2d38`.
@@ -353,6 +396,12 @@ acquisition and manifest. [Initial execution](evidence/p1d_ir27_coverage_initial
 [Expanded restart and duplicate checks](evidence/p1d_ir27_final_coverage.json)
 
 ## Remaining acceptance
+
+At `433a71110fd70239f59a2b936fefb5eab8497ec4`, all seven synthetic
+resource workloads passed twice. The optimized representative export
+took 62.678 and 59.782 seconds against the unchanged 180-second limit.
+The successful reruns and the earlier timeout are both retained.
+[Optimized verification record](evidence/p1d_enrolled_verification.md)
 
 The [49-scenario executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
 identifies each outstanding subcase. The official programme has zero executed
