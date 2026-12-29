@@ -368,12 +368,18 @@ class Coordinator:
         lease = self._lease(grant, "plan")
         return self._plan(record, lease, self._design(record))
 
-    async def snapshot(self, grant_id: str, out: Path) -> SnapshotRef:
+    def _snapshot_lease(self, grant_id: str) -> ReadLease:
         grant = next((item for item in self.active_policy().grants if item.grant_id == grant_id), None)
         if grant is None or grant.purpose == "qualified_prospective":
             raise ResearchError("scope_denied")
-        lease = self._lease(grant, "snapshot")
+        return self._lease(grant, "snapshot")
+
+    async def snapshot(self, grant_id: str, out: Path) -> SnapshotRef:
+        lease = self._snapshot_lease(grant_id)
         return await self.store.extract(lease, self._source(lease), out)
+
+    def recover_snapshot(self, grant_id: str, acquisition_id: str) -> SnapshotRef:
+        return self.store.recover_development(self._snapshot_lease(grant_id), acquisition_id)
 
     def _output(self, path: Path) -> None:
         if path.parent != self.root or not _OUT.fullmatch(path.name) or os.path.lexists(path):
@@ -726,6 +732,9 @@ def main(argv: list[str] | None = None) -> int:
     acquire = actions.add_parser("snapshot")
     acquire.add_argument("--grant", required=True)
     acquire.add_argument("--out", required=True, type=Path)
+    recover = actions.add_parser("recover-snapshot")
+    recover.add_argument("--grant", required=True)
+    recover.add_argument("--acquisition", required=True)
     development = actions.add_parser("run-development")
     development.add_argument("--registration", required=True)
     development.add_argument("--trial", required=True)
@@ -745,6 +754,8 @@ def main(argv: list[str] | None = None) -> int:
             result = coordinator.plan(args.registration).model_dump(mode="json")
         elif args.action == "snapshot":
             result = asyncio.run(_configured_snapshot(coordinator, args.grant, args.out.absolute())).model_dump(mode="json")
+        elif args.action == "recover-snapshot":
+            result = coordinator.recover_snapshot(args.grant, args.acquisition).model_dump(mode="json")
         elif args.action == "run-development":
             result = asdict(coordinator.run_development(args.registration, args.trial, args.snapshot, args.out.absolute()))
         elif args.action == "evaluate-frozen":

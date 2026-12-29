@@ -114,6 +114,21 @@ CREATE TABLE IF NOT EXISTS acquisition_input_accounting_v1 (
     id TEXT PRIMARY KEY REFERENCES acquisitions(id),
     body BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS acquisition_checkpoints_v1 (
+    id TEXT PRIMARY KEY REFERENCES acquisitions(id),
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS acquisition_outcomes_v1 (
+    id TEXT PRIMARY KEY REFERENCES acquisitions(id),
+    reason TEXT NOT NULL,
+    cleanup_pending INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS acquisition_recovery_pins_v1 (
+    id TEXT PRIMARY KEY REFERENCES acquisitions(id),
+    grant_sha TEXT NOT NULL,
+    plan_sha TEXT NOT NULL,
+    utc_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS coverage_audits (
     id TEXT PRIMARY KEY,
     acquisition_id TEXT NOT NULL REFERENCES acquisitions(id),
@@ -286,8 +301,19 @@ class Registry:
     @contextmanager
     def replay_worker(self) -> Iterator[None]:
         """Reserve one replay slot without blocking the audit or trial ledger."""
+        with self._worker_lock(".replay-lock", "replay_worker_busy"):
+            yield
+
+    @contextmanager
+    def acquisition_worker(self) -> Iterator[None]:
+        """Serialize acquisition and recovery; the OS releases the lock on exit."""
+        with self._worker_lock(".acquisition-lock", "acquisition_in_progress"):
+            yield
+
+    @contextmanager
+    def _worker_lock(self, suffix: str, busy: str) -> Iterator[None]:
         location = self.path.resolve()
-        lock_file = location.with_name(location.name + ".replay-lock")
+        lock_file = location.with_name(location.name + suffix)
         try:
             connection = sqlite3.connect(lock_file, timeout=0, isolation_level=None)
         except sqlite3.Error:
@@ -296,7 +322,7 @@ class Registry:
             try:
                 connection.execute("BEGIN IMMEDIATE")
             except sqlite3.Error as error:
-                reason = ("replay_worker_busy" if error.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                reason = (busy if error.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
                           else "registry_unavailable")
                 raise ResearchError(reason) from None
             yield
@@ -572,13 +598,16 @@ class Registry:
         acquisition = uuid4().hex
         with self._write() as connection:
             current = connection.execute(
-                "SELECT e.state, e.actual_bytes FROM acquisitions a JOIN acquisition_events e ON"
-                " e.sequence=(SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id) WHERE a.root_id=?",
+                "SELECT e.state, COALESCE(e.actual_bytes, "
+                " CASE WHEN o.cleanup_pending=1 THEN a.reserved_bytes ELSE 0 END)"
+                " FROM acquisitions a JOIN acquisition_events e ON"
+                " e.sequence=(SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id)"
+                " LEFT JOIN acquisition_outcomes_v1 o ON o.id=a.id WHERE a.root_id=?",
                 (root_id,),
             ).fetchall()
-            if any(state in ("STARTED", "PREPARED") for state, _ in current):
+            if any(state == "STARTED" for state, _ in current):
                 raise ResearchError("acquisition_in_progress")
-            retained = sum(size for state, size in current if state == "PUBLISHED")
+            retained = sum(size for _, size in current)
             retained += self._audit_bytes(connection, root_id)
             available = min(MAX_SNAPSHOT_BYTES, quota_bytes - retained)
             if available <= 0:
@@ -626,41 +655,124 @@ class Registry:
                 connection.execute("INSERT INTO acquisition_input_accounting_v1 VALUES (?, ?)",
                                    (reference.acquisition_id, accounting.canonical_bytes))
 
-    def publish_acquisition(self, lease: ReadLease, reference: SnapshotRef) -> None:
+    @staticmethod
+    def _recovery_scope(lease: ReadLease, stored_sha: str, body: bytes) -> bool:
+        original = decode(ReadPlan, body)
+        if original.sha256 != stored_sha:
+            raise ResearchError("registry_integrity")
+        # Renewal may change only the controlling grant identity. The requester,
+        # source, authorized footprint and any parent pin stay exactly bound.
+        renewed = original.model_copy(update={"grant_id": lease.plan.grant_id, "grant_sha256": lease.plan.grant_sha256})
+        return renewed == lease.plan
+
+    def publish_acquisition(self, lease: ReadLease, reference: SnapshotRef, *, recovered: bool = False) -> None:
         lease.require_payload()
+        if lease.operation != "snapshot" or lease.grant.purpose == "qualified_prospective":
+            raise ResearchError("scope_denied")
         with self._write() as connection:
-            row = connection.execute("SELECT grant_sha, plan_sha FROM acquisitions WHERE id=?",
+            row = connection.execute("SELECT grant_sha, plan_sha, plan FROM acquisitions WHERE id=?",
                                      (reference.acquisition_id,)).fetchone()
             state, content, manifest, size = self._last_acquisition(connection, reference.acquisition_id)
-            if (row != (lease.grant.sha256, lease.plan.sha256) or state not in ("PREPARED", "PUBLISHED")
+            scope_allowed = row is not None and (
+                self._recovery_scope(lease, row[1], row[2]) if recovered
+                else row[:2] == (lease.grant.sha256, lease.plan.sha256)
+            )
+            if (not scope_allowed or state not in ("PREPARED", "PUBLISHED")
                     or (content, manifest) != (reference.content_id, reference.manifest_sha256)):
                 raise ResearchError("acquisition_conflict")
             if state == "PREPARED":
                 connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'PUBLISHED', ?, ?, ?, ?)",
                                    (reference.acquisition_id, content, manifest, size, self._clock()))
+                if recovered:
+                    connection.execute("INSERT INTO acquisition_recovery_pins_v1 VALUES (?, ?, ?, ?)", (
+                        reference.acquisition_id, lease.grant.sha256, lease.plan.sha256, self._clock(),
+                    ))
 
-    def recovery_location(self, lease: ReadLease, reference: SnapshotRef, root_id: str) -> str:
+    def acquisition_recovery(
+        self, lease: ReadLease, key: str, root_id: str,
+    ) -> tuple[str, str, SnapshotRef | None, str | None]:
         lease.require_payload()
-        if lease.operation != "snapshot" or lease.grant.source.retained_root != root_id:
+        if (lease.operation != "snapshot" or lease.grant.purpose == "qualified_prospective"
+                or lease.grant.source.retained_root != root_id):
             raise ResearchError("scope_denied")
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT destination, grant_sha, plan_sha FROM acquisitions WHERE id=? AND root_id=?",
-                (reference.acquisition_id, root_id),
+                "SELECT destination, plan_sha, plan FROM acquisitions WHERE id=? AND root_id=?",
+                (key, root_id),
             ).fetchone()
-            if row is None or row[1:] != (lease.grant.sha256, lease.plan.sha256):
+            if row is None or not self._recovery_scope(lease, row[1], row[2]):
                 raise ResearchError("scope_denied")
-            state, content, manifest, _ = self._last_acquisition(connection, reference.acquisition_id)
-            if (state not in ("PREPARED", "PUBLISHED")
-                    or (content, manifest) != (reference.content_id, reference.manifest_sha256)):
-                raise ResearchError("snapshot_integrity")
-            return str(row[0])
+            state, content, manifest, _ = self._last_acquisition(connection, key)
+            outcome = connection.execute("SELECT reason FROM acquisition_outcomes_v1 WHERE id=?", (key,)).fetchone()
+            reference = (SnapshotRef(acquisition_id=key, content_id=content, manifest_sha256=manifest)
+                         if content is not None and manifest is not None else None)
+            return state, str(row[0]), reference, None if outcome is None else str(outcome[0])
+
+    def retire_started_acquisitions(self, root_id: str) -> None:
+        """Under the acquisition lock, retire dead workers using journal metadata only."""
+        with self._write() as connection:
+            keys = connection.execute(
+                "SELECT a.id FROM acquisitions a JOIN acquisition_events e ON e.sequence="
+                " (SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id)"
+                " WHERE a.root_id=? AND e.state='STARTED'", (root_id,),
+            ).fetchall()
+            for key, in keys:
+                row = connection.execute("SELECT body FROM acquisition_checkpoints_v1 WHERE id=?", (key,)).fetchone()
+                prior = (decode(InputAccounting, row[0]) if row else
+                         InputAccounting(families={}, completeness="unknown", contamination="unknown"))
+                outcome = prior.model_copy(update={"reason": "acquisition_interrupted",
+                                                  "contamination": prior.contamination if prior.completeness
+                                                  == "complete" else "unknown"})
+                connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'INTERRUPTED', NULL, NULL, NULL, ?)",
+                                   (key, self._clock()))
+                connection.execute("INSERT INTO acquisition_outcomes_v1 VALUES (?, 'acquisition_interrupted', 1)",
+                                   (key,))
+                connection.execute("INSERT INTO acquisition_input_accounting_v1 VALUES (?, ?)",
+                                   (key, outcome.canonical_bytes))
+
+    def checkpoint_acquisition(self, key: str, accounting: InputAccounting) -> None:
+        with self._write() as connection:
+            if self._last_acquisition(connection, key)[0] != "STARTED":
+                raise ResearchError("acquisition_conflict")
+            connection.execute("INSERT INTO acquisition_checkpoints_v1 VALUES (?, ?) "
+                               "ON CONFLICT(id) DO UPDATE SET body=excluded.body", (key, accounting.canonical_bytes))
+
+    def pending_acquisition_cleanup(self, lease: ReadLease, root_id: str) -> tuple[str, ...]:
+        lease.require_payload()
+        if (lease.operation != "snapshot" or lease.grant.purpose == "qualified_prospective"
+                or lease.grant.source.retained_root != root_id):
+            raise ResearchError("scope_denied")
+        with self._connection() as connection:
+            return tuple(key for key, sha, body in connection.execute(
+                "SELECT a.id, a.plan_sha, a.plan FROM acquisitions a JOIN acquisition_outcomes_v1 o ON o.id=a.id"
+                " WHERE a.root_id=? AND o.cleanup_pending=1 ORDER BY a.id", (root_id,),
+            ) if self._recovery_scope(lease, sha, body))
+
+    def finish_acquisition_cleanup(self, key: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE acquisition_outcomes_v1 SET cleanup_pending=0 WHERE id=?", (key,))
+
+    def reject_prepared_acquisition(self, lease: ReadLease, reference: SnapshotRef, root_id: str) -> None:
+        state, _, pinned, _ = self.acquisition_recovery(lease, reference.acquisition_id, root_id)
+        if pinned != reference or state != "PREPARED":
+            raise ResearchError("acquisition_conflict")
+        with self._write() as connection:
+            key = reference.acquisition_id
+            state, content, manifest, size = self._last_acquisition(connection, key)
+            if (state, content, manifest) != ("PREPARED", reference.content_id, reference.manifest_sha256):
+                raise ResearchError("acquisition_conflict")
+            connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'ERROR', ?, ?, ?, ?)",
+                               (key, content, manifest, size, self._clock()))
+            connection.execute("INSERT INTO acquisition_outcomes_v1 VALUES (?, 'snapshot_integrity', 0)", (key,))
 
     def fail_acquisition(self, acquisition_id: str, *, accounting: InputAccounting | None = None) -> None:
         with self._write() as connection:
             if self._last_acquisition(connection, acquisition_id)[0] == "STARTED":
                 connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'ERROR', NULL, NULL, NULL, ?)",
                                    (acquisition_id, self._clock()))
+                connection.execute("INSERT INTO acquisition_outcomes_v1 VALUES (?, ?, 1)", (
+                    acquisition_id, (accounting.reason if accounting else None) or "snapshot_publication_error",
+                ))
                 if accounting is not None:
                     connection.execute("INSERT INTO acquisition_input_accounting_v1 VALUES (?, ?)",
                                        (acquisition_id, accounting.canonical_bytes))

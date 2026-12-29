@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -16,6 +18,7 @@ from contextlib import (
     ExitStack,
     asynccontextmanager,
     closing,
+    contextmanager,
 )
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -61,6 +64,7 @@ _EXPORT_SECONDS = 180
 # The approved 1 GiB decoded-byte ceiling is independent of the retained quota.
 _DECODED_BYTES = MAX_SNAPSHOT_BYTES
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_ACQUISITION_ID = re.compile(r"^[0-9a-f]{32}$")
 _KINDS: dict[Family, tuple[str, ...]] = {
     "lifetime": ("listing", "delivery", "generation"),
     "trade": ("candle",),
@@ -257,6 +261,39 @@ def _write(path: Path, data: bytes) -> None:
         os.fsync(out.fileno())
 
 
+def _promote(staging: Path, destination: Path) -> None:
+    """Atomically move an entire bundle namespace without replacing a destination."""
+    if os.name == "nt":
+        staging.rename(destination)
+        return
+    if sys.platform != "linux":
+        raise ResearchError("snapshot_promotion_unsupported")
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise ResearchError("snapshot_promotion_unsupported")
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    # AT_FDCWD and RENAME_NOREPLACE, with absolute source and destination.
+    if rename(-100, os.fsencode(staging), -100, os.fsencode(destination), 1) != 0:
+        error = ctypes.get_errno()
+        if error in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            raise ResearchError("snapshot_promotion_unsupported")
+        raise OSError(error, os.strerror(error))
+    _flush_directory(destination.parent)
+    if staging.parent != destination.parent:
+        _flush_directory(staging.parent)
+
+
+def _flush_directory(path: Path) -> None:
+    if sys.platform != "linux":
+        return
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _read_lines(path: Path, window: ReadWindow, markets: tuple[str, ...]) -> Iterator[SourceRow]:
     ids = {market: index for index, market in enumerate(markets)}
     ordering = _Ordering()
@@ -326,7 +363,10 @@ def _merged_rows(
 
 
 class _ShardWriter:
-    def __init__(self, directory: Path, limit: int, deadline: float, tracker: InputTracker) -> None:
+    def __init__(
+        self, directory: Path, limit: int, deadline: float, tracker: InputTracker,
+        *, checkpoint: Callable[[], None] | None = None,
+    ) -> None:
         self.directory = directory
         self.limit = limit
         self.deadline = deadline
@@ -336,6 +376,7 @@ class _ShardWriter:
         self.received = 0
         self.decoded = 0
         self.tracker = tracker
+        self.checkpoint = checkpoint
         self.guard = WorkerGuard(_EXPORT_SECONDS, REPLAY_RSS)
         self.file: BinaryIO | None = None
         self._hash = hashlib.sha256()
@@ -356,6 +397,8 @@ class _ShardWriter:
             window=footprint, rows=self._rows, size=self._size, low_event_ms=self._first,
             high_event_ms=self._last, sha256_hex=self._hash.hexdigest(),
         ))
+        if self.checkpoint is not None:
+            self.checkpoint()
 
     async def consume(
         self, lease: ReadLease, source: SourceSession, segment: int, window: ReadWindow, ids: dict[str, int],
@@ -564,7 +607,8 @@ class DatasetStore:
         self, lease: ReadLease, source: SnapshotSource, destination: Path, *, parent: SnapshotRef | None = None,
     ) -> SnapshotRef:
         lease.require_payload()
-        if lease.operation != "snapshot" or lease.grant.source.retained_root != self.root_id:
+        if (lease.operation != "snapshot" or lease.grant.purpose == "qualified_prospective"
+                or lease.grant.source.retained_root != self.root_id):
             raise ResearchError("scope_denied")
         if source.identity != lease.grant.source:
             raise ResearchError("source_binding_mismatch")
@@ -573,19 +617,34 @@ class DatasetStore:
         if destination.parent != self.root or not _NAME.fullmatch(destination.name) or not lease.windows:
             raise ResearchError("invalid_snapshot_destination")
         _safe_stat(self.root, directory=True)
-        if os.path.lexists(destination):
-            raise ResearchError("destination_reserved")
+        with self.registry.acquisition_worker():
+            self.registry.retire_started_acquisitions(self.root_id)
+            self._cleanup_pending(lease)
+            if os.path.lexists(destination):
+                raise ResearchError("destination_reserved")
+            return await self._extract_locked(lease, source, destination, parent)
+
+    async def _extract_locked(
+        self, lease: ReadLease, source: SnapshotSource, destination: Path, parent: SnapshotRef | None,
+    ) -> SnapshotRef:
         key, limit = self.registry.reserve_acquisition(lease, self.root_id, destination.name, self.quota_bytes)
         staging = self.root / f".staged-{key}"
+        bundle = staging / key
         prepared = False
         tracker = InputTracker()
         try:
             if shutil.disk_usage(self.root).free < limit:
                 raise ResearchError("snapshot_quota")
             staging.mkdir()
+            bundle.mkdir()
             started = self.clock()
             async with asyncio.timeout(_EXPORT_SECONDS):
-                manifest = await self._build(lease, source, staging, key, limit, started, parent, tracker)
+                manifest = await self._build(
+                    lease, source, bundle, key, limit, started, parent, tracker,
+                    checkpoint=lambda: self.registry.checkpoint_acquisition(key, tracker.summary()),
+                )
+            for directory in (bundle, staging, self.root):
+                _flush_directory(directory)
             reference = manifest.reference
             self.registry.prepare_acquisition(
                 lease, reference, sum(shard.size for shard in manifest.shards)
@@ -593,9 +652,7 @@ class DatasetStore:
                 audit_id=manifest.audit_id, audit_sha=manifest.coverage_sha256, accounting=tracker.summary(),
             )
             prepared = True
-            # Reserve the destination with an exclusive mkdir in the private root.
-            destination.mkdir()
-            staging.rename(destination / key)
+            _promote(staging, destination)
             self.registry.publish_acquisition(lease, reference)
             return reference
         except TimeoutError:
@@ -609,19 +666,18 @@ class DatasetStore:
             raise
         finally:
             if not prepared:
-                if staging.is_dir():
-                    shutil.rmtree(staging)
                 self.registry.fail_acquisition(key, accounting=tracker.summary())
+                self._cleanup_pending(lease)
 
     async def _build(
         self, lease: ReadLease, source: SnapshotSource, staging: Path, key: str, limit: int, started: int,
-        parent: SnapshotRef | None, tracker: InputTracker,
+        parent: SnapshotRef | None, tracker: InputTracker, *, checkpoint: Callable[[], None] | None = None,
     ) -> SnapshotManifest:
         windows = tuple(sorted(lease.windows, key=_window_key))
         markets = tuple(sorted(lease.plan.markets))
         ids = {market: index for index, market in enumerate(markets)}
         deadline = monotonic() + _EXPORT_SECONDS
-        writer = _ShardWriter(staging, limit, deadline, tracker)
+        writer = _ShardWriter(staging, limit, deadline, tracker, checkpoint=checkpoint)
         audit = CoverageBuilder(markets)
         lease.require_payload()
         try:
@@ -649,6 +705,8 @@ class DatasetStore:
         if tracker.reason:
             raise ResearchError(tracker.reason)
         tracker.complete = True
+        if checkpoint is not None:
+            checkpoint()
         audit_id = uuid4().hex
         manifest = SnapshotManifest(
             acquisition_id=key, content_id="0" * 64, source=source.identity,
@@ -737,30 +795,125 @@ class DatasetStore:
                 raise ResearchError("snapshot_integrity")
             return cast(dict[str, object], snapshot.coverage())
 
-    def recover_development(self, lease: ReadLease, reference: SnapshotRef) -> SnapshotRef:
-        name = self.registry.recovery_location(lease, reference, self.root_id)
-        if not _NAME.fullmatch(name):
-            raise ResearchError("snapshot_integrity")
-        _safe_stat(self.root, directory=True)
-        destination = self.root / name
-        promoted = destination / reference.acquisition_id
-        staged = self.root / f".staged-{reference.acquisition_id}"
-        with TemporaryDirectory(prefix="recovery-", dir=self.root) as scratch:
+    def _cleanup_pending(self, lease: ReadLease) -> None:
+        try:
+            pending = self.registry.pending_acquisition_cleanup(lease, self.root_id)
+        except ResearchError as error:
+            if error.reason in ("scope_denied", "protected_overlap"):
+                return
+            raise
+        for key in pending:
+            if not _ACQUISITION_ID.fullmatch(key):
+                raise ResearchError("registry_integrity")
+            staged = self.root / f".staged-{key}"
             try:
-                if os.path.lexists(destination):
-                    _safe_stat(destination, directory=True)
-                if os.path.lexists(promoted):
-                    self._verify(lease, reference, promoted, Path(scratch))
-                else:
-                    if os.path.lexists(destination):
-                        raise ResearchError("snapshot_integrity")
-                    self._verify(lease, reference, staged, Path(scratch))
-                    destination.mkdir()
-                    staged.rename(promoted)
-                self.registry.publish_acquisition(lease, reference)
-            except OSError:
+                lease.require_payload()
+                if os.path.lexists(staged):
+                    _safe_stat(staged, directory=True)
+                    shutil.rmtree(staged)
+            except (OSError, ResearchError):
+                # Keep the terminal journal and pending cleanup. An inaccessible
+                # abandoned stage must not prevent a separate authorized attempt.
+                continue
+            self.registry.finish_acquisition_cleanup(key)
+
+    def recover_development(
+        self, lease: ReadLease, reference: SnapshotRef | str,
+    ) -> SnapshotRef:
+        key = reference if isinstance(reference, str) else reference.acquisition_id
+        if not _ACQUISITION_ID.fullmatch(key) or lease.grant.purpose == "qualified_prospective":
+            raise ResearchError("scope_denied")
+        # Admit the exact original scope before any discovery, or retiring another attempt.
+        self.registry.acquisition_recovery(lease, key, self.root_id)
+        with self.registry.acquisition_worker():
+            self.registry.retire_started_acquisitions(self.root_id)
+            state, name, pinned, reason = self.registry.acquisition_recovery(lease, key, self.root_id)
+            if isinstance(reference, SnapshotRef) and reference != pinned:
+                raise ResearchError("snapshot_integrity")
+            _safe_stat(self.root, directory=True)
+            self._cleanup_pending(lease)
+            if state in ("INTERRUPTED", "ERROR"):
+                raise ResearchError(reason or "snapshot_integrity")
+            if pinned is None or state not in ("PREPARED", "PUBLISHED") or not _NAME.fullmatch(name):
+                raise ResearchError("snapshot_integrity")
+            try:
+                self._recover_bundle(lease, pinned, self.root / name, published=state == "PUBLISHED")
+            except (FileNotFoundError, FileExistsError):
+                if state == "PREPARED":
+                    self.registry.reject_prepared_acquisition(lease, pinned, self.root_id)
                 raise ResearchError("snapshot_integrity") from None
-        return reference
+            except ResearchError as error:
+                if error.reason in ("snapshot_integrity", "invalid_contract", "contract_size_limit", "snapshot_order"):
+                    if state == "PREPARED":
+                        self.registry.reject_prepared_acquisition(lease, pinned, self.root_id)
+                    raise ResearchError("snapshot_integrity") from None
+                raise
+            except OSError:
+                raise ResearchError("snapshot_publication_error") from None
+            return pinned
+
+    def _recover_bundle(self, lease: ReadLease, reference: SnapshotRef, destination: Path, *, published: bool) -> None:
+        key = reference.acquisition_id
+        promoted = destination / key
+        staged = self.root / f".staged-{key}"
+        legacy_wrapper = self.root / f".promotion-{key}"
+        with self._recovery_scratch(lease, key) as scratch:
+            if os.path.lexists(destination):
+                if os.path.lexists(staged) or os.path.lexists(legacy_wrapper):
+                    raise ResearchError("snapshot_integrity")
+                self._verify(lease, reference, promoted, scratch)
+                _flush_directory(destination.parent)
+            elif published:
+                raise ResearchError("snapshot_integrity")
+            else:
+                wrapper = staged
+                original_present = os.path.lexists(staged)
+                alternate_present = os.path.lexists(legacy_wrapper)
+                if original_present:
+                    _safe_stat(staged, directory=True)
+                if alternate_present:
+                    _safe_stat(legacy_wrapper, directory=True)
+                if (original_present and alternate_present
+                        and (os.path.lexists(staged / key) or next(legacy_wrapper.iterdir(), None) is not None)):
+                    raise ResearchError("snapshot_integrity")
+                if os.path.lexists(staged / key):
+                    self._verify(lease, reference, staged / key, scratch)
+                elif os.path.lexists(legacy_wrapper / key):
+                    self._verify(lease, reference, legacy_wrapper / key, scratch)
+                    wrapper = legacy_wrapper
+                else:
+                    # The previous format staged the verified bundle directly.
+                    self._verify(lease, reference, staged, scratch)
+                    if not os.path.lexists(legacy_wrapper):
+                        legacy_wrapper.mkdir()
+                    _safe_stat(legacy_wrapper, directory=True)
+                    if next(legacy_wrapper.iterdir(), None) is not None:
+                        raise ResearchError("snapshot_integrity")
+                    _promote(staged, legacy_wrapper / key)
+                    wrapper = legacy_wrapper
+                if {path.name for path in wrapper.iterdir()} != {key}:
+                    raise ResearchError("snapshot_integrity")
+                lease.require_payload()
+                _promote(wrapper, destination)
+            self.registry.publish_acquisition(lease, reference, recovered=True)
+
+    @contextmanager
+    def _recovery_scratch(self, lease: ReadLease, key: str) -> Iterator[Path]:
+        """Reclaim a dead verifier's private copies under its acquisition lock."""
+        lease.require_payload()
+        scratch = self.root / f".recovery-{key}"
+        if os.path.lexists(scratch):
+            _safe_stat(scratch, directory=True)
+            for item in scratch.iterdir():
+                if item.name != "coverage.json" and not re.fullmatch(r"shard-[0-9]{6}\.jsonl", item.name):
+                    raise ResearchError("snapshot_integrity")
+                _safe_stat(item)
+            shutil.rmtree(scratch)
+        scratch.mkdir()
+        try:
+            yield scratch
+        finally:
+            shutil.rmtree(scratch)
 
     def _verify(self, lease: ReadLease, reference: SnapshotRef, folder: Path, scratch: Path) -> SnapshotManifest:
         guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
