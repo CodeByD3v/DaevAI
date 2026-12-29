@@ -74,6 +74,33 @@ def lease(operation: Operation = "snapshot", reference: SnapshotRef | None = Non
 
 
 @pytest.mark.asyncio
+async def test_stalled_provider_is_cancelled_before_snapshot_publication(tmp_path: Path, monkeypatch) -> None:
+    class Stalled(FixtureSource):
+        closed = False
+
+        @asynccontextmanager
+        async def open(self, approved):
+            try:
+                yield self
+            finally:
+                self.closed = True
+
+        async def rows(self, window):
+            await asyncio.Future()
+            yield trade()
+
+    approved = lease()
+    source = Stalled(approved.grant.source, ())
+    store = DatasetStore(Registry(tmp_path / "ledger.sqlite"), tmp_path, "research-root", quota_bytes=8 << 20)
+    monkeypatch.setattr("research.datasets._EXPORT_SECONDS", .02)
+    with pytest.raises(ResearchError, match="snapshot_timeout"):
+        await store.extract(approved, source, tmp_path / "stalled")
+    assert source.closed and not (tmp_path / "stalled").exists()
+    assert not tuple(tmp_path.glob(".staged-*"))
+    await store.extract(approved, FixtureSource(approved.grant.source, (trade(),)), tmp_path / "recovery")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("limit_kind", ("rows", "bytes"))
 async def test_duplicate_input_exhausts_processing_before_retention(tmp_path: Path, monkeypatch, limit_kind) -> None:
     approved = lease()

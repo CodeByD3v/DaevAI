@@ -91,6 +91,16 @@ class Span(Contract):
         return self.start < other.end and other.start < self.end
 
 
+PostgresIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")]
+
+
+class PostgresRelation(Contract):
+    schema_name: PostgresIdentifier
+    relation_name: PostgresIdentifier
+    principal: PostgresIdentifier
+    descriptor_sha256: Hash
+
+
 class DatabaseIdentity(Contract):
     database: Identifier
     host: str
@@ -105,11 +115,17 @@ class DatabaseIdentity(Contract):
         return str(address)
 
 
+class EnrolledDatabaseIdentity(DatabaseIdentity):
+    """New read authority. Historical endpoint-only pins remain decodable."""
+
+    relation: PostgresRelation
+
+
 class SourceIdentity(Contract):
     name: Identifier
     venue: Identifier
     network: Identifier
-    database: DatabaseIdentity | None = None
+    database: EnrolledDatabaseIdentity | DatabaseIdentity | None = None
     retained_root: Identifier | None = None
 
     @model_validator(mode="after")

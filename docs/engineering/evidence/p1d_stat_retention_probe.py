@@ -48,11 +48,11 @@ async def reject_socket() -> str:
     scope = authorize(plan, lambda: policy, "snapshot", clock=lambda: W)
     engine = Mock(url=make_url("postgresql+asyncpg:///disposable?host=/var/run/postgresql"))
     try:
-        async with PostgresSource(engine, identity, source_revision="fixture", schema_revision="fixture").open(scope):
+        async with PostgresSource(engine, identity, source_revision="fixture").open(scope):
             raise AssertionError("socket opened")
     except ResearchError as error:
         assert error.reason == "source_binding_mismatch"
-        engine.begin.assert_not_called()
+        engine.connect.assert_not_called()
         return error.reason
 
 

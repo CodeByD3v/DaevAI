@@ -265,7 +265,7 @@ def execution_projection(
             raise ResearchError("execution_coverage")
         opening, high, low, close = [float(str(value)) for value in payload[:4]]
         if not (0 < low <= min(opening, close) <= max(opening, close) <= high and isfinite(high)):
-            raise ResearchError("execution_coverage")
+            raise ResearchError("invalid_execution_prices")
         selected_count += 1
         if selected_count > MAX_ARM_CANDLES:
             raise ResearchError("replay_candle_limit")

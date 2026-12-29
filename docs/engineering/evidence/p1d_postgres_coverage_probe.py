@@ -18,8 +18,9 @@ from research.access import ReadLease, authorize
 from research.contracts import (
     BAR_MS,
     ActivePolicy,
-    DatabaseIdentity,
+    EnrolledDatabaseIdentity,
     Operation,
+    PostgresRelation,
     ReadPlan,
     ReadWindow,
     ResearchError,
@@ -30,8 +31,9 @@ from research.contracts import (
 )
 from research.datasets import DatasetStore, SourceRow, SourceSession
 from research.manifest import canonical_json, digest
-from research.postgres import PostgresSource
+from research.postgres import PostgresSource, relation_commitment
 from research.registry import Registry
+from research.runner import Coordinator
 
 W = BAR_MS
 CREATE = text(
@@ -94,9 +96,9 @@ class RepairingSession:
 class RepairingSource:
     def __init__(self, engine: AsyncEngine, identity: SourceIdentity, patch: dict[str, object]) -> None:
         self.identity, self.engine, self.patch = identity, engine, patch
-        self.source_revision, self.schema_revision = "coverage-probe", "typed-v1"
-        self.source = PostgresSource(engine, identity, source_revision=self.source_revision,
-                                     schema_revision=self.schema_revision)
+        self.source_revision = "coverage-probe"
+        self.source = PostgresSource(engine, identity, source_revision=self.source_revision)
+        self.schema_revision = self.source.schema_revision
 
     @asynccontextmanager
     async def open(self, lease: ReadLease) -> AsyncIterator[RepairingSession]:
@@ -111,13 +113,10 @@ async def run() -> dict[str, object]:
     if os.getenv("DAEVAI_W10_COVERAGE_FIXTURE") != "1":
         raise ResearchError("disposable_database_required")
     url = make_url(os.environ["DATABASE_URL"])
-    if url.host != "127.0.0.1" or url.port is None or url.database != "daevai_p1d_coverage_probe":
+    if (url.host != "127.0.0.1" or url.port is None or url.database != "daevai_p1d_coverage_probe"
+            or url.username is None):
         raise ResearchError("disposable_database_required")
-    db = DatabaseIdentity(database=url.database, host=url.host, port=url.port)
-    identity = SourceIdentity(name="coverage-probe", venue="synthetic", network="testnet",
-                              database=db, retained_root="coverage-root")
     engine = create_async_engine(url)
-    source = PostgresSource(engine, identity, source_revision="coverage-probe", schema_revision="typed-v1")
     initial = (
         fixture("lifetime", "AAA", 0, "listing", (0, 4 * W, "generation-a", "synthetic", None, None)),
         trade("AAA", 0, "COMPLETE"), trade("AAA", 0, "COMPLETE"),
@@ -137,13 +136,24 @@ async def run() -> dict[str, object]:
     try:
         async with engine.begin() as connection:
             await connection.execute(CREATE)
+            schema_pin = await relation_commitment(connection, "public", "research_evidence_v1")
         created = True
+        relation = PostgresRelation(schema_name="public", relation_name="research_evidence_v1",
+                                    principal=url.username, descriptor_sha256=schema_pin)
+        db = EnrolledDatabaseIdentity(database=url.database, host=url.host, port=url.port, relation=relation)
+        identity = SourceIdentity(name="coverage-probe", venue="synthetic", network="testnet",
+                                  database=db, retained_root="coverage-root")
+        source = PostgresSource(engine, identity, source_revision="coverage-probe")
         await insert(engine, initial)
         with TemporaryDirectory(prefix="w10-postgres-coverage-") as tmp:
             root = Path(tmp)
             registry = Registry(root / "registry.sqlite", clock=lambda: 20 * W)
-            store = DatasetStore(registry, root, "coverage-root", quota_bytes=32 << 20, clock=lambda: 20 * W)
-            first = await store.extract(bind(identity, "snapshot"), RepairingSource(engine, identity, repair), root / "old")
+            grant = bind(identity, "snapshot").grant
+            policy = ActivePolicy(requester=grant.requester, grants=(grant,), protected=())
+            coordinator = Coordinator(registry, root, "coverage-root", lambda: policy, quota_bytes=32 << 20,
+                                      clock=lambda: 20 * W, sources={identity: RepairingSource(engine, identity, repair)})
+            store = coordinator.store
+            first = await coordinator.snapshot(grant.grant_id, root / "old")
             first_lease = bind(identity, "run-development", first)
             with store.open_snapshot(first_lease, first) as snapshot:
                 baseline_audit = digest(canonical_json(snapshot.coverage()))

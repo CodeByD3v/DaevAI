@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from asyncpg import connect  # type: ignore[import-untyped]
 from asyncpg.exceptions import InvalidPasswordError  # type: ignore[import-untyped]
+from sqlalchemy import event as sql_event
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -17,7 +18,9 @@ from research.contracts import (
     BAR_MS,
     ActivePolicy,
     DatabaseIdentity,
+    EnrolledDatabaseIdentity,
     Operation,
+    PostgresRelation,
     ReadPlan,
     ReadWindow,
     ResearchError,
@@ -25,7 +28,7 @@ from research.contracts import (
     SourceIdentity,
     Span,
 )
-from research.postgres import PostgresSource
+from research.postgres import PostgresSource, relation_commitment
 
 W = BAR_MS
 
@@ -71,6 +74,7 @@ async def test_ordinary_login_cannot_read_disposable_protected_relation() -> Non
 @pytest.mark.parametrize(("operation", "database", "reason"), (
     ("run-development", "enrolled", "scope_denied"),
     ("snapshot", "wrong", "source_binding_mismatch"),
+    ("snapshot", "enrolled", "source_relation_unenrolled"),
 ))
 async def test_rejects_offline_replay_and_wrong_configured_identity_before_connect(
     operation: Operation, database: str, reason: str,
@@ -88,11 +92,11 @@ async def test_rejects_offline_replay_and_wrong_configured_identity_before_conne
     policy = ActivePolicy(requester="tester", grants=(grant,), protected=())
     lease = authorize(plan, lambda: policy, operation, clock=lambda: W)
     engine = Mock(url=make_url(f"postgresql+asyncpg://127.0.0.1:5432/{database}"))
-    source = PostgresSource(engine, identity, source_revision="fixture", schema_revision="fixture")
+    source = PostgresSource(engine, identity, source_revision="fixture")
     with pytest.raises(ResearchError, match=reason):
         async with source.open(lease):
             pytest.fail("unauthorized source opened")
-    engine.begin.assert_not_called()
+    engine.connect.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -101,21 +105,12 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
         pytest.skip("opt-in disposable PostgreSQL snapshot transaction test")
     url = make_url(os.environ["DATABASE_URL"])
     if (url.host != "127.0.0.1" or url.database is None or not url.database.startswith("daevai_p1d_")
-            or url.port is None):
+            or url.port is None or url.username is None):
         pytest.skip("requires a disposable loopback database explicitly named for P1-D")
     engine = create_async_engine(url)
     span = Span(start=0, end=2 * W)
     end_of_permission = W + W // 2
     windows = tuple(ReadWindow(family=family, event=span, evidence=span) for family in ("trade", "mark"))
-    identity = SourceIdentity(name="disposable", network="testnet", venue="synthetic",
-                              database=DatabaseIdentity(database=url.database, host=url.host, port=url.port))
-    grant = ScopeGrant(grant_id="database", requester="tester", purpose="synthetic", source=identity,
-                       operations=("snapshot",), markets=("AAA",), evaluation=span, windows=windows,
-                       closed_through_ms=2 * W, development_end_ms=2 * W, valid_until_ms=3 * W)
-    policy = ActivePolicy(requester="tester", grants=(grant,), protected=())
-    plan = ReadPlan(grant_id=grant.grant_id, grant_sha256=grant.sha256, requester="tester", source=identity,
-                    purpose="synthetic", markets=("AAA",), evaluation=span, windows=windows)
-    lease = authorize(plan, lambda: policy, "snapshot", clock=lambda: W)
     try:
         async with engine.begin() as connection:
             await connection.execute(text("""
@@ -137,7 +132,24 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
                     ('trade','AAA',14400000,'candle','crosses-protection','synthetic','testnet','disposable',
                      15000000,15000000,15000000,NULL,'visible','null')
             """))
-        source = PostgresSource(engine, identity, source_revision="fixture", schema_revision="fixture")
+            await connection.execute(text("CREATE SCHEMA w10_alternate"))
+            await connection.execute(text(
+                "CREATE TABLE w10_alternate.research_evidence_v1 (LIKE public.research_evidence_v1)",
+            ))
+            schema_pin = await relation_commitment(connection, "public", "research_evidence_v1")
+        relation = PostgresRelation(schema_name="public", relation_name="research_evidence_v1",
+                                    principal=url.username, descriptor_sha256=schema_pin)
+        database = EnrolledDatabaseIdentity(database=url.database, host=url.host, port=url.port, relation=relation)
+        identity = SourceIdentity(name="disposable", network="testnet", venue="synthetic", database=database)
+        assert SourceIdentity.model_validate_json(identity.canonical_bytes) == identity
+        grant = ScopeGrant(grant_id="database", requester="tester", purpose="synthetic", source=identity,
+                           operations=("snapshot",), markets=("AAA",), evaluation=span, windows=windows,
+                           closed_through_ms=2 * W, development_end_ms=2 * W, valid_until_ms=3 * W)
+        policy = ActivePolicy(requester="tester", grants=(grant,), protected=())
+        plan = ReadPlan(grant_id=grant.grant_id, grant_sha256=grant.sha256, requester=grant.requester, source=identity,
+                        purpose="synthetic", markets=("AAA",), evaluation=span, windows=windows)
+        lease = authorize(plan, lambda: policy, "snapshot", clock=lambda: W)
+        source = PostgresSource(engine, identity, source_revision="fixture")
         bounded_events = Span(start=0, end=end_of_permission)
         bounded = ReadWindow(family="trade", event=bounded_events, evidence=bounded_events)
         bounded_grant = grant.model_copy(update={"evaluation": Span(start=0, end=W), "windows": (bounded,),
@@ -167,29 +179,36 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
             assert [row.payload[3] async for row in reader.rows(windows[1])] == [102]
         async with source.open(lease) as reader:
             with pytest.raises(DBAPIError) as write_error:
-                await reader._connection.execute(text("UPDATE research_evidence_v1 SET record_id='unexpected'"))
+                await reader._connection.execute(text("UPDATE public.research_evidence_v1 SET record_id='unexpected'"))
             assert getattr(write_error.value.orig, "sqlstate", None) == "25006"
+        async with source.open(lease) as reader:
+            assert await reader._connection.scalar(text("SHOW statement_timeout")) == "30s"
+
+        def shorten_deadline(_conn, _cursor, statement, params, _context, _many):
+            if statement == "SET LOCAL statement_timeout = '30s'":
+                return "SET LOCAL statement_timeout = '25ms'", params
+            return statement, params
+
         async with engine.begin() as writer:
             await writer.execute(text("LOCK TABLE research_evidence_v1 IN ACCESS EXCLUSIVE MODE"))
-            with pytest.raises(ResearchError, match="statement_timeout"):
-                async with source.open(lease) as reader:
-                    assert await reader._connection.scalar(text("SHOW statement_timeout")) == "30s"
-                    # Use a short deadline for the deliberate concurrent lock in this test.
-                    await reader._connection.execute(text("SET LOCAL statement_timeout = '25ms'"))
-                    async for _row in reader.rows(windows[0]):
-                        pytest.fail("lock-blocked query returned an input row")
+            sql_event.listen(engine.sync_engine, "before_cursor_execute", shorten_deadline, retval=True)
+            try:
+                with pytest.raises(ResearchError, match="statement_timeout"):
+                    async with source.open(lease):
+                        pytest.fail("lock-blocked relation admitted a family cursor")
+            finally:
+                sql_event.remove(engine.sync_engine, "before_cursor_execute", shorten_deadline)
         async with source.open(lease) as reader:
             assert [row.record_id async for row in reader.rows(windows[0])] == ["t"]
         forged_name = "daevai_p1d_configured_only"
         routed = create_async_engine(url.set(database=forged_name), connect_args={"database": url.database})
         try:
-            mismatched = SourceIdentity(name="disposable", network="testnet", venue="synthetic",
-                                       database=DatabaseIdentity(database=forged_name, host=url.host, port=url.port))
+            mismatched = identity.model_copy(update={"database": database.model_copy(update={"database": forged_name})})
             routed_grant = grant.model_copy(update={"source": mismatched})
             routed_policy = ActivePolicy(requester="tester", grants=(routed_grant,), protected=())
             routed_plan = plan.model_copy(update={"source": mismatched, "grant_sha256": routed_grant.sha256})
             routed_lease = authorize(routed_plan, lambda: routed_policy, "snapshot", clock=lambda: W)
-            redirected = PostgresSource(routed, mismatched, source_revision="fixture", schema_revision="fixture")
+            redirected = PostgresSource(routed, mismatched, source_revision="fixture")
             with pytest.raises(ResearchError, match="source_binding_mismatch"):
                 async with redirected.open(routed_lease):
                     pytest.fail("connected database did not match the configured identity")
@@ -218,13 +237,32 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
             rows = [row async for row in reader.rows(bounded_lease.windows[0])]
         assert [(row.record_id, row.available_ms) for row in rows] == [("known-receipt", None), ("t", W)]
         assert rows[0].received_ms == 15000000
+        for change, reason in (({"schema_name": "w10_alternate"}, "source_relation_mismatch"),
+                               ({"descriptor_sha256": "a" * 64}, "source_relation_mismatch"),
+                               ({"principal": "another_principal"}, "source_principal_mismatch")):
+            other_db = database.model_copy(update={"relation": relation.model_copy(update=change)})
+            other_source = identity.model_copy(update={"database": other_db})
+            other_grant = grant.model_copy(update={"source": other_source})
+            other_plan = plan.model_copy(update={"source": other_source, "grant_sha256": other_grant.sha256})
+            with pytest.raises(ResearchError, match="scope_denied"):
+                authorize(other_plan, lambda: policy, "snapshot", clock=lambda: W)
+            approved = ActivePolicy(requester="tester", grants=(other_grant,), protected=())
+
+            def fixture_policy(approved: ActivePolicy = approved) -> ActivePolicy:
+                return approved
+
+            other_lease = authorize(other_plan, fixture_policy, "snapshot", clock=lambda: W)
+            with pytest.raises(ResearchError, match=reason):
+                async with PostgresSource(engine, other_source, source_revision="fixture").open(other_lease):
+                    pytest.fail("A mismatched enrollment admitted a family cursor")
         async with engine.begin() as connection:
             await connection.execute(text("DROP TABLE research_evidence_v1"))
-        with pytest.raises(ResearchError, match="source_read_failed"):
+        with pytest.raises(ResearchError, match="source_relation_mismatch"):
             async with source.open(bounded_lease) as reader:
                 async for _row in reader.rows(bounded_lease.windows[0]):
                     pytest.fail("missing enrolled evidence unexpectedly fell back to another relation")
     finally:
         async with engine.begin() as connection:
             await connection.execute(text("DROP TABLE IF EXISTS research_evidence_v1"))
+            await connection.execute(text("DROP SCHEMA IF EXISTS w10_alternate CASCADE"))
         await engine.dispose()

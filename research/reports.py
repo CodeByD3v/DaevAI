@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from research.contracts import MAX_MANIFEST_BYTES, Outcome, ResearchError
 from research.datasets import _safe_stat, _write
 from research.manifest import canonical_json, digest
+from research.robustness import BootstrapSpec, Inference
 
 _MANIFEST = "run-manifest.json"
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,63}\.(json|csv|txt|md)$")
@@ -49,6 +50,20 @@ class QualificationCheck:
 class Decision:
     status: Outcome
     reason: str | None = None
+
+
+def binding_sensitivity_failures(result: Inference, spec: BootstrapSpec) -> tuple[str, ...]:
+    """A positive primary result can survive only with the same direction and significance."""
+    if (tuple(item.block_length for item in result.lengths) != spec.block_lengths
+            or any(tuple(row.hypothesis_id for row in item.comparisons) != spec.family for item in result.lengths)):
+        raise ResearchError("missing_inference_family")
+    primary, *sensitivities = result.lengths
+    return tuple(
+        row.hypothesis_id for index, row in enumerate(primary.comparisons)
+        if row.estimate > 0 and row.adjusted_p <= spec.alpha
+        and any(length.comparisons[index].estimate <= 0 or length.comparisons[index].adjusted_p > spec.alpha
+                for length in sensitivities)
+    )
 
 
 def qualify(
@@ -169,4 +184,27 @@ def verify(
             remaining -= size
         return dict(document)
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        raise ResearchError("report_integrity") from None
+
+
+def read_verified_artifact(
+    out: Path, manifest: Mapping[str, object], name: str, *, expected_sha256: str, max_bytes: int,
+) -> bytes:
+    """Read a bounded artifact and recheck the exact bytes presented to the caller."""
+    try:
+        inventory = manifest["artifacts"]
+        if not isinstance(inventory, dict) or not _NAME.fullmatch(name):
+            raise ResearchError("report_integrity")
+        item = inventory[name]
+        size = item["size"]
+        path = out / name
+        if (type(size) is not int or not 0 <= size <= max_bytes or item["sha256"] != expected_sha256
+                or _safe_stat(path).st_size != size):
+            raise ResearchError("report_integrity")
+        with path.open("rb") as stream:
+            raw = stream.read(size + 1)
+        if len(raw) != size or digest(raw) != expected_sha256:
+            raise ResearchError("report_integrity")
+        return raw
+    except (OSError, ValueError, TypeError, KeyError):
         raise ResearchError("report_integrity") from None

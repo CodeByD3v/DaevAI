@@ -17,11 +17,14 @@ from dataclasses import replace
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.sql.elements import TextClause
 
 from research.access import ReadLease
 from research.contracts import (
     BAR_MS,
     MAX_RECORD_BYTES,
+    EnrolledDatabaseIdentity,
+    PostgresRelation,
     ReadWindow,
     ResearchError,
     SourceContractViolation,
@@ -29,16 +32,30 @@ from research.contracts import (
     SourceRecordRejection,
 )
 from research.datasets import SourceRow
+from research.manifest import canonical_json, digest
 
 _PAGE = 4096
-_QUERY = text("""
+_RELATION_DESCRIPTOR = text("""
+SELECT c.oid::bigint, n.oid::bigint, n.nspname::text, c.relname::text, c.relkind::text,
+       c.relowner::bigint, c.relrowsecurity, c.relforcerowsecurity,
+       CASE WHEN c.relkind IN ('v', 'm') THEN pg_catalog.pg_get_viewdef(c.oid) ELSE NULL END,
+       a.attnum, a.attname::text, a.atttypid::bigint, a.atttypmod, a.attnotnull, a.attcollation::bigint
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+ WHERE n.nspname = :schema AND c.relname = :relation
+   AND c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
+ ORDER BY a.attnum
+ LIMIT 65
+""")
+_PAYLOAD_QUERY = """
 SELECT family, symbol, event_ms,
        CASE WHEN octet_length(kind) <= 256 THEN kind END AS kind,
        CASE WHEN octet_length(record_id) <= 256 THEN record_id END AS record_id,
        observed_ms, received_ms, available_ms, attestation_ms,
        CASE WHEN octet_length(availability_ref) <= 256 THEN availability_ref END AS availability_ref,
        CASE WHEN octet_length(payload::text) <= :row_bytes THEN payload END AS payload
-  FROM research_evidence_v1
+  FROM {relation}
  WHERE venue = :venue AND network = :network AND source = :source
    AND family = :family AND symbol = ANY(CAST(:markets AS text[]))
    AND event_ms >= :opened AND event_ms < :ended AND event_ms <= :last_complete
@@ -51,13 +68,27 @@ SELECT family, symbol, event_ms,
    AND (family <> 'funding' OR attestation_ms >= :evidence_start AND attestation_ms < :evidence_end)
  ORDER BY event_ms, symbol COLLATE "C", kind COLLATE "C", available_ms NULLS FIRST,
           record_id COLLATE "C", payload::text COLLATE "C", observed_ms, received_ms, availability_ref COLLATE "C"
-""").execution_options(yield_per=_PAGE)
+"""
+
+
+async def relation_commitment(connection: AsyncConnection, schema_name: str, relation_name: str) -> str:
+    """Fingerprint only the enrollment metadata. This function never opens a family cursor."""
+    rows = (await connection.execute(_RELATION_DESCRIPTOR, {"schema": schema_name, "relation": relation_name})).all()
+    if not 0 < len(rows) <= 64:
+        raise ResearchError("source_relation_mismatch")
+    return digest(canonical_json(("daevai.research.postgres-relation.v1", [tuple(row) for row in rows])))
+
+
+def _qualified_relation(connection: AsyncConnection, relation: PostgresRelation) -> str:
+    quote = connection.dialect.identifier_preparer.quote_identifier
+    return f"{quote(relation.schema_name)}.{quote(relation.relation_name)}"
 
 
 class PostgresRead:
-    def __init__(self, connection: AsyncConnection, lease: ReadLease) -> None:
+    def __init__(self, connection: AsyncConnection, lease: ReadLease, query: TextClause) -> None:
         self._connection = connection
         self._lease = lease
+        self._query = query
         self._reading = False
 
     async def transaction_read_only(self) -> bool:
@@ -72,7 +103,7 @@ class PostgresRead:
         identity = self._lease.grant.source
         market_ids = dict.fromkeys(self._lease.plan.markets, 0)
         try:
-            async with self._connection.stream(_QUERY, {
+            async with self._connection.stream(self._query, {
                 "family": window.family, "markets": list(self._lease.plan.markets), "venue": identity.venue,
                 "source": identity.name, "network": identity.network, "opened": window.event.start,
                 "ended": window.event.end,
@@ -106,12 +137,18 @@ class PostgresRead:
 
 class PostgresSource:
     def __init__(
-        self, engine: AsyncEngine, identity: SourceIdentity, *, source_revision: str, schema_revision: str,
+        self, engine: AsyncEngine, identity: SourceIdentity, *, source_revision: str,
     ) -> None:
         self._engine = engine
         self.identity = identity
         self.source_revision = source_revision
-        self.schema_revision = schema_revision
+
+    @property
+    def schema_revision(self) -> str:
+        binding = self.identity.database
+        if not isinstance(binding, EnrolledDatabaseIdentity):
+            raise ResearchError("source_relation_unenrolled")
+        return binding.relation.descriptor_sha256
 
     @asynccontextmanager
     async def open(self, lease: ReadLease) -> AsyncIterator[PostgresRead]:
@@ -123,18 +160,47 @@ class PostgresSource:
         if (lease.grant.source != self.identity or bound is None or url.get_backend_name() != "postgresql"
                 or url.query or (url.database, url.host, url.port) != (bound.database, bound.host, bound.port)):
             raise ResearchError("source_binding_mismatch")
+        if not isinstance(bound, EnrolledDatabaseIdentity):
+            raise ResearchError("source_relation_unenrolled")
+        relation = bound.relation
+        if url.username != relation.principal:
+            raise ResearchError("source_principal_mismatch")
         try:
-            async with self._engine.begin() as connection:
-                # Select the repeatable-read view before any family read. The identity
-                # query supplies the transaction's first snapshot-taking statement.
-                await connection.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            async with self._engine.connect() as connection:
+                # Verify the physical connection before resolving any enrolled relation.
+                # The separate payload transaction locks the relation before taking its view.
+                await connection.execute(text("SET TRANSACTION READ ONLY"))
                 await connection.execute(text("SET LOCAL statement_timeout = '30s'"))
+                await connection.execute(text("SET LOCAL search_path = pg_catalog"))
                 current = (await connection.execute(text(
-                    "SELECT current_database(), host(inet_server_addr()), inet_server_port()"
+                    "SELECT current_database(), host(inet_server_addr()), inet_server_port(),"
+                    " session_user::text, current_user::text"
                 ))).one()
-                if tuple(current) != (bound.database, bound.host, bound.port):
+                if tuple(current[:3]) != (bound.database, bound.host, bound.port):
                     raise ResearchError("source_binding_mismatch")
-                yield PostgresRead(connection, lease)
+                if tuple(current[3:]) != (relation.principal, relation.principal):
+                    raise ResearchError("source_principal_mismatch")
+                lease.require_payload()
+                await connection.rollback()
+                async with connection.begin():
+                    await connection.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+                    await connection.execute(text("SET LOCAL statement_timeout = '30s'"))
+                    await connection.execute(text("SET LOCAL search_path = pg_catalog"))
+                    qualified = _qualified_relation(connection, relation)
+                    await connection.execute(text(f"LOCK TABLE {qualified} IN ACCESS SHARE MODE"))
+                    if await relation_commitment(
+                        connection, relation.schema_name, relation.relation_name,
+                    ) != self.schema_revision:
+                        raise ResearchError("source_relation_mismatch")
+                    lease.require_payload()
+                    query = text(_PAYLOAD_QUERY.format(relation=qualified)).execution_options(yield_per=_PAGE)
+                    yield PostgresRead(connection, lease, query)
         except SQLAlchemyError as exc:
-            reason = "statement_timeout" if getattr(getattr(exc, "orig", None), "sqlstate", "") == "57014" else "source_read_failed"
+            state = getattr(getattr(exc, "orig", None), "sqlstate", "")
+            if state == "57014":
+                reason = "statement_timeout"
+            elif state in ("42P01", "3F000", "42501"):
+                reason = "source_relation_mismatch"
+            else:
+                reason = "source_read_failed"
             raise ResearchError(reason) from None

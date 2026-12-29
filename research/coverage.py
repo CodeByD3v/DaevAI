@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from research.contracts import BAR_MS, Family, ReadWindow, ResearchError
@@ -15,6 +17,7 @@ if TYPE_CHECKING:
     from research.datasets import SourceRow
 
 MAX_INTERVALS = 250_000
+COVERAGE_SCHEMA = "daevai.research.coverage.v2"
 
 
 @dataclass(slots=True)
@@ -27,9 +30,10 @@ class _Interval:
 
 
 class _CandleCoverage:
-    def __init__(self, window: ReadWindow, life: tuple[int, int] | None) -> None:
+    def __init__(self, window: ReadWindow, life: tuple[tuple[int, int], ...] | None) -> None:
         self.window = window
         self.life = life
+        self.starts = () if life is None else tuple(start for start, _ in life)
         self.next_ms = window.event.start
         self.intervals: list[_Interval] = []
 
@@ -50,10 +54,15 @@ class _CandleCoverage:
         if self.life is None:
             self.append(self.next_ms, stop, "unknown_boundary")
         else:
-            first, last = self.life
-            self.append(self.next_ms, min(stop, first), "out_of_lifetime")
-            self.append(max(self.next_ms, first), min(stop, last), "missing")
-            self.append(max(self.next_ms, last), stop, "out_of_lifetime")
+            cursor = self.next_ms
+            index = max(0, bisect_right(self.starts, cursor) - 1)
+            while index < len(self.life) and cursor < stop:
+                first, last = self.life[index]
+                self.append(cursor, min(stop, first), "out_of_lifetime")
+                self.append(max(cursor, first), min(stop, last), "missing")
+                cursor = max(cursor, last)
+                index += 1
+            self.append(cursor, stop, "out_of_lifetime")
         self.next_ms = stop
 
     def add(self, opened: int, selected: SourceRow | None, proof_ids: tuple[str, ...], *, conflict: bool) -> None:
@@ -61,7 +70,7 @@ class _CandleCoverage:
             self.gap(opened)
         if self.life is None:
             state = "unknown_boundary"
-        elif not self.life[0] <= opened < self.life[1]:
+        elif (index := bisect_right(self.starts, opened) - 1) < 0 or opened >= self.life[index][1]:
             state = "out_of_lifetime"
         else:
             state = "conflict" if conflict else self._state(selected)
@@ -99,21 +108,64 @@ class CoverageBuilder:
 
     def __init__(self, markets: tuple[str, ...]) -> None:
         self.markets = markets
-        self.lifetimes: dict[str, tuple[int, int] | None] = {}
+        self.lifetimes: dict[str, dict[str, dict[str, RevisionChain]]] = {}
         self.reports: list[dict[str, object]] = []
         self.seen: Counter[Family] = Counter()
         self.funding: Counter[str] = Counter()
+        self.funding_windows: list[dict[str, object]] = []
         self.interval_count = 0
 
     def add_lifetime(self, row: SourceRow) -> None:
-        first, last = row.payload[:2]
-        life = None
-        if (type(first) is int and type(last) is int and 0 <= first < last and row.available_ms is not None):
-            life = ((first + BAR_MS - 1) // BAR_MS * BAR_MS, last // BAR_MS * BAR_MS)
-        if row.symbol in self.lifetimes and self.lifetimes[row.symbol] != life:
-            self.lifetimes[row.symbol] = None
-        else:
-            self.lifetimes[row.symbol] = life
+        generation = row.payload[2]
+        assert isinstance(generation, str)
+        versions = self.lifetimes.setdefault(row.symbol, {}).setdefault(generation, {})
+        if row.kind not in versions:
+            self.charge_intervals(1)
+            versions[row.kind] = RevisionChain()
+        versions[row.kind].add(row)
+
+    def generation_history(self, market: str) -> list[dict[str, object]]:
+        history: list[dict[str, object]] = []
+        for generation, kinds in sorted(self.lifetimes.get(market, {}).items()):
+            proofs = tuple((kind, tuple((key, row.available_ms, row.payload) for key, row in sorted(chain.identities.items())))
+                           for kind, chain in sorted(kinds.items()))
+            start: int | None = None
+            end: int | None = None
+            try:
+                records = [row for chain in kinds.values() if (row := chain.select()) is not None]
+                firsts = {part for record in records if type(part := record.payload[0]) is int}
+                lasts = {part for record in records if type(part := record.payload[1]) is int}
+                conflict = len(firsts) > 1 or len(lasts) > 1
+                if not conflict:
+                    start, end = next(iter(firsts), None), next(iter(lasts), None)
+                    conflict = start is not None and end is not None and start >= end
+            except ResearchError:
+                conflict = True
+            status = "conflicting_lifetime" if conflict else "known" if start is not None and end is not None else "unknown_boundary"
+            history.append({"generation": generation, "listing_ms": start, "delivery_ms": end, "status": status,
+                            "proof_sha256": digest(canonical_json(proofs))})
+        return history
+
+    def candle_lifetime(self, market: str) -> tuple[tuple[int, int], ...] | None:
+        history = self.generation_history(market)
+        if not history or any(claim["status"] != "known" for claim in history):
+            return None
+        ranges = []
+        for claim in history:
+            start, end = claim["listing_ms"], claim["delivery_ms"]
+            assert isinstance(start, int) and isinstance(end, int)
+            first, last = (start + BAR_MS - 1) // BAR_MS * BAR_MS, end // BAR_MS * BAR_MS
+            if first < last:
+                ranges.append((first, last))
+        ranges.sort()
+        if any(right[0] < left[1] for left, right in pairwise(ranges)):
+            return None
+        return tuple(ranges)
+
+    def charge_intervals(self, count: int) -> None:
+        self.interval_count += count
+        if self.interval_count > MAX_INTERVALS:
+            raise ResearchError("coverage_interval_limit")
 
     def scan(self, window: ReadWindow, rows: Iterable[SourceRow]) -> None:
         view = self.window(window)
@@ -125,8 +177,72 @@ class CoverageBuilder:
         return WindowCoverage(self, window, segments)
 
     def report(self) -> dict[str, object]:
-        return {"schema_version": "daevai.research.coverage.v1", "candle_coverage": self.reports,
-                "records": dict(self.seen), "funding_evidence": dict(self.funding)}
+        return {"schema_version": COVERAGE_SCHEMA, "candle_coverage": self.reports,
+                "records": dict(self.seen), "funding_evidence": dict(self.funding),
+                "funding_inventory": self.funding_windows,
+                "lifetime_history": {market: self.generation_history(market) for market in self.markets}}
+
+
+class _FundingCoverage:
+    """Account for proved due keys and uncovered spans without inventing a cadence."""
+
+    def __init__(self, audit: CoverageBuilder, window: ReadWindow) -> None:
+        self.audit, self.window = audit, window
+        self.covered_through_ms = window.event.start
+        self.totals: Counter[str] = Counter()
+        self.gaps: list[tuple[int, int]] = []
+        self.due_records: list[dict[str, object]] = []
+
+    def add(self, due: int, evidence: dict[str, RevisionChain]) -> None:
+        selection: dict[str, SourceRow | None] = {}
+        contradicted = False
+        for kind, versions in evidence.items():
+            try:
+                selection[kind] = versions.select()
+            except ResearchError:
+                contradicted = True
+        schedule = selection.get("schedule")
+        through = None if schedule is None else schedule.payload[4]
+        expected = type(through) is int and through > due
+        if type(through) is int and expected:
+            self._gap(due)
+            self.covered_through_ms = max(self.covered_through_ms, min(through, self.window.event.end))
+            self.totals["proved_due"] += 1
+        rate = selection.get("regular")
+        if contradicted or selection.get("conflict") is not None:
+            state = "conflict"
+        elif selection.get("special") is not None:
+            state = "special"
+        elif not expected:
+            state = "unknown_schedule"
+        elif rate is None or rate.payload[0] is None or rate.payload[3] != "regular_settlement":
+            state = "missing_exact_rate"
+        else:
+            state = "exact_rate"
+        price = None if rate is None else rate.payload[2]
+        if price == "reported" and (rate is None or rate.payload[1] is None or float(str(rate.payload[1])) <= 0):
+            price = None
+        self.totals[state] += 1
+        if price in ("reported", "estimated"):
+            self.totals[f"{price}_price"] += 1
+        self.audit.charge_intervals(1)
+        self.due_records.append({
+            "due_ms": due, "covered_until_ms": through if expected else None, "state": state,
+            "price_source": price if price in ("reported", "estimated") else None,
+            "proof_sha256": digest(canonical_json(tuple((kind, tuple(sorted(chain.identities)))
+                                                       for kind, chain in sorted(evidence.items())))),
+        })
+
+    def _gap(self, end: int) -> None:
+        if self.covered_through_ms < end:
+            self.audit.charge_intervals(1)
+            self.gaps.append((self.covered_through_ms, end))
+
+    def finish(self, market: str) -> dict[str, object]:
+        self._gap(self.window.event.end)
+        return {"market": market, "window": self.window.model_dump(mode="json"),
+                "expected": None if self.gaps else self.totals["proved_due"], "totals": dict(self.totals),
+                "unknown_schedule_intervals": self.gaps, "due_records": self.due_records}
 
 
 class WindowCoverage:
@@ -135,8 +251,12 @@ class WindowCoverage:
     def __init__(self, audit: CoverageBuilder, window: ReadWindow, segments: tuple[ReadWindow, ...]) -> None:
         self.audit, self.window = audit, window
         self.segments = segments
-        self.trackers = ({key: _CandleCoverage(window, audit.lifetimes.get(key)) for key in audit.markets}
+        self.trackers = ({key: _CandleCoverage(window, audit.candle_lifetime(key)) for key in audit.markets}
                          if window.family in ("trade", "mark") else {})
+        self.funding_trackers = ({key: _FundingCoverage(audit, window) for key in audit.markets}
+                                 if window.family == "funding" else {})
+        self.funding_key: tuple[int, str] | None = None
+        self.funding_candidates: dict[str, RevisionChain] = {}
         self.key: tuple[int, str] | None = None
         self.first: SourceRow | None = None
         self.versions: RevisionChain | None = None
@@ -164,11 +284,18 @@ class WindowCoverage:
                 price = row.payload[2]
                 category = price if price in ("estimated", "reported") else "unavailable"
                 self.audit.funding[f"{category}_price"] += 1
+            key = row.event_ms, row.symbol
+            if key != self.funding_key:
+                self._flush_funding()
+                self.funding_key = key
+            self.funding_candidates.setdefault(row.kind, RevisionChain()).add(row)
 
-    def _count_intervals(self, before: int, after: int) -> None:
-        self.audit.interval_count += after - before
-        if self.audit.interval_count > MAX_INTERVALS:
-            raise ResearchError("coverage_interval_limit")
+    def _flush_funding(self) -> None:
+        if self.funding_key is not None:
+            due, market = self.funding_key
+            self.funding_trackers[market].add(due, self.funding_candidates)
+            self.funding_candidates.clear()
+            self.funding_key = None
 
     def _flush(self) -> None:
         if self.key is None or self.first is None:
@@ -189,11 +316,13 @@ class WindowCoverage:
             except ResearchError:
                 selected, conflict = None, True
         tracker.add(opened, selected, proof_ids, conflict=conflict)
-        self._count_intervals(before, len(tracker.intervals))
+        self.audit.charge_intervals(len(tracker.intervals) - before)
         self.first = self.versions = None
         self.key = None
 
     def finish(self) -> None:
+        self._flush_funding()
+        self.audit.funding_windows.extend(tracker.finish(market) for market, tracker in self.funding_trackers.items())
         self._flush()
         if not self.trackers:
             return
@@ -205,4 +334,4 @@ class WindowCoverage:
         for market, tracker in self.trackers.items():
             before = len(tracker.intervals)
             self.audit.reports.append({"market": market, **footprint, **tracker.finish()})
-            self._count_intervals(before, len(tracker.intervals))
+            self.audit.charge_intervals(len(tracker.intervals) - before)

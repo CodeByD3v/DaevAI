@@ -25,8 +25,20 @@ from research.contracts import (
 )
 from research.manifest import canonical_json, digest
 from research.registry import Registry
-from research.robustness import BootstrapSpec
-from research.runner import Coordinator, StudyDesign, _SyntheticSource, runtime_identity
+from research.robustness import (
+    BootstrapSpec,
+    Comparison,
+    Inference,
+    LengthInference,
+    plan_power,
+)
+from research.runner import (
+    Coordinator,
+    DevelopmentPowerBasis,
+    StudyDesign,
+    _SyntheticSource,
+    runtime_identity,
+)
 
 W = BAR_MS
 PIN = "c" * 64
@@ -213,7 +225,7 @@ def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_p
             coordinator.evaluate_frozen(freeze.freeze_id, output)
         return
     if fault in ("pin", "interruption"):
-        def interrupt(*_args):
+        def interrupt(*_args, **_kwargs):
             raise ResearchError("synthetic_worker_interrupted")
 
         if fault == "interruption":
@@ -243,7 +255,12 @@ def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_synthetic_lifecycle_reproduces_without_source_fallback(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("inference_fault", (
+    None, "worker_timeout", "worker_rss_limit", "inference_work_limit", "binding-sensitivity", "funding_coverage",
+))
+async def test_synthetic_lifecycle_reproduces_without_source_fallback(
+    tmp_path: Path, monkeypatch, inference_fault,
+) -> None:
     registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 3 * W)
     source = SourceIdentity(name="staged", venue="synthetic", network="testnet", retained_root="owner-root")
     windows = (
@@ -257,16 +274,18 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(tmp_path: 
                        development_end_ms=38 * W, closed_through_ms=34 * W, valid_until_ms=50 * W)
     active = [ActivePolicy(requester=grant.requester, grants=(grant,), protected=())]
     coordinator = Coordinator(registry, tmp_path, "owner-root", lambda: active[0],
-                              quota_bytes=1 << 30, clock=lambda: 3 * W)
+                              quota_bytes=1 << 30, clock=lambda: 38 * W)
     snapshot = await coordinator.snapshot("snapshot", tmp_path / "bundle")
     run_grant = grant.model_copy(update={"grant_id": "replay", "operations": ("plan", "run-development", "verify"),
                                          "snapshots": (snapshot,)})
     active[0] = ActivePolicy(requester=grant.requester, grants=(grant, run_grant), protected=())
     design = StudyDesign(runtime_sha256=runtime_identity(), adjudication_ms=37 * W,
                          profile_id="synthetic", timing_evidence_ref=None, required_features=(),
-                         inference=BootstrapSpec(family=FAMILY, block_lengths=(1,), resamples=999,
+                         inference=BootstrapSpec(family=FAMILY, block_lengths=(1, 2) if inference_fault == "binding-sensitivity"
+                                                 else (1,), resamples=999,
                                                  alpha=.05, seed=6, plausibility_sha256=PIN),
-                         minimum_effect=.001, target_power=.80, max_report_bytes=8 << 20)
+                         minimum_effect=.001, target_power=.80, max_report_bytes=8 << 20,
+                         power_window=span(34, 44))
     folds = FoldDesign(mode="expanding", reuse_validation=True, embargo_ms=0, folds=(
         Fold(fold_id="a", train=span(0, 4), validation=span(6, 12)),
         Fold(fold_id="b", train=span(0, 12), validation=span(14, 20)),
@@ -305,13 +324,81 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(tmp_path: 
         with pytest.raises(ResearchError, match="replay_worker_busy"):
             coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
         assert registry.trials("fixture") == ()
+    monkeypatch.setattr("research.runner.plan_power", lambda *args, **kwargs: pytest.fail(
+        "Power calculator received the current replay without independently pinned development evidence",
+    ))
+    if inference_fault == "funding_coverage":
+        def missing_funding(*args, **kwargs):
+            raise ResearchError("funding_coverage")
+
+        monkeypatch.setattr("research.runner.execution_projection", missing_funding)
+        result = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
+        assert registry.trials("fixture")[-1].state == "INSUFFICIENT"
+        assert registry.trials("fixture")[-1].reason == "funding_coverage"
+        manifest = coordinator.verify("fixture", result.run_id)
+        semantic, artifacts = manifest["semantic"], manifest["artifacts"]
+        assert isinstance(semantic, dict) and semantic["status"] == "INSUFFICIENT"
+        assert isinstance(artifacts, dict) and "financial.json" not in artifacts
+        return
+    if inference_fault == "binding-sensitivity":
+        primary = tuple(Comparison(id_, .02, .001, .006, .001, .025) for id_ in FAMILY)
+        alternate = (replace(primary[0], adjusted_p=.5), *primary[1:])
+        statistics = Inference(18, 999, .05, 6, "fixture", (
+            LengthInference(1, primary, PIN), LengthInference(2, alternate, PIN),
+        ))
+        monkeypatch.setattr("research.runner.infer", lambda *_args, **_kwargs: statistics)
+        run = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
+        assert registry.trials("fixture")[-1].state == "RECORDED"
+        sensitivity = json.loads((tmp_path / "run0" / "sensitivity.json").read_bytes())
+        assert sensitivity["blocks"] == {"status": "INSUFFICIENT", "failed_hypotheses": ["cash-base"]}
+        qualification = json.loads((tmp_path / "run0" / "qualification.json").read_bytes())
+        assert qualification["gates"]["sensitivity"] is False
+        assert coordinator.verify("fixture", run.run_id)["projection_sha256"] == run.projection_sha256
+        return
+    if inference_fault:
+        def fail_inference(*args, **kwargs):
+            raise ResearchError(inference_fault)
+
+        monkeypatch.setattr("research.runner.infer", fail_inference)
+        with pytest.raises(ResearchError, match=inference_fault):
+            coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
+        assert not (tmp_path / "run0").exists()
+        events = registry.trials("fixture")
+        assert [(event.state, event.reason) for event in events] == [("STARTED", None), ("ERROR", inference_fault)]
+        return
     first = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
     second = coordinator.run_development("fixture", "trial1", snapshot.acquisition_id, tmp_path / "run1")
     assert first.projection_sha256 == second.projection_sha256
+    assert json.loads((tmp_path / "run0" / "power.json").read_bytes()) == {
+        "status": "INSUFFICIENT", "reason": "development_power_evidence_missing",
+    }
     first_path = tmp_path / "run0" / "run-manifest.json"
     second_path = tmp_path / "run1" / "run-manifest.json"
     original, replacement = first_path.read_bytes(), second_path.read_bytes()
     assert digest(original) != digest(replacement)
+    basis = DevelopmentPowerBasis(registration_id=registration.registration_id, run_id=first.run_id,
+                                 dataset_sha256=registration.dataset_sha256,
+                                 report_projection_sha256=first.projection_sha256,
+                                 paired_returns_sha256=digest((first_path.parent / "paired-returns.json").read_bytes()),
+                                 reviewed_ms=38 * W, independent_review_ref="development-oracle",
+                                 plausibility_sha256=PIN, stationarity="supported")
+    later_study = registration.model_copy(update={"registration_id": "next-study", "registered_ms": 39 * W})
+    later_design = design.model_copy(update={"power_basis": basis, "power_window": span(40, 48)})
+    later_lease = coordinator._lease(run_grant, "run-development", snapshot)
+    with monkeypatch.context() as patch:
+        patch.setattr("research.runner.plan_power", plan_power)
+        power = coordinator._development_power(later_study, later_design, later_lease)
+        assert power == {"status": "INSUFFICIENT", "reason": "insufficient_blocks", "basis_sha256": basis.sha256}
+        after_registration = basis.model_copy(update={"reviewed_ms": 40 * W})
+        patch.setattr("research.runner.verify", lambda *args, **kwargs: pytest.fail("Late evidence opened a report"))
+        with pytest.raises(ResearchError, match="invalid_power_basis"):
+            coordinator._development_power(
+                later_study, later_design.model_copy(update={"power_basis": after_registration}), later_lease,
+            )
+        nonstationary = basis.model_copy(update={"stationarity": "nonstationary"})
+        assert coordinator._development_power(
+            later_study, later_design.model_copy(update={"power_basis": nonstationary}), later_lease,
+        )["reason"] == "development_power_stationarity"
     monkeypatch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("verify opened an input"))
     assert coordinator.verify("fixture", first.run_id)["projection_sha256"] == first.projection_sha256
     for field, value in (("snapshot", {"acquisition_id": "altered"}), ("trial_id", "altered"),

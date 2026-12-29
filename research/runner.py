@@ -7,15 +7,25 @@ import asyncio
 import os
 import re
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from importlib.metadata import version
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    ValidationError,
+    model_serializer,
+)
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from backtest.funding import PriceSource
+from backtest.metrics import max_drawdown
 from backtest.models import BacktestConfig
 from features.registry import FeatureProfile
 from research.access import InputTracker, ReadLease, authorize, utc_ms
@@ -34,11 +44,18 @@ from research.contracts import (
     ResearchError,
     ScopeGrant,
     SnapshotRef,
+    SourceIdentity,
     Span,
     Stamp,
     TrialPlan,
 )
-from research.datasets import DatasetStore, Scalar, SourceRow, VerifiedSnapshot
+from research.datasets import (
+    DatasetStore,
+    Scalar,
+    SnapshotSource,
+    SourceRow,
+    VerifiedSnapshot,
+)
 from research.folds import (
     FoldPlan,
     IndexedLabel,
@@ -47,6 +64,7 @@ from research.folds import (
     plan_folds,
 )
 from research.manifest import canonical_json, decode, digest
+from research.postgres import PostgresSource
 from research.registry import Registry
 from research.replay import (
     DecisionRecord,
@@ -59,7 +77,15 @@ from research.replay import (
     snapshot_decisions,
     stress_costs,
 )
-from research.reports import GateEvidence, publish, qualify, verify
+from research.reports import (
+    GateEvidence,
+    QualificationCheck,
+    binding_sensitivity_failures,
+    publish,
+    qualify,
+    read_verified_artifact,
+    verify,
+)
 from research.robustness import (
     BootstrapSpec,
     PairedFold,
@@ -75,6 +101,9 @@ _CONTROLS = ("cash", "ema", "take-all")
 _FAMILY = tuple(f"{name}-{cost}" for cost in ("base", "stress") for name in _CONTROLS)
 _FIXTURE_RELEASE = digest(canonical_json(("decision.json", "synthetic-frozen-release.v1")))
 _REPLAY_RELEASE = digest(canonical_json(("decision.json", "synthetic-frozen-replay.v1")))
+_INFERENCE_UNSUPPORTED = frozenset(("insufficient_blocks", "insufficient_resample_resolution"))
+_COVERAGE_INSUFFICIENT = frozenset(("execution_coverage", "mark_coverage", "funding_coverage"))
+_RETURN_PROJECTION = TypeAdapter(tuple[PairedFold, ...])
 
 
 def runtime_identity() -> str:
@@ -85,6 +114,24 @@ def runtime_identity() -> str:
         for file in (root / folder).glob("*.py"):
             source[f"{folder}/{file.name}"] = digest(file.read_bytes())
     return digest(canonical_json({"interpreter": sys.version, "requirements": parts, "source": source}))
+
+
+class DevelopmentPowerBasis(Contract):
+    registration_id: Identifier
+    run_id: Identifier
+    dataset_sha256: Hash
+    report_projection_sha256: Hash
+    paired_returns_sha256: Hash
+    reviewed_ms: Stamp
+    independent_review_ref: Identifier
+    plausibility_sha256: Hash
+    stationarity: Literal["supported", "nonstationary", "unproved"]
+
+
+class StudyQualification(Contract):
+    control_programme_id: Identifier
+    control_programme_sha256: Hash
+    max_drawdown: Annotated[float, Field(gt=0, le=1)]
 
 
 class StudyDesign(Contract):
@@ -98,12 +145,23 @@ class StudyDesign(Contract):
     minimum_effect: Annotated[float, Field(gt=0)]
     target_power: Annotated[float, Field(gt=.5, lt=1)]
     power_window: Span | None = None
+    power_basis: DevelopmentPowerBasis | None = None
+    qualification: StudyQualification | None = None
     retention_assumption: Annotated[float, Field(gt=0, le=1)] = 1.0
     max_report_bytes: Annotated[int, Field(gt=0)]
     initial_equity: Annotated[float, Field(gt=0)] = 10_000.0
     risk_per_trade: Annotated[float, Field(gt=0, le=.5)] = .01
     leverage: Annotated[float, Field(ge=1)] = 3.0
     max_positions: Annotated[int, Field(gt=0)] = 10
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        fields: dict[str, object] = handler(self)
+        if self.power_basis is None:
+            fields.pop("power_basis", None)
+        if self.qualification is None:
+            fields.pop("qualification", None)
+        return fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,10 +233,22 @@ class Coordinator:
     def __init__(
         self, registry: Registry, root: Path, root_id: str, active_policy: Callable[[], ActivePolicy], *,
         quota_bytes: int, clock: Callable[[], int] = utc_ms,
+        sources: Mapping[SourceIdentity, SnapshotSource] | None = None,
     ) -> None:
         self.registry, self.root = registry, root
         self.active_policy, self.clock = active_policy, clock
         self.store = DatasetStore(registry, root, root_id, quota_bytes=quota_bytes, clock=clock)
+        self._sources = {} if sources is None else dict(sources)
+
+    def _source(self, lease: ReadLease) -> SnapshotSource:
+        lease.require_payload()
+        identity = lease.grant.source
+        provider = self._sources.get(identity)
+        if provider is not None and provider.identity == identity:
+            return provider
+        if identity.venue == "synthetic" and identity.database is None:
+            return _SyntheticSource(lease.grant)
+        raise ResearchError("source_binding_mismatch")
 
     def _lease(self, grant: ScopeGrant, operation: Operation, ref: SnapshotRef | None = None) -> ReadLease:
         request = ReadPlan(grant_id=grant.grant_id, grant_sha256=grant.sha256, requester=grant.requester,
@@ -211,6 +281,88 @@ class Coordinator:
                                                 protected=self.active_policy().protected,
                                                 adjudication_ms=design.adjudication_ms))
 
+    def _controls(self, design: StudyDesign) -> dict[str, object]:
+        registered = design.qualification
+        screens = None if registered is None else self.registry.verified_control_screens(
+            registered.control_programme_id, registered.control_programme_sha256,
+        )
+        if screens is None:
+            return {"status": "INSUFFICIENT", "reason": "official_controls_incomplete"}
+        return {"status": "AVAILABLE" if all(value.accepted for _, value in screens) else "INSUFFICIENT",
+                "screens": {key: asdict(value) for key, value in screens}}
+
+    def _development_power(
+        self, record: Registration, design: StudyDesign, lease: ReadLease, *, freeze: Freeze | None = None,
+    ) -> dict[str, object]:
+        basis, window = design.power_basis, design.power_window
+        if basis is None or window is None:
+            return {"status": "INSUFFICIENT", "reason": "development_power_evidence_missing"}
+        cutoff = min(record.registered_ms, lease.grant.development_end_ms, window.start)
+        if freeze is not None:
+            cutoff = min(cutoff, freeze.frozen_ms)
+            if window.start != freeze.evaluation.start:
+                raise ResearchError("invalid_power_basis")
+        if (basis.registration_id == record.registration_id or basis.reviewed_ms > cutoff
+                or basis.plausibility_sha256 != design.inference.plausibility_sha256):
+            raise ResearchError("invalid_power_basis")
+        if basis.stationarity != "supported":
+            return {"status": "INSUFFICIENT", "reason": "development_power_stationarity",
+                    "basis_sha256": basis.sha256}
+        prior = self.registry.registration(basis.registration_id)
+        if (prior.purpose != "qualified_development"
+                and (prior.purpose != "synthetic" or lease.grant.source.venue != "synthetic")):
+            raise ResearchError("invalid_power_basis")
+        if (prior.dataset_sha256 != basis.dataset_sha256 or prior.folds is None
+                or max(fold.validation.end for fold in prior.folds.folds) > basis.reviewed_ms):
+            raise ResearchError("invalid_power_basis")
+        grant = next((entry for entry in self.active_policy().grants if entry.sha256 == prior.grant_sha256), None)
+        if grant is None or grant.purpose != prior.purpose:
+            raise ResearchError("scope_denied")
+        prior_lease = self._lease(grant, "verify")
+        path, projection, manifest_sha = self.registry.released_run(basis.run_id, prior.registration_id, grant.requester)
+        if projection != basis.report_projection_sha256 or not _OUT.fullmatch(path):
+            raise ResearchError("report_integrity")
+        prior_lease.recheck()
+        manifest = verify(self.root / path, max_bytes=self.store.quota_bytes, expected_projection=projection,
+                          expected_manifest=manifest_sha)
+        semantic, operation = manifest.get("semantic"), manifest.get("operation")
+        if not isinstance(semantic, dict) or not isinstance(operation, dict):
+            raise ResearchError("report_integrity")
+        published = operation.get("utc_ms")
+        snapshot = operation.get("snapshot")
+        if (semantic.get("status") != "RECORDED" or semantic.get("evidence_class") != prior.purpose
+                or semantic.get("registration_sha256") != prior.sha256 or operation.get("run_id") != basis.run_id
+                or not isinstance(snapshot, dict) or snapshot.get("manifest_sha256") != basis.dataset_sha256
+                or type(published) is not int
+                or not max(prior.registered_ms, max(fold.validation.end for fold in prior.folds.folds))
+                <= published <= basis.reviewed_ms):
+            raise ResearchError("invalid_power_basis")
+        prior_lease.recheck()
+        raw = read_verified_artifact(self.root / path, manifest, "paired-returns.json",
+                                     expected_sha256=basis.paired_returns_sha256, max_bytes=REGISTRATION_BYTES)
+        try:
+            folds = _RETURN_PROJECTION.validate_json(raw, strict=True)
+        except ValidationError:
+            raise ResearchError("invalid_power_basis") from None
+        if (len(folds) != len(prior.folds.folds) or any(
+            item.fold_id != fold.fold_id or item.start_ms != fold.validation.start
+            or item.start_ms + len(item.rows) * BAR_MS != fold.validation.end or item.family != design.inference.family
+            for item, fold in zip(folds, prior.folds.folds, strict=True)
+        )):
+            raise ResearchError("invalid_power_basis")
+        try:
+            result = plan_power(
+                folds, design.inference, effects=dict.fromkeys(design.inference.family, design.minimum_effect),
+                target=design.target_power, holdout_start_ms=window.start,
+                deadline_ms=window.end, retention=design.retention_assumption,
+            )
+        except ResearchError as error:
+            if error.reason not in ("insufficient_blocks", "invalid_power_basis"):
+                raise
+            return {"status": "INSUFFICIENT", "reason": error.reason, "basis_sha256": basis.sha256}
+        return {**asdict(result), "status": "AVAILABLE" if result.meets_deadline else "INSUFFICIENT",
+                "basis_sha256": basis.sha256}
+
     def plan(self, registration_id: str) -> FoldPlan:
         record, grant = self._registration(registration_id)
         lease = self._lease(grant, "plan")
@@ -218,10 +370,10 @@ class Coordinator:
 
     async def snapshot(self, grant_id: str, out: Path) -> SnapshotRef:
         grant = next((item for item in self.active_policy().grants if item.grant_id == grant_id), None)
-        if grant is None or (grant.purpose, grant.source.venue) != ("synthetic", "synthetic"):
+        if grant is None or grant.purpose == "qualified_prospective":
             raise ResearchError("scope_denied")
         lease = self._lease(grant, "snapshot")
-        return await self.store.extract(lease, _SyntheticSource(grant), out)
+        return await self.store.extract(lease, self._source(lease), out)
 
     def _output(self, path: Path) -> None:
         if path.parent != self.root or not _OUT.fullmatch(path.name) or os.path.lexists(path):
@@ -230,7 +382,7 @@ class Coordinator:
     def run_development(self, registration_id: str, trial_id: str, acquisition_id: str, out: Path) -> RunRef:
         self._output(out)
         record, grant = self._registration(registration_id)
-        if (record.purpose, grant.source.venue) != ("synthetic", "synthetic"):
+        if record.purpose == "qualified_prospective":
             raise ResearchError("development_data_unapproved")
         reference = next((item for item in grant.snapshots if item.acquisition_id == acquisition_id), None)
         if reference is None or reference.manifest_sha256 != record.dataset_sha256:
@@ -253,15 +405,20 @@ class Coordinator:
         registration_id = record.registration_id
         attempt = self.registry.reserve(trial)
         try:
+            power = self._development_power(record, spec, lease)
             with self.store.open_snapshot(lease, reference) as snapshot:
-                outputs = _run_study(snapshot, plan, spec, self.root)
+                outputs = _study_outputs(snapshot, plan, spec, self.root, power=power, controls=self._controls(spec))
             self.registry.expose(attempt)
+            decision = outputs["decision.json"]
+            assert isinstance(decision, dict)
+            status = decision["status"]
+            assert status in ("RECORDED", "INSUFFICIENT")
             semantic = {
                 "registration_sha256": record.sha256, "study_design_sha256": spec.sha256,
                 "snapshot_content_id": reference.content_id, "fold_plan_sha256": plan.sha256,
-                "decision_sha256": digest(canonical_json(outputs["decisions.json"])),
-                "execution_sha256": digest(canonical_json(outputs["financial.json"])),
-                "evidence_class": record.purpose, "status": "RECORDED",
+                "decision_sha256": digest(canonical_json(outputs.get("decisions.json"))),
+                "execution_sha256": digest(canonical_json(outputs.get("financial.json"))),
+                "evidence_class": record.purpose, "status": status,
             }
             lease.recheck()
             manifest = publish(out, semantic, outputs, operation={
@@ -274,7 +431,7 @@ class Coordinator:
         except Exception as error:
             self.registry.finish(attempt, "ERROR", error.reason if isinstance(error, ResearchError) else "execution_error")
             raise
-        self.registry.finish(attempt, "RECORDED")
+        self.registry.finish(attempt, status, decision["reason"] if status == "INSUFFICIENT" else None)
         return RunRef(attempt, projection)
 
     def evaluate_frozen(self, freeze_id: str, out: Path) -> RunRef:
@@ -319,12 +476,15 @@ class Coordinator:
         if (record.candidate_budget.evaluations != 9 * len(plan.folds) or record.candidate_budget.fits
                 or (plan.design.liquidation_source == "trade" and any(window.family == "mark" for window in lease.windows))):
             raise ResearchError("trial_work_mismatch")
+        power = self._development_power(record, spec, lease, freeze=freeze)
+        controls = self._controls(spec)
         with self.registry.replay_worker(), self.registry.frozen_access(lease, freeze) as enrolled:
-            async with self.store.capture_frozen(enrolled, _SyntheticSource(lease.grant), record.dataset_sha256) as snapshot:
-                outputs = _run_study(snapshot, plan, spec, self.root)
+            async with self.store.capture_frozen(enrolled, self._source(enrolled), record.dataset_sha256) as snapshot:
+                outputs = _study_outputs(snapshot, plan, spec, self.root, power=power, controls=controls, freeze=freeze)
                 reference = snapshot.manifest.reference
-        inference = outputs["inference.json"]
-        fields = {"status": "RECORDED", "reason": "non_confirmatory_evidence",
+        inference, decision = outputs.get("inference.json"), outputs["decision.json"]
+        assert isinstance(decision, dict)
+        fields = {"status": decision["status"], "reason": decision["reason"],
                   "freeze_sha256": freeze.sha256, "folds": len(plan.folds),
                   "inference_status": "available" if isinstance(inference, dict) and "lengths" in inference
                   else "insufficient"}
@@ -378,7 +538,25 @@ def _labels(snapshot: VerifiedSnapshot) -> Iterator[IndexedLabel]:
         })
 
 
-def _run_study(snapshot: VerifiedSnapshot, plan: FoldPlan, design: StudyDesign, private: Path) -> dict[str, object]:
+def _study_outputs(
+    snapshot: VerifiedSnapshot, plan: FoldPlan, design: StudyDesign, private: Path, *,
+    power: dict[str, object], controls: dict[str, object], freeze: Freeze | None = None,
+) -> dict[str, object]:
+    try:
+        return _run_study(snapshot, plan, design, private, power=power, controls=controls, freeze=freeze)
+    except ResearchError as error:
+        if error.reason not in _COVERAGE_INSUFFICIENT:
+            raise
+        return {
+            "decision.json": {"status": "INSUFFICIENT", "reason": error.reason},
+            "folds.json": plan.model_dump(mode="json"), "coverage.json": snapshot.coverage(), "power.json": power,
+        }
+
+
+def _run_study(
+    snapshot: VerifiedSnapshot, plan: FoldPlan, design: StudyDesign, private: Path, *,
+    power: dict[str, object], controls: dict[str, object], freeze: Freeze | None = None,
+) -> dict[str, object]:
     profile = FeatureProfile(design.profile_id, design.required_features, decision_lag_ms=plan.design.decision_lag_ms,
                              timing_evidence_ref=design.timing_evidence_ref)
     mark = plan.design.liquidation_source == "mark"
@@ -388,6 +566,7 @@ def _run_study(snapshot: VerifiedSnapshot, plan: FoldPlan, design: StudyDesign, 
     portfolio: list[PairedFold] = []
     financial: list[dict[str, object]] = []
     decisions_log: list[dict[str, object]] = []
+    drawdowns: list[float] = []
     for fold in plan.folds:
         span = fold.validation
         warm = span.start - plan.design.warmup_periods * BAR_MS
@@ -416,40 +595,73 @@ def _run_study(snapshot: VerifiedSnapshot, plan: FoldPlan, design: StudyDesign, 
                 source = ema if name == "ema" else cohort
                 result = run_fold_arm(scaled, execution, _orders(source, name), name=name)
                 arm[name] = result.equity_curve
+                if name == "candidate" and factor in (1.0, 1.5):
+                    drawdowns.append(max_drawdown([equity for _, equity in result.equity_curve]))
                 financial.append({
                     "fold_id": fold.fold_id, "factor": factor, "arm": name,
                     "trades": [asdict(trade) for trade in result.trades], "equity": result.equity_curve,
                     "markets": result.replayed_symbols, "skipped": result.skipped,
+                    "requested_markets": plan.scope.markets, "replayed_markets": result.replayed_symbols,
+                    "exclusions": {market: result.skipped.get(market, "outside_common_replay_scope")
+                                   for market in plan.scope.markets if market not in result.replayed_symbols},
                     "funding_rates": result.funding_counts, "funding_prices": result.funding_price_counts,
                     "funding_price_amounts": result.funding_price_amounts,
                 })
             arm["cash"] = list(cash_equity(config.initial_equity, span))
             financial.append({"fold_id": fold.fold_id, "factor": factor, "arm": "cash",
-                              "trades": [], "equity": arm["cash"], "markets": list(plan.scope.markets)})
+                              "trades": [], "equity": arm["cash"], "markets": list(plan.scope.markets),
+                              "requested_markets": plan.scope.markets, "replayed_markets": tuple(execution.trade),
+                              "exclusions": {market: "outside_common_replay_scope" for market in plan.scope.markets
+                                             if market not in execution.trade}})
             if factor != 2:
                 differences.extend(aligned_differences(span, arm["candidate"], arm[name]) for name in _CONTROLS)
         portfolio.append(PairedFold(fold.fold_id, span.start, _FAMILY, tuple(zip(*differences, strict=True))))
     inference: object
+    sensitivity: dict[str, object]
+    checks: tuple[QualificationCheck, ...] = ()
     try:
-        inference = asdict(infer(portfolio, design.inference))
+        inferred = infer(portfolio, design.inference)
+        blocked = binding_sensitivity_failures(inferred, design.inference)
+        inference = asdict(inferred)
+        sensitivity = {"status": "INSUFFICIENT" if blocked else "AVAILABLE", "failed_hypotheses": blocked}
+        comparisons = power.get("comparisons")
+        if isinstance(comparisons, tuple):
+            mdes = {key: max(value["mde"] for candidate, _, value in comparisons if candidate == key)
+                    for key in design.inference.family if any(candidate == key for candidate, _, _ in comparisons)}
+            if set(mdes) == set(design.inference.family):
+                checks = tuple(QualificationCheck(row.hypothesis_id, row.estimate, row.adjusted_p, row.lower, row.upper,
+                                                  design.minimum_effect, mdes[row.hypothesis_id])
+                               for row in inferred.lengths[0].comparisons)
     except ResearchError as error:
+        if error.reason not in _INFERENCE_UNSUPPORTED:
+            raise
         inference = {"status": "INSUFFICIENT", "reason": error.reason}
-    power: object
-    try:
-        if design.power_window is None:
-            raise ResearchError("registered_power_window_missing")
-        power = asdict(plan_power(
-            portfolio, design.inference, effects=dict.fromkeys(_FAMILY, design.minimum_effect),
-            target=design.target_power, holdout_start_ms=design.power_window.start,
-            deadline_ms=design.power_window.end, retention=design.retention_assumption,
-        ))
-    except ResearchError as error:
-        power = {"status": "INSUFFICIENT", "reason": error.reason}
-    qualification = qualify(GateEvidence(True, False, None, True, False, False), (), _FAMILY, alpha=design.inference.alpha)
+        sensitivity = {"status": "INSUFFICIENT", "reason": error.reason}
+    estimates = sum(
+        counts.get(PriceSource.ESTIMATED_BAR_CLOSE.value, 0)
+        for arm in financial if arm["factor"] != 2 and isinstance((counts := arm.get("funding_prices")), dict)
+    )
+    funding_sensitivity = {"status": "INSUFFICIENT" if estimates else "NOT_REQUIRED",
+                           "estimated_settlements": estimates,
+                           "reason": "estimated_funding_price_sensitivity_unregistered" if estimates else None}
+    highest_drawdown = max(drawdowns, default=0.)
+    risk = design.qualification
+    gates = GateEvidence(
+        synthetic=snapshot.manifest.source.venue == "synthetic", frozen=freeze is not None,
+        approval_sha256=None if freeze is None else freeze.sha256,
+        coverage=mark and risk is not None, controls=controls["status"] == "AVAILABLE",
+        power=power["status"] == "AVAILABLE",
+        risk_veto=risk is not None and highest_drawdown > risk.max_drawdown,
+        sensitivity=sensitivity["status"] == "AVAILABLE" and funding_sensitivity["status"] == "NOT_REQUIRED",
+    )
+    qualification = qualify(gates, checks, _FAMILY, alpha=design.inference.alpha)
     return {
         "decisions.json": decisions_log, "financial.json": financial,
         "paired-returns.json": [asdict(fold) for fold in portfolio],
         "inference.json": inference, "power.json": power, "decision.json": asdict(qualification),
+        "sensitivity.json": {"blocks": sensitivity, "funding_price": funding_sensitivity},
+        "qualification.json": {"gates": asdict(gates), "checks": [asdict(check) for check in checks],
+                               "controls": controls, "binding_candidate_max_drawdown": highest_drawdown},
         "folds.json": plan.model_dump(mode="json"),
         "labels.json": [item.model_dump(mode="json") for item in admit_labels(plan, _labels(snapshot))],
         "coverage.json": snapshot.coverage(),
@@ -483,6 +695,29 @@ def _configured() -> Coordinator:
     return Coordinator(Registry(path), root, root_id, active, quota_bytes=quota)
 
 
+async def _configured_snapshot(coordinator: Coordinator, grant_id: str, out: Path) -> SnapshotRef:
+    grant = next((item for item in coordinator.active_policy().grants if item.grant_id == grant_id), None)
+    if grant is None or grant.source.database is None:
+        return await coordinator.snapshot(grant_id, out)
+    if grant.purpose == "qualified_prospective":
+        raise ResearchError("scope_denied")
+    coordinator._lease(grant, "snapshot")
+    try:
+        url = os.environ["DAEVAI_RESEARCH_DATABASE_URL"]
+        revision = os.environ["DAEVAI_RESEARCH_SOURCE_REVISION"]
+        engine = create_async_engine(url)
+    except (KeyError, ArgumentError):
+        raise ResearchError("coordinator_configuration") from None
+    try:
+        source = PostgresSource(engine, grant.source, source_revision=revision)
+        configured = Coordinator(coordinator.registry, coordinator.root, coordinator.store.root_id,
+                                 coordinator.active_policy, quota_bytes=coordinator.store.quota_bytes,
+                                 clock=coordinator.clock, sources={grant.source: source})
+        return await configured.snapshot(grant_id, out)
+    finally:
+        await engine.dispose()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -509,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "plan":
             result = coordinator.plan(args.registration).model_dump(mode="json")
         elif args.action == "snapshot":
-            result = asyncio.run(coordinator.snapshot(args.grant, args.out.absolute())).model_dump(mode="json")
+            result = asyncio.run(_configured_snapshot(coordinator, args.grant, args.out.absolute())).model_dump(mode="json")
         elif args.action == "run-development":
             result = asdict(coordinator.run_development(args.registration, args.trial, args.snapshot, args.out.absolute()))
         elif args.action == "evaluate-frozen":

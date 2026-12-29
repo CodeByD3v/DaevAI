@@ -51,7 +51,7 @@ from research.contracts import (
     SourceRecordRejection,
     Span,
 )
-from research.coverage import CoverageBuilder, WindowCoverage
+from research.coverage import COVERAGE_SCHEMA, CoverageBuilder, WindowCoverage
 from research.limits import REPLAY_RSS, REPLAY_SECONDS, WorkerGuard
 from research.manifest import canonical_json, decode, digest
 from research.registry import Registry
@@ -623,23 +623,26 @@ class DatasetStore:
         writer = _ShardWriter(staging, limit, deadline, tracker)
         audit = CoverageBuilder(markets)
         lease.require_payload()
-        async with source.open(lease) as session:
-            for start, end, window in _window_groups(windows):
-                first_shard = len(writer.shards)
-                for segment in range(start, end):
-                    original = windows[segment]
-                    await writer.consume(lease, session, segment, original, ids,
-                                         audit.window(original) if end == start + 1 else None)
-                if end > start + 1:
-                    combined = audit.window(window, windows[start:end])
-                    rows = _merged_rows(staging, writer.shards[first_shard:], markets, lease)
-                    for count, row in enumerate(rows):
-                        if count % 4096 == 0 and monotonic() > deadline:
-                            raise ResearchError("snapshot_timeout")
-                        combined.consume(row)
-                    combined.finish()
-                if monotonic() > deadline:
-                    raise ResearchError("snapshot_timeout")
+        try:
+            async with asyncio.timeout(_EXPORT_SECONDS), source.open(lease) as session:
+                for start, end, window in _window_groups(windows):
+                    first_shard = len(writer.shards)
+                    for segment in range(start, end):
+                        original = windows[segment]
+                        await writer.consume(lease, session, segment, original, ids,
+                                             audit.window(original) if end == start + 1 else None)
+                    if end > start + 1:
+                        combined = audit.window(window, windows[start:end])
+                        rows = _merged_rows(staging, writer.shards[first_shard:], markets, lease)
+                        for count, row in enumerate(rows):
+                            if count % 4096 == 0 and monotonic() > deadline:
+                                raise ResearchError("snapshot_timeout")
+                            combined.consume(row)
+                        combined.finish()
+                    if monotonic() > deadline:
+                        raise ResearchError("snapshot_timeout")
+        except TimeoutError:
+            raise ResearchError("snapshot_timeout") from None
         if tracker.violation:
             raise SourceContractViolation(tracker.violation)
         if tracker.reason:
@@ -715,7 +718,7 @@ class DatasetStore:
             audit_id = uuid4().hex
             result = {
                 "audit_id": audit_id, "snapshot": reference.model_dump(mode="json"),
-                "audit_policy": "daevai.research.coverage.v1", "started_ms": started,
+                "audit_policy": COVERAGE_SCHEMA, "started_ms": started,
                 "verified_ms": self.clock(), "coverage": audit.report(),
             }
             self.registry.retain_audit(lease, reference, self.root_id, audit_id,
