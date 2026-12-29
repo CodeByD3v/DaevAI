@@ -127,3 +127,34 @@ returns `insufficient_blocks`.
 [Retention and corruption](p1d_optimized_retention.json) ·
 [Native limits](p1d_optimized_native.json) ·
 [Process faults](p1d_optimized_faults.json)
+
+## Snapshot publication fault follow-up
+
+The additional [probe](p1d_snapshot_publication_probe.py) ran against application
+revision `433a71110fd70239f59a2b936fefb5eab8497ec4` using synthetic input and a
+temporary owner-local SQLite registry. Run it from the repository root with
+`python -B -m docs.engineering.evidence.p1d_snapshot_publication_probe`.
+
+- Injected shard, coverage and manifest flush failures all recorded `ERROR`,
+  removed incomplete staging and permitted a new acquisition. Coverage and
+  manifest failures preserve the fact that source ingestion completed.
+- An injected failure after the registry writes `PUBLISHED` but before its
+  SQLite commit rolls that write back. The promoted bundle stays unreadable
+  until restart verifies the original pin and publishes it idempotently.
+  The source is opened once.
+- A retained shard changed after its checked copy cannot affect the current
+  verified reader. Current consumption sees 101, while a new reader rejects
+  the modified retained bytes at 102 before consumption.
+- A caught rename failure and a process exit immediately before rename
+  leave `PREPARED`, a verified candidate under staging and an empty
+  destination. The original pin remains unreadable. Recovery returns
+  `snapshot_integrity` and a fresh destination returns
+  `acquisition_in_progress` before source access.
+- A process exit at the first shard flush leaves `STARTED` with no sealed
+  reference and likewise blocks a new acquisition before source access.
+
+Both crash fixtures were fresh subprocesses. These are fail-closed recovery
+defects, so W10-12 and W10-48 remain partial and F12 remains open. A complete
+recovery design must prove publisher exit before retiring unsealed staging,
+and preserve no-clobber, identity and original byte verification when
+reconciling the publication boundary. [Raw outcome](p1d_snapshot_publication_probe.json)

@@ -366,3 +366,10 @@ Replay currently applies the existing P1-A strict settlement coverage policy. Th
 snapshot retains funding schedule proof as a separate evidence family record.
 Independent expected-schedule reconciliation and price sensitivity across realistic
 funding regimes are still open.
+
+The subsequent publication fault probe found that a crashed publisher can
+leave a stale `STARTED` or `PREPARED` reservation. The incomplete snapshot
+stays unreadable, but a fresh authorized acquisition is denied after restart.
+Registry rollback after promotion did recover using the original verified
+pin with one source read. F12 and W10-12/48 remain open.
+[Reproduction and results](evidence/p1d_enrolled_verification.md#snapshot-publication-fault-follow-up)
