@@ -1,5 +1,34 @@
 # P1-D stochastic control compute proposal
 
+## 2026-12-29 · Schedule-preserving inference checkpoint
+
+The exact application revision is `5e5cdeabbcd7a6fcff9d9b4d2f4a64b87bb3e9fd`.
+Three enrolled cold pilots completed in 15.172, 15.531 and 15.359
+seconds. The matched baseline median was 19.546 seconds. Every pilot
+retained 162 engine calls, nine inferences, three fits and 2,744,516
+canonical artifact bytes. All nine canonical artifact bodies matched
+across workers at each revision. All 27 index commitments and all nine
+inference objects matched across the two source revisions.
+
+| Provisional envelope | Evidence on the optimized revision |
+| --- | --- |
+| 97,200 engine / 5,400 inference / 1,800 fit calls | Unchanged approved schedule |
+| 14,400 s elapsed | Slowest full pilot × 600 gives 9,318.6 s and a 5,081.4 s margin. Startup, transactions and terminal verification are in the pilot interval. |
+| 128 MiB process-tree working set | Highest local pilot sample 101,068,800 B. Hard whole-tree working-set enforcement unresolved. |
+| 512 MiB Windows Job private commit | Highest local pilot Job report 73,912,320 B. Native kernel denial exercise retained separately. |
+| 2 GiB canonical artifacts | 2,744,516 B per pilot projects to 1,646,709,600 B at 600 equivalent pilots. |
+| 3 GiB durable registry | Registry was 8,593,408 B after three pilots. Linear total-size projection is about 1.72 GB, subject to full writer and terminal load. |
+| 512 MiB transient journal and scratch | Highest pilot journal sample 41,552 B and scratch 0 B. Hard aggregate quota enforcement unresolved. |
+
+Maintain these caps and the original null threshold of 44/600 and
+designated-alternative minimum of 454/600. The provisional proposal
+requires a qualified isolated host, an exact enforceable envelope,
+independent pre-compute review, and explicit owner compute approval.
+The current workstation observations cannot satisfy the hard working-set
+or storage quota gates. There have been zero official reservations,
+seed openings or replications.
+[Profiling, equivalence and resource evidence](evidence/p1d_inference_optimization.md)
+
 ## Optimized snapshot checkpoint
 
 The complete repeated matrix at `433a71110fd70239f59a2b936fefb5eab8497ec4`

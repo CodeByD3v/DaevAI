@@ -54,6 +54,23 @@ def measured(fn: Callable[..., Any], counter: Timing) -> Callable[..., Any]:
     return timed
 
 
+def measured_rows(fn: Callable[..., Iterator[Any]], counter: Timing) -> Callable[..., Iterator[Any]]:
+    @wraps(fn)
+    def timed(*args: Any, **kwargs: Any) -> Iterator[Any]:
+        rows = fn(*args, **kwargs)
+        while True:
+            wall, cpu = perf_counter_ns(), process_time_ns()
+            try:
+                row = next(rows)
+            except StopIteration:
+                return
+            finally:
+                counter.record(wall, cpu)
+            yield row
+
+    return timed
+
+
 # Exclusive line probes within inference. The fixture requires every phase to
 # be observed so that a changed implementation cannot silently omit a phase.
 MARKERS = {
@@ -147,7 +164,8 @@ def worker(ledger: Path) -> dict[str, object]:
 
     with ExitStack() as stack:
         for obj, name, phase in function_names:
-            stack.enter_context(patch.object(obj, name, measured(getattr(obj, name), phases[phase])))
+            wrap = measured_rows if phase == "label_admission" else measured
+            stack.enter_context(patch.object(obj, name, wrap(getattr(obj, name), phases[phase])))
         stack.enter_context(patch.object(control_generator, "canonical_json", artifact_json))
         stack.enter_context(patch.object(Registry, "_write", transaction))
         stack.enter_context(patch.object(robustness, "seed_for", timed_seed))
@@ -180,6 +198,7 @@ def profile(output: Path) -> None:
     )
     Registry(ledger, max_bytes=envelope.registry_bytes).enroll_control_engineering(envelope)
     stdout = output / "worker.json"
+    supervisor_cpu = process_time_ns()
     result = measure_module(
         MODULE, ("--ledger", str(ledger)), seconds=benchmark_p1d.WORKLOADS["stochastic-controls-pilot"][0],
         rss=benchmark_p1d.WORKLOADS["stochastic-controls-pilot"][1], directory=Path.cwd(),
@@ -187,12 +206,14 @@ def profile(output: Path) -> None:
         storage=WorkerStorage(ledger, scratch, 32 << 20, 8 << 20, 8 << 20),
         kernel_tree_limit=sys.platform == "win32",
     )
+    supervisor_cpu = process_time_ns() - supervisor_cpu
     summary = {
         "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "python": sys.version, "platform": platform.platform(), "numpy": np.__version__,
         "threads": {name: os.environ.get(name) for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
                                                             "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")},
         "engineering_envelope": envelope.sha256, "supervisor": asdict(result),
+        "supervisor_process_cpu_ns": supervisor_cpu,
         "worker": json.loads(stdout.read_bytes()) if result.state == "completed" else None,
     }
     (output / "profile.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")

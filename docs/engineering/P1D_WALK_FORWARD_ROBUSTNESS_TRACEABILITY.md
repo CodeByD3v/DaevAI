@@ -21,6 +21,12 @@ all-family retained corruption evidence for W10-06 and W10-12, and
 the measured W10-29–31 resource reruns. The approved assertions below
 retain their original wording.
 
+The inference follow-up maps exact draw scheduling and centered
+reduction to W10-22/23, bounded batching and cancellation to W10-29,
+and the matched pilots and full regression matrix to W10-30/31.
+The official schedule and statistical approval gates retain their
+original acceptance thresholds. [Executed inference evidence](evidence/p1d_inference_optimization.md)
+
 **PLANNED — NOT EXECUTED** applies to every W10 scenario and subcase below. No W10
 application code, strategy run, dataset extraction or
 protected-data access was executed for this specification. Numeric examples are synthetic

@@ -6,6 +6,25 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### 2026-12-29 · Schedule-preserving inference
+
+Application revision `5e5cdeabbcd7a6fcff9d9b4d2f4a64b87bb3e9fd`
+preserves the exact moving-block random schedule while batching the
+aggregation, centering and index commitment. All 27 pilot index
+commitments and nine inference objects match the previous application.
+The median joined pilot improved from 19.546 to 15.359 seconds.
+The standard suite passed 1,167 tests with 26 PostgreSQL-only skips,
+and disposable SCRAM PostgreSQL passed 1,193 with zero skipped. Four
+frozen P1-B and 20 audited-main comparisons matched. Ruff, MyPy,
+documentation links and whitespace checks passed.
+Both repeats of all seven synthetic resource workloads completed,
+including representative exports of 67.155 and 67.015 seconds.
+The W10 status remains 17 passed, 29 partial, 2 blocked and 1 downstream.
+F07, F12, restart recovery, exact host qualification, explicit compute
+authorization, the official programme and independent review remain open.
+[Exact optimization evidence](evidence/p1d_inference_optimization.md) ·
+[Operational dependencies](evidence/p1d_operational_dependency_assessment.md)
+
 ### 2026-12-29 · Enrolled controls and optimized export checkpoint
 
 The exact tested application revision is

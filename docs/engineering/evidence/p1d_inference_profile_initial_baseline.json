@@ -1,0 +1,591 @@
+{
+  "revision": "4408e03f98400d8c80609277ceb92413e937333e",
+  "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "numpy": "2.4.6",
+  "threads": {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1"
+  },
+  "engineering_envelope": "59eb19982706a123df0f26411c95d8719460e74219b4c07eaabac7d86d2b93fc",
+  "supervisor": {
+    "state": "completed",
+    "elapsed_seconds": 38.671999999991385,
+    "peak_rss_bytes": 99065856,
+    "exit_code": 0,
+    "output_bytes": 12034,
+    "peak_registry_bytes": 3072000,
+    "peak_journal_bytes": 29240,
+    "peak_scratch_bytes": 0,
+    "peak_tree_commit_bytes": 72085504
+  },
+  "worker": {
+    "duration": {
+      "wall_ns": 36803268100,
+      "cpu_ns": 35750000000
+    },
+    "inclusive": {
+      "dataset_construction": {
+        "calls": 18,
+        "wall_ns": 2927080000,
+        "cpu_ns": 2875000000
+      },
+      "feature_sealing": {
+        "calls": 60,
+        "wall_ns": 2558497500,
+        "cpu_ns": 2500000000
+      },
+      "fold_planning": {
+        "calls": 18,
+        "wall_ns": 21173900,
+        "cpu_ns": 15625000
+      },
+      "label_admission": {
+        "calls": 6,
+        "wall_ns": 28400,
+        "cpu_ns": 0
+      },
+      "permutation_and_fit": {
+        "calls": 3,
+        "wall_ns": 2735600,
+        "cpu_ns": 0
+      },
+      "financial_replay": {
+        "calls": 162,
+        "wall_ns": 1854967800,
+        "cpu_ns": 1750000000
+      },
+      "inference_total": {
+        "calls": 9,
+        "wall_ns": 22377079200,
+        "cpu_ns": 22000000000
+      },
+      "semantic_verification": {
+        "calls": 9,
+        "wall_ns": 5005203500,
+        "cpu_ns": 4906250000
+      },
+      "sqlite_write_transaction": {
+        "calls": 20,
+        "wall_ns": 5467805100,
+        "cpu_ns": 5000000000
+      },
+      "artifact_json": {
+        "calls": 9,
+        "wall_ns": 55091000,
+        "cpu_ns": 62500000
+      },
+      "seed_derivation": {
+        "calls": 134991,
+        "wall_ns": 2143509900,
+        "cpu_ns": 2015625000
+      },
+      "pcg64_initialization": {
+        "calls": 134973,
+        "wall_ns": 4688197400,
+        "cpu_ns": 4500000000
+      }
+    },
+    "line_trace": {
+      "block_totals": {
+        "calls": 27,
+        "wall_ns": 7965300,
+        "cpu_ns": 15625000
+      },
+      "conditional_expectation": {
+        "calls": 27,
+        "wall_ns": 288300,
+        "cpu_ns": 0
+      },
+      "seed_plus_pcg64_initialization": {
+        "calls": 134973,
+        "wall_ns": 8084722700,
+        "cpu_ns": 7703125000
+      },
+      "index_generation": {
+        "calls": 404919,
+        "wall_ns": 5866693300,
+        "cpu_ns": 6343750000
+      },
+      "index_hashing": {
+        "calls": 404919,
+        "wall_ns": 960955000,
+        "cpu_ns": 1015625000
+      },
+      "block_aggregation": {
+        "calls": 404919,
+        "wall_ns": 3667937600,
+        "cpu_ns": 3390625000
+      },
+      "centering": {
+        "calls": 134973,
+        "wall_ns": 713220700,
+        "cpu_ns": 625000000
+      },
+      "p_values": {
+        "calls": 27,
+        "wall_ns": 6350800,
+        "cpu_ns": 15625000
+      },
+      "holm": {
+        "calls": 27,
+        "wall_ns": 1025800,
+        "cpu_ns": 0
+      },
+      "confidence_bounds": {
+        "calls": 54,
+        "wall_ns": 22156700,
+        "cpu_ns": 15625000
+      }
+    },
+    "pilot": {
+      "programme": "pilot-synthetic-controls-0",
+      "progress": {
+        "state": "COMPLETED",
+        "reason": null,
+        "started": 9,
+        "completed": 9,
+        "invalid": 0,
+        "scheduled": 9,
+        "unfinished": 0,
+        "consumed": true
+      },
+      "registry_ms": 135.90639995527454,
+      "terminal_validation_ms": 5048.886599994148,
+      "usage": {
+        "engine_calls": 162,
+        "inference_calls": 9,
+        "fit_calls": 3,
+        "elapsed_ms": 35452,
+        "peak_rss_bytes": 86310912,
+        "artifact_bytes": 2744516
+      },
+      "engineering": true,
+      "scenarios": [
+        {
+          "scenario": "random-entry",
+          "seed": "5933f64c428b5463acee922c844ce8b216ae79226fc8a64cd9125b2cab6f2b8c",
+          "generation_ms": 26.257100005750544,
+          "replay_ms": [
+            11.453400002210401,
+            10.171000001719221,
+            14.074199993046932,
+            11.16899999033194,
+            9.469299999182113,
+            11.217599996598437,
+            10.719099998823367,
+            7.578100005048327,
+            12.26930000120774,
+            10.402700005215593,
+            7.383100004517473,
+            11.129499995149672,
+            10.900399996899068,
+            8.762500001466833,
+            11.836900011985563,
+            10.412999996333383,
+            11.19210000615567,
+            16.686000002664514
+          ],
+          "inference_ms": 2460.5086000083247,
+          "fit_ms": [],
+          "seal_ms": [
+            122.2635000012815,
+            126.83069999911822,
+            97.55269999732263
+          ],
+          "dataset_ms": 149.01999999710824,
+          "admission_ms": [],
+          "artifact_transaction_ms": 39.544600003864616,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3280,
+            "peak_rss_bytes": 81088512,
+            "artifact_bytes": 301589
+          },
+          "artifact_sha256": "9808730765c2ea7ed4a761df76b856862c0b611b8d2dd3ae98353c266752f99b"
+        },
+        {
+          "scenario": "permuted-label",
+          "seed": "3e1b0c60823a3505443c98af8fdf0968f445a23e8ae3cb32f00a39e8ef79ea23",
+          "generation_ms": 31.27460002724547,
+          "replay_ms": [
+            12.100599997211248,
+            8.45110000227578,
+            12.168000001111068,
+            11.875700001837686,
+            8.55990000127349,
+            11.797099999967031,
+            14.323200011858717,
+            8.92530000419356,
+            12.18700000026729,
+            12.134999997215346,
+            8.644899993669242,
+            12.292700004763901,
+            12.162700004409999,
+            8.428399989497848,
+            12.386699992930517,
+            15.602199986460619,
+            12.711899995338172,
+            12.726400003884919
+          ],
+          "inference_ms": 2414.2340999969747,
+          "fit_ms": [
+            0.9129000100074336,
+            1.07640000351239,
+            0.9802999993553385
+          ],
+          "seal_ms": [
+            108.2170000008773,
+            111.10850000113714,
+            111.96179999387823
+          ],
+          "dataset_ms": 189.4934000010835,
+          "admission_ms": [
+            42.1247000049334,
+            44.19259999122005,
+            45.34859998966567
+          ],
+          "artifact_transaction_ms": 38.432999994256534,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 3,
+            "elapsed_ms": 3438,
+            "peak_rss_bytes": 82350080,
+            "artifact_bytes": 330036
+          },
+          "artifact_sha256": "91bb740465d4fac7a0a54f289a99b336a972fd0ac335d17b57b3cb33520a0daa"
+        },
+        {
+          "scenario": "synthetic-null",
+          "seed": "3ec55421d7d38ba57399094644cdd3a45ddeba6bfddfc6e513c16ed0198a680f",
+          "generation_ms": 31.176000004052185,
+          "replay_ms": [
+            11.162700000568293,
+            7.640299998456612,
+            12.409599992679432,
+            14.390500000445172,
+            7.516800003941171,
+            11.004100000718608,
+            14.11970000481233,
+            9.474599995883182,
+            10.958900005789474,
+            10.490499989828095,
+            7.373300002655014,
+            16.392799996538088,
+            13.915200004703365,
+            8.498399998643436,
+            10.474399998201989,
+            10.782199999084696,
+            7.888199994340539,
+            10.9119999979157
+          ],
+          "inference_ms": 2575.0508999917656,
+          "fit_ms": [],
+          "seal_ms": [
+            116.22999999963213,
+            138.78769999428187,
+            102.87550000066403
+          ],
+          "dataset_ms": 172.71620000246912,
+          "admission_ms": [],
+          "artifact_transaction_ms": 21.657200006302446,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3469,
+            "peak_rss_bytes": 82350080,
+            "artifact_bytes": 301272
+          },
+          "artifact_sha256": "36f8c276c5c5d752751233f69de3b49dc7e3587c5615f3d74b51528ef99ef6ee"
+        },
+        {
+          "scenario": "cash-base",
+          "seed": "56f2afccd31c8e1f695196f025458fd496ffd367e843a875775b2d4446779db5",
+          "generation_ms": 27.69030000490602,
+          "replay_ms": [
+            12.109500006772578,
+            10.279499998432584,
+            11.151799990329891,
+            20.949400000972673,
+            12.980899991816841,
+            19.853000005241483,
+            13.381500000832602,
+            8.447699990938418,
+            13.350099994568154,
+            16.418700004578568,
+            10.87730001017917,
+            13.458300003549084,
+            11.572600007639267,
+            8.680400002049282,
+            11.866000000736676,
+            11.702000003424473,
+            8.650300005683675,
+            11.708000005455688
+          ],
+          "inference_ms": 2446.5794999996433,
+          "fit_ms": [],
+          "seal_ms": [
+            115.73330000101123,
+            120.74440000287723,
+            124.34189999476075
+          ],
+          "dataset_ms": 147.13080000365153,
+          "admission_ms": [],
+          "artifact_transaction_ms": 41.55700000410434,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3328,
+            "peak_rss_bytes": 82350080,
+            "artifact_bytes": 301624
+          },
+          "artifact_sha256": "05deacbd1b16e35f26d5b77aabbf750c8735b4337322d86f2d47dd0c2ac83ba3"
+        },
+        {
+          "scenario": "ema-base",
+          "seed": "ab280b2dc5813ea22581027fc9d9c761972fb853a509f980c846296924394bbc",
+          "generation_ms": 32.6509000005899,
+          "replay_ms": [
+            11.532999997143634,
+            8.478000003378838,
+            14.575699999113567,
+            16.223400001763366,
+            8.060799998929724,
+            13.086199993267655,
+            13.386799997533672,
+            10.906600000453182,
+            25.3287000086857,
+            12.962299995706417,
+            7.575800002086908,
+            10.83350001135841,
+            17.210999998496845,
+            11.397700000088662,
+            11.340900004142895,
+            12.492399997427128,
+            8.975399992777966,
+            16.385700000682846
+          ],
+          "inference_ms": 2489.779499999713,
+          "fit_ms": [],
+          "seal_ms": [
+            105.47629999928176,
+            118.2803999981843,
+            106.29959999641869
+          ],
+          "dataset_ms": 144.98500000627246,
+          "admission_ms": [],
+          "artifact_transaction_ms": 40.07639999326784,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3375,
+            "peak_rss_bytes": 82755584,
+            "artifact_bytes": 301602
+          },
+          "artifact_sha256": "afa5c87157b4ef99cfe307d09391ffa5c769e4105c620bf7a46e401d85933d15"
+        },
+        {
+          "scenario": "take-all-base",
+          "seed": "c4b8b1387285b6683c52b58101cc968db9c6446dbcd80a316d51525bc164b170",
+          "generation_ms": 28.608399981749244,
+          "replay_ms": [
+            15.15079999808222,
+            8.71769999503158,
+            10.911600009421818,
+            10.454599992954172,
+            7.333599991397932,
+            11.479200009489432,
+            10.512399996514432,
+            7.73769999796059,
+            11.119799994048662,
+            10.969399998430163,
+            7.310100001632236,
+            10.477699994225986,
+            11.387199992896058,
+            7.47909999336116,
+            11.589300003834069,
+            11.24089999939315,
+            8.15100000181701,
+            11.182100002770312
+          ],
+          "inference_ms": 2538.560700006201,
+          "fit_ms": [],
+          "seal_ms": [
+            121.25700000615325,
+            135.22290000400972,
+            113.14010000205599
+          ],
+          "dataset_ms": 166.62170000199694,
+          "admission_ms": [],
+          "artifact_transaction_ms": 43.191799995838664,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3437,
+            "peak_rss_bytes": 82755584,
+            "artifact_bytes": 302356
+          },
+          "artifact_sha256": "325854405307072a4cddc4090f3aa4e2c5b9520fab68384669bf417d4511193e"
+        },
+        {
+          "scenario": "cash-stress",
+          "seed": "deed4435472a8fab6da7421093618ede75f999dc55850ee31cd77a01aed92a2b",
+          "generation_ms": 28.3149000024423,
+          "replay_ms": [
+            12.094100005924702,
+            8.464300000923686,
+            11.994300002697855,
+            11.711400002241135,
+            8.543300005840138,
+            12.007299999822862,
+            15.327699991757981,
+            9.897299998556264,
+            15.300300001399592,
+            13.77669999783393,
+            9.093900007428601,
+            12.081399996532127,
+            12.441199985914864,
+            8.525199998985045,
+            12.255499997991137,
+            12.435399999958463,
+            8.415699994657189,
+            12.05959999060724
+          ],
+          "inference_ms": 2560.640700001386,
+          "fit_ms": [],
+          "seal_ms": [
+            107.24630000186153,
+            112.1139999886509,
+            112.21859999932349
+          ],
+          "dataset_ms": 168.5843000013847,
+          "admission_ms": [],
+          "artifact_transaction_ms": 10.09630000044126,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3438,
+            "peak_rss_bytes": 83021824,
+            "artifact_bytes": 301582
+          },
+          "artifact_sha256": "b5b0da7e79e32499b17ca41f99873cd285290a894f3831dec38c1e74b13c2a7c"
+        },
+        {
+          "scenario": "ema-stress",
+          "seed": "7ecb96a40b01538e702d62c0a4eba00ad61eb5912856344c4e2a9933420add76",
+          "generation_ms": 29.159700017771684,
+          "replay_ms": [
+            11.460199995781295,
+            8.826200006296858,
+            13.772699996479787,
+            10.862900002393872,
+            7.904900005087256,
+            16.514899994945154,
+            11.988000012934208,
+            8.326199997100048,
+            11.00169999699574,
+            15.43600000150036,
+            14.422399995964952,
+            16.657799991662614,
+            10.850999999092892,
+            8.358199993381277,
+            11.518900006194599,
+            10.758900010841899,
+            8.909600001061335,
+            14.14650000515394
+          ],
+          "inference_ms": 2466.968900000211,
+          "fit_ms": [],
+          "seal_ms": [
+            100.99139998783357,
+            123.79169999621809,
+            121.87919999996666
+          ],
+          "dataset_ms": 163.8791999866953,
+          "admission_ms": [],
+          "artifact_transaction_ms": 37.86650000256486,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3312,
+            "peak_rss_bytes": 83021824,
+            "artifact_bytes": 301998
+          },
+          "artifact_sha256": "0d9c16a38db9cacd1649426139af94cc7f068a3515ae83b3de8b79c7e28fc6e2"
+        },
+        {
+          "scenario": "take-all-stress",
+          "seed": "271275f89fb0a9a05b137d54d79b9cb80b9ea90d4f68121a533d99abf338035f",
+          "generation_ms": 29.137500008801,
+          "replay_ms": [
+            15.331199989304878,
+            8.780999996815808,
+            12.76329999382142,
+            10.465200000908226,
+            7.4001000029966235,
+            11.4194000052521,
+            11.05120001011528,
+            7.530200004111975,
+            11.188499993295409,
+            11.479900000267662,
+            7.6135999988764524,
+            11.597899996559136,
+            12.38990000274498,
+            12.016199994832277,
+            17.22660000086762,
+            11.254600001848303,
+            8.127499997499399,
+            11.358000003383495
+          ],
+          "inference_ms": 2425.4138999967836,
+          "fit_ms": [],
+          "seal_ms": [
+            112.38069999672007,
+            108.93119999673218,
+            107.92450000008103
+          ],
+          "dataset_ms": 157.96369999588933,
+          "admission_ms": [],
+          "artifact_transaction_ms": 38.63880000426434,
+          "usage": {
+            "engine_calls": 18,
+            "inference_calls": 1,
+            "fit_calls": 0,
+            "elapsed_ms": 3281,
+            "peak_rss_bytes": 83267584,
+            "artifact_bytes": 302457
+          },
+          "artifact_sha256": "cf79a5ae42600042250ca080d5ce3b1ccced0595a743fce2c3f57df0b16fbf4d"
+        }
+      ],
+      "master_seed": 20261229,
+      "source_pins": {
+        "random-entry": "13f849f8757e54e27fcf26d441c83d753e2bec0a3dd2c60b197bdf54d7f22010",
+        "permuted-label": "9ff700dd6bbde8d83b2c8caa4dde603b93d6402ebd28ef0ff3f31ab51e2ab088",
+        "synthetic-null": "696962e456f86f79159ae634113f6616a8ce9204d78f4b5a358fb5a7ace22a10",
+        "cash-base": "37c3fd4c4638275f51cad7ce6cd75ff2517a35fe2584f4da39dada159e7ce0c2",
+        "ema-base": "6c8c5598883417c834f1b1ed0556a3f78c1e4a7b9e794d391d9f363b32f194bc",
+        "take-all-base": "c01c1494ad1bdd44341a9372054872938a8363aa86ac5c00b9a1c5040fe95e32",
+        "cash-stress": "1423430826d23cb287fda064640459614561a91189586dc814b50341d9082604",
+        "ema-stress": "02a02ecef2cb240826570315b5e72af7a8b5c49b9284cd621b399035ff07e29e",
+        "take-all-stress": "472aee6ca54b77db18c711ecc55c20099ad99fd98f080c7c22dd854c939a9223"
+      },
+      "registry_bytes": 3072000,
+      "ledger_sha256": "dc1fa89f228427510a32485bb8106f89751690acff8086013ecfea6838dd9db2",
+      "peak_temporary_index_bytes": 0,
+      "official_replications": 0,
+      "elapsed_seconds": 36.79889910000202
+    }
+  }
+}

@@ -403,6 +403,13 @@ took 62.678 and 59.782 seconds against the unchanged 180-second limit.
 The successful reruns and the earlier timeout are both retained.
 [Optimized verification record](evidence/p1d_enrolled_verification.md)
 
+Inference revision `5e5cdea` preserves the registered seed and index
+schedule. The matched pilot projects to 9,318.6 seconds under the
+unchanged provisional elapsed cap. The representative export and all
+other synthetic resource workloads passed twice at that revision.
+IR27-05 exact host enforcement and approval remain open.
+[Latest execution evidence](evidence/p1d_inference_optimization.md)
+
 The [49-scenario executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
 identifies each outstanding subcase. The official programme has zero executed
 replications. The [measured budget proposal](P1D_CONTROL_COMPUTE_PROPOSAL.md)
