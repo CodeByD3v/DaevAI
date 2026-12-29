@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from math import ceil, fsum, isfinite, sqrt
 from statistics import NormalDist
 from typing import Annotated, Self
@@ -30,7 +30,9 @@ MAX_HYPOTHESES = 48
 MAX_RESAMPLED_VALUES = 1_000_000_000
 _NORMAL = NormalDist()
 _Array = NDArray[np.float64]
-_Indices = NDArray[np.int64]
+_MAX_DRAWS_PER_BATCH = 128
+_BATCH_WORK_BYTES = 2 << 20
+_SEED_NAMESPACE = "daevai.p1d.pcg64.v1"
 
 
 class BootstrapSpec(Contract):
@@ -139,7 +141,7 @@ def conditional_block_mean(values: Sequence[float], length: int) -> float:
 
 
 def seed_for(seed: int, domain: str, replicate: int) -> int:
-    return int(digest(canonical_json(("daevai.p1d.pcg64.v1", seed, domain, replicate))), 16)
+    return int(digest(canonical_json((_SEED_NAMESPACE, seed, domain, replicate))), 16)
 
 
 def _fold_arrays(folds: Sequence[PairedFold], family: tuple[str, ...]) -> tuple[_Array, ...]:
@@ -186,21 +188,39 @@ def infer(
             raise ResearchError("insufficient_blocks")
         blocks = [_block_totals(item, length) for item in data]
         expectation = sum((block[2] for block in blocks), np.zeros(m))
+        sizes = [count + int(len(item) % length != 0) for count, item in zip(counts, data, strict=True)]
+        draws = sum(sizes)
+        offsets = tuple(accumulate(sizes, initial=0))[:-1]
+        layouts = tuple(zip(blocks, counts, sizes, offsets, strict=True))
+        # Account for the index matrix, one fold's gathered block totals and
+        # the estimate/centering arrays. A wide fold may require one draw's
+        # existing workspace by itself. Never go longer between guard calls.
+        per_draw_bytes = 8 * (draws + (max(counts) + 4) * m)
+        batch_size = max(1, min(_MAX_DRAWS_PER_BATCH, _BATCH_WORK_BYTES // per_draw_bytes))
+        seed_prefix = canonical_json((_SEED_NAMESPACE, spec.seed, f"block-{length}"))[:-1] + b","
         centered = np.empty((spec.resamples, m), dtype=np.float64)
         schedule = hashlib.sha256()
-        for replicate in range(spec.resamples):
-            if replicate % 128 == 0:
-                guard.check()
-            rng = np.random.Generator(np.random.PCG64(seed_for(spec.seed, f"block-{length}", replicate)))
-            estimate = np.zeros(m)
-            for item, (full, partial, _), count in zip(data, blocks, counts, strict=True):
-                leftover = len(item) % length != 0
-                starts: _Indices = rng.integers(0, len(full), size=count + int(leftover), dtype=np.int64)
-                schedule.update(starts.astype("<i8", copy=False).tobytes())
-                estimate += full[starts[:count]].sum(axis=0)
-                if leftover:
-                    estimate += partial[starts[-1]]
-            centered[replicate] = (estimate - expectation) / n
+        for first in range(0, spec.resamples, batch_size):
+            guard.check()
+            stop = min(first + batch_size, spec.resamples)
+            starts = np.empty((stop - first, draws), dtype="<i8")
+            for row, replicate in enumerate(range(first, stop)):
+                # The prefix plus the decimal replicate is exactly the
+                # canonical seed_for tuple, with a separate PCG64 per draw.
+                child_seed = int.from_bytes(hashlib.sha256(seed_prefix + str(replicate).encode("ascii") + b"]").digest())
+                bit_generator = np.random.PCG64(child_seed)
+                rng = np.random.Generator(bit_generator)
+                for (full, _, _), _, size, offset in layouts:
+                    starts[row, offset:offset + size] = rng.integers(0, len(full), size=size, dtype=np.int64)
+            # C order encodes replicate first, then fold and start, including
+            # the residual start, in the same little-endian signed format.
+            schedule.update(starts.data.cast("B"))
+            estimate = np.zeros((stop - first, m))
+            for (full, partial, _), count, size, offset in layouts:
+                estimate += full[starts[:, offset:offset + count]].sum(axis=1)
+                if size != count:
+                    estimate += partial[starts[:, offset + count]]
+            centered[first:stop] = (estimate - expectation) / n
         if not np.all(np.isfinite(centered)):
             raise ResearchError("nonfinite_inference")
         raw = (1 + np.count_nonzero(centered >= observed, axis=0)) / (spec.resamples + 1)
