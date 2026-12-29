@@ -63,8 +63,19 @@ from research.folds import (
     admit_labels,
     plan_folds,
 )
+from research.funding_sensitivity import (
+    FundingPriceRegistration,
+    adjudicate_price_sensitivity,
+    reprice_fixed_path,
+)
 from research.manifest import canonical_json, decode, digest
 from research.postgres import PostgresSource
+from research.qualification import (
+    FoldCoverage,
+    acquisition_coverage,
+    historical_coverage,
+    reconciled_coverage,
+)
 from research.registry import Registry
 from research.replay import (
     DecisionRecord,
@@ -132,6 +143,14 @@ class StudyQualification(Contract):
     control_programme_id: Identifier
     control_programme_sha256: Hash
     max_drawdown: Annotated[float, Field(gt=0, le=1)]
+    funding_price: FundingPriceRegistration | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        fields: dict[str, object] = handler(self)
+        if self.funding_price is None:
+            fields.pop("funding_price", None)
+        return fields
 
 
 class StudyDesign(Contract):
@@ -555,7 +574,8 @@ def _study_outputs(
             raise
         return {
             "decision.json": {"status": "INSUFFICIENT", "reason": error.reason},
-            "folds.json": plan.model_dump(mode="json"), "coverage.json": snapshot.coverage(), "power.json": power,
+            "folds.json": plan.model_dump(mode="json"), "coverage.json": acquisition_coverage(snapshot),
+            "power.json": power,
         }
 
 
@@ -569,10 +589,17 @@ def _run_study(
     config = BacktestConfig(timeframe="4h", liquidation_source=plan.design.liquidation_source, funding_mode="strict",
                             initial_equity=design.initial_equity, leverage=design.leverage,
                             max_positions=design.max_positions, risk_per_trade=design.risk_per_trade)
+    embedded_audit = acquisition_coverage(snapshot)
+    coverage_evidence: list[FoldCoverage] = []
     portfolio: list[PairedFold] = []
     financial: list[dict[str, object]] = []
     decisions_log: list[dict[str, object]] = []
     drawdowns: list[float] = []
+    alternate_drawdowns: list[float] = []
+    alternate_portfolio: list[PairedFold] = []
+    price_arms: list[dict[str, object]] = []
+    price_plan = None if design.qualification is None else design.qualification.funding_price
+    price_preapproved = (price_plan is not None and price_plan.source_sha256 == snapshot.manifest.source.sha256)
     for fold in plan.folds:
         span = fold.validation
         warm = span.start - plan.design.warmup_periods * BAR_MS
@@ -581,6 +608,17 @@ def _run_study(
         execution = execution_projection(snapshot.rows(), plan.scope.markets, span, config,
                                          adjudication_ms=design.adjudication_ms, warmup_start_ms=warm,
                                          funding_window=funding_window)
+        audited = historical_coverage(
+            snapshot, execution, fold_id=fold.fold_id, markets=plan.scope.markets, warm_start=warm,
+            funding=funding_window, cutoff=design.adjudication_ms, mark=mark,
+        )
+        coverage_evidence.append(audited)
+        if freeze is not None and snapshot.manifest.source.venue != "synthetic" and not audited.supported:
+            return {
+                "decision.json": {"status": "INSUFFICIENT", "reason": "historical_coverage_unqualified"},
+                "folds.json": plan.model_dump(mode="json"), "coverage.json": embedded_audit, "power.json": power,
+                "qualification.json": {"historical_coverage": [asdict(item) for item in coverage_evidence]},
+            }
         if not mark and execution.funding.strict != (config.funding_mode == "strict"):
             raise ResearchError("funding_coverage")
 
@@ -594,9 +632,11 @@ def _run_study(
         decisions_log.append({"fold_id": fold.fold_id, "cohort": [asdict(item) for item in cohort],
                               "ema": [asdict(item) for item in ema]})
         differences: list[tuple[float, ...]] = []
+        alternate_differences: list[tuple[float, ...]] = []
         for factor in (1.0, 1.5, 2.0):
             scaled = stress_costs(config, factor)
             arm = {}
+            alternate = {}
             for name in ("candidate", "ema", "take-all"):
                 source = ema if name == "ema" else cohort
                 result = run_fold_arm(scaled, execution, _orders(source, name), name=name)
@@ -613,6 +653,22 @@ def _run_study(
                     "funding_rates": result.funding_counts, "funding_prices": result.funding_price_counts,
                     "funding_price_amounts": result.funding_price_amounts,
                 })
+                if price_preapproved and factor in (1.0, 1.5):
+                    pin = {"fold_id": fold.fold_id, "factor": factor, "arm": name}
+                    try:
+                        adjusted = reprice_fixed_path(execution, result)
+                    except ResearchError as error:
+                        if error.reason not in (
+                            "funding_price_mode_unsupported", "funding_price_reconciliation",
+                            "funding_price_rate_unqualified", "funding_price_input_unavailable",
+                        ):
+                            raise
+                        price_arms.append({**pin, "status": "INSUFFICIENT", "reason": error.reason})
+                    else:
+                        price_arms.append({**pin, "status": "AVAILABLE", **asdict(adjusted)})
+                        alternate[name] = adjusted.equity
+                        if name == "candidate":
+                            alternate_drawdowns.append(max_drawdown([equity for _, equity in adjusted.equity]))
             arm["cash"] = list(cash_equity(config.initial_equity, span))
             financial.append({"fold_id": fold.fold_id, "factor": factor, "arm": "cash",
                               "trades": [], "equity": arm["cash"], "markets": list(plan.scope.markets),
@@ -621,7 +677,16 @@ def _run_study(
                                              if market not in execution.trade}})
             if factor != 2:
                 differences.extend(aligned_differences(span, arm["candidate"], arm[name]) for name in _CONTROLS)
+                if len(alternate) == 3:
+                    alternate["cash"] = tuple(arm["cash"])
+                    alternate_differences.extend(
+                        aligned_differences(span, alternate["candidate"], alternate[name]) for name in _CONTROLS
+                    )
         portfolio.append(PairedFold(fold.fold_id, span.start, _FAMILY, tuple(zip(*differences, strict=True))))
+        if len(alternate_differences) == len(_FAMILY):
+            alternate_portfolio.append(PairedFold(
+                fold.fold_id, span.start, _FAMILY, tuple(zip(*alternate_differences, strict=True)),
+            ))
     inference: object
     sensitivity: dict[str, object]
     checks: tuple[QualificationCheck, ...] = ()
@@ -647,18 +712,43 @@ def _run_study(
         counts.get(PriceSource.ESTIMATED_BAR_CLOSE.value, 0)
         for arm in financial if arm["factor"] != 2 and isinstance((counts := arm.get("funding_prices")), dict)
     )
-    funding_sensitivity = {"status": "INSUFFICIENT" if estimates else "NOT_REQUIRED",
-                           "estimated_settlements": estimates,
-                           "reason": "estimated_funding_price_sensitivity_unregistered" if estimates else None}
+    funding_sensitivity: dict[str, object] = {
+        "status": "INSUFFICIENT" if estimates else "NOT_REQUIRED", "estimated_settlements": estimates,
+        "reason": "estimated_funding_price_sensitivity_unregistered" if estimates else None,
+    }
+    alternate_supported = False
+    if estimates and price_plan is not None:
+        funding_sensitivity["registration"] = price_plan.model_dump(mode="json")
+        funding_sensitivity["arms"] = price_arms
+        if not price_preapproved:
+            funding_sensitivity["reason"] = "funding_price_source_mismatch"
+        elif len(alternate_portfolio) != len(portfolio):
+            funding_sensitivity["reason"] = "funding_price_projection_incomplete"
+        else:
+            try:
+                stress_inference, failed = adjudicate_price_sensitivity(
+                    alternate_portfolio, design.inference, design.minimum_effect,
+                )
+            except ResearchError as error:
+                if error.reason not in _INFERENCE_UNSUPPORTED:
+                    raise
+                funding_sensitivity["reason"] = error.reason
+            else:
+                alternate_supported = not failed
+                funding_sensitivity.update(
+                    status="AVAILABLE" if alternate_supported else "INSUFFICIENT",
+                    reason=None if alternate_supported else "funding_price_binding_comparison",
+                    failed_hypotheses=failed, inference=asdict(stress_inference),
+                )
     highest_drawdown = max(drawdowns, default=0.)
     risk = design.qualification
     gates = GateEvidence(
         synthetic=snapshot.manifest.source.venue == "synthetic", frozen=freeze is not None,
         approval_sha256=None if freeze is None else freeze.sha256,
-        coverage=mark and risk is not None, controls=controls["status"] == "AVAILABLE",
+        coverage=reconciled_coverage(coverage_evidence, financial), controls=controls["status"] == "AVAILABLE",
         power=power["status"] == "AVAILABLE",
-        risk_veto=risk is not None and highest_drawdown > risk.max_drawdown,
-        sensitivity=sensitivity["status"] == "AVAILABLE" and funding_sensitivity["status"] == "NOT_REQUIRED",
+        risk_veto=risk is not None and max(highest_drawdown, *alternate_drawdowns, 0.) > risk.max_drawdown,
+        sensitivity=sensitivity["status"] == "AVAILABLE" and (not estimates or alternate_supported),
     )
     qualification = qualify(gates, checks, _FAMILY, alpha=design.inference.alpha)
     return {
@@ -667,10 +757,12 @@ def _run_study(
         "inference.json": inference, "power.json": power, "decision.json": asdict(qualification),
         "sensitivity.json": {"blocks": sensitivity, "funding_price": funding_sensitivity},
         "qualification.json": {"gates": asdict(gates), "checks": [asdict(check) for check in checks],
-                               "controls": controls, "binding_candidate_max_drawdown": highest_drawdown},
+                               "controls": controls, "binding_candidate_max_drawdown": highest_drawdown,
+                               "alternative_candidate_max_drawdown": max(alternate_drawdowns, default=None),
+                               "historical_coverage": [asdict(item) for item in coverage_evidence]},
         "folds.json": plan.model_dump(mode="json"),
         "labels.json": [item.model_dump(mode="json") for item in admit_labels(plan, _labels(snapshot))],
-        "coverage.json": snapshot.coverage(),
+        "coverage.json": embedded_audit,
     }
 
 
