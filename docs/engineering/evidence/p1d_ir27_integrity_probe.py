@@ -112,12 +112,15 @@ def exercise_host(directory: Path) -> dict[str, object]:
                                 seconds=5 if mode == "timeout" else 30, rss=96 << 20,
                                 kernel_tree_limit=True, storage=storage)
         assert result.state == state, (mode, result)
-        assert result.peak_tree_commit_bytes is not None and 0 < result.peak_tree_commit_bytes <= 96 << 20
+        assert result.peak_tree_commit_bytes is not None and result.peak_tree_commit_bytes > 0
         if mode == "commit":
+            # Windows can report the denied request in its Job peak counter.
             assert out.read_text().strip() == "112 MiB allocation denied"
         elif mode == "timeout":
+            assert result.peak_tree_commit_bytes <= 96 << 20
             assert not psutil.pid_exists(int(out.read_text().strip()))
         else:
+            assert result.peak_tree_commit_bytes <= 96 << 20
             assert result.peak_journal_bytes > 1 << 20
             with sqlite3.connect(database) as db:
                 assert db.execute("SELECT value=zeroblob(2097152) FROM witness").fetchone() == (1,)

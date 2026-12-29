@@ -78,23 +78,37 @@ Possible contamination or incomplete clean accounting prevents release.
 ## Run a bounded engineering control pilot
 
 ```powershell
-python -B -m tools.benchmark_p1d --out '<fresh-synthetic-output-directory>' --workloads stochastic-controls-pilot --repeats 1
+python -B -m tools.benchmark_p1d --out '<fresh-synthetic-output-directory>' --workloads stochastic-controls-pilot --repeats 2
+python -B -m docs.engineering.evidence.p1d_ir27_integrity_probe --pilots '<same-output-directory>' --archive '<fresh-archive.json.gz>'
 ```
 
 The pilot executes one replication per scenario with pilot-only seed domains.
 Its output includes a summary and a SQLite ledger with exact artifacts.
-The v2 fixture uses master seed `20261229`, independent missingness
-and permutation-sensitive training. On Windows the supervisor assigns a
+The current v3 fixture uses master seed `20261229`, one immutable
+replication history, independently seeded missingness and fold-local
+label permutation. The second command opens the two pilot ledgers
+read-only, verifies completed engineering status and compares exact
+canonical artifacts. On Windows the supervisor assigns a
 Job before starting the worker and pins BLAS threads to one. The result
 separately reports committed memory, observed working set, SQLite, journal
 and scratch high-water marks. Check the supervisor state and terminal
 ledger before treating a pilot as completed.
 
-Official admission fails at `control_supervisor_unqualified` until an
-independently reviewed execution host can enforce the full memory and
-disk limits. The [measured budget](P1D_CONTROL_COMPUTE_PROPOSAL.md)
-requires separate owner approval. Pilot timings and outcomes remain
-engineering evidence.
+An invalid artifact prevents terminal publication and records
+`control_artifact_integrity` against the affected attempt and programme.
+The ledger retains raw attempts for inspection after failure or
+interruption. Run a new engineering fixture with a fresh output
+directory when reproducing evidence.
+
+Official admission is controlled by the registry. Without a matching
+host envelope it returns `control_host_unqualified`. Matching local
+envelope fixtures still return `control_supervisor_unqualified`.
+A qualified supervisor must demonstrate exact process-tree working-set
+and hard transient storage enforcement under the independently reviewed
+execution configuration. The [measured budget](P1D_CONTROL_COMPUTE_PROPOSAL.md)
+shows the wall-time projection exceeds the proposed cap. Official
+execution also requires separate owner approval. Pilot timings and
+outcomes remain engineering evidence.
 
 See the [implementation acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
 and [executed traceability](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md) for the status

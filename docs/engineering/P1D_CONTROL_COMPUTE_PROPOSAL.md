@@ -1,5 +1,116 @@
 # P1-D stochastic control compute proposal
 
+## 2026-12-28 · V3 immutable-history follow-up
+
+The experimental thresholds, support and portfolio rules are unchanged.
+In the two complete-null comparisons with cash and EMA, the candidate
+fills both slots in every eight-period group and has conditional win
+probability one-half at each. The priority take-all arm also fills both
+slots and has the same payoff law. Random entry is balanced within each
+fold. The synthetic-no-edge signal is independent of the payoffs. Under
+the permuted-label null, conditioning on all shared training history and
+the fold-local permutations only fixes the candidate choice. The
+validation shock stream is independent of that history. Switching the
+chosen symbol under either fitted slope cannot increase any
+conditional validation expectation. The conditional null means are
+fixed, so sharing the fit history induces no cross-fold covariance in
+returns. The fits can be dependent and higher-order joint quantities
+need not factor.
+
+| Scenario | Binding expectation per 4h period | Planning variance for the designated contrast | MDE at 288 periods |
+| --- | --- | --- | --- |
+| Random entry | Cash/EMA −.000170368873 base, −.000253091323 stress. Take-all zero at both. | — | — |
+| Block-permuted labels | Same six conditional null means. | — | — |
+| Synthetic no edge | Same six conditional null means. | — | — |
+| Candidate vs cash · base | .001077366601 | .0000319307833205 | .001077366601 |
+| Candidate vs EMA · base | .001077366601 | .0000319307833205 | .001077366601 |
+| Candidate vs take-all · base | .000890560157 | .0000218177056951 | .000890560157 |
+| Candidate vs cash · stress | .001051802807 | .0000304334514181 | .001051802807 |
+| Candidate vs EMA · stress | .001051802807 | .0000304334514181 | .001051802807 |
+| Candidate vs take-all · stress | .000885620136 | .0000215763272964 | .000885620136 |
+
+Disjoint groups use fresh shocks. The active slots two periods apart
+share the respective payoff draw. For the cash and EMA contrasts the
+within-group payoff covariance between active slots is
+`p(1−p)(w−l)²`. For the take-all contrast one slot uses the same priority
+symbol in both arms and contributes zero, so the two within-group
+differences have zero product. Cross-symbol same-slot covariance of the
+Bernoulli hits is `[min(p+,p−)−p+·p−]/2` under the half-shared,
+half-independent shock. With equal half probabilities, their correlation
+is .5. A fold boundary falls between groups and starts with a fresh
+portfolio, so groups do not share validation shocks across folds. The
+independent oracle evaluates physical lag pairs, including zero-return
+slots, and takes the maximum of the zero-lag and the 4-, 6- and 8-period
+weighted variance estimates. It divides the variance by 288 and applies
+the unchanged sum of normal quantiles for six one-sided tests and
+target power .80. It derives returns from fixed risk, adverse entry and
+stop slippage, taker fees and exact zero-rate funding. Missingness affects
+warmup and cash slots, preserving 24 requested and filled candidate
+positions per fold, 48 requested and 24 filled take-all positions, and
+zero EMA positions. The selected exposure and cash path reset at each
+fold. These analytical truths do not establish empirical rejection or
+detection rates. [Arithmetic and financial oracle](../../tests/test_p1d_controls.py)
+
+### V3 resource measurements
+
+Two new Windows workers at `083f9f1e457ebf60c34576f0bf16fd889cfb540f`
+used the fixed engineering master seed `20261229`. Both completed all
+nine scenario attempts. The nine canonical artifacts matched by bytes
+and SHA-256, including commitments, fit and masks, financial and return
+ledgers, inference and detection. Each retained 2,744,516 canonical
+bytes, used 162 engine calls, nine inference calls and three registered
+fits, and ended with zero invalid or unfinished attempts.
+The three complete nulls did not reject. Five of the six designated
+alternatives rejected. Cash versus candidate at base cost did not
+reject its designated hypothesis. These nine attempts are the fixed
+engineering replay with one seed per scenario.
+
+| Measurement | Observed range or ordered two-pilot values |
+| --- | --- |
+| Immutable dataset generation per scenario | 61.27–169.65 ms |
+| Other scenario generation | 10.21–17.34 ms |
+| Slice commitment and sealing per fold | 42.22–79.57 ms |
+| Causal training admission per fitted fold | 18.42–19.04 ms |
+| Permutation and fit per fitted fold | 0.39–0.44 ms |
+| Replay per arm / inference per scenario | 3.14–8.60 ms / 1,607.89–1,956.46 ms |
+| Per-artifact retention transaction | 8.11–15.18 ms |
+| Other registry operations | 549.64 / 523.35 ms |
+| Streaming terminal semantic verification, including transaction | 2,617.42 / 2,713.47 ms |
+| Worker / external wall time | 23.470 / 22.990 s worker and 24.547 / 24.109 s external |
+| External overhead including startup and shutdown | 1.077 / 1.119 s |
+| Sampled tree working-set peaks | 78,204,928 / 77,885,440 bytes |
+| Windows Job reported private-commit peaks | 52,248,576 / 51,040,256 bytes |
+| SQLite / sampled rollback journal / scratch | 3,051,520 bytes each / 29,240 and 12,824 bytes / 0 bytes |
+
+The required official budget remains provisional. The 97,200 replay,
+5,400 inference and 1,800 fit counts are unchanged. Terminal verification
+reconstructs seals, membership and fit arithmetic but does not run an
+additional financial replay or 4,999-draw inference. The highest
+accounted attempt took 2.423 s. Multiplying that plus the slower
+terminal average of .3015 s per artifact by 5,400 projects 14,712 s.
+The slower whole-pilot wall time scaled linearly gives 14,728 s.
+Both conservative projections exceed 14,400 s. Scaling worker averages
+alone gives at most 14,082 s before external overhead, too little margin
+for an official qualification claim. Keep the current proposed cap and
+qualify a bounded runtime with adequate margin before approval. A
+different cap requires an owner decision.
+
+The largest artifact was 330,036 bytes. Its 5,400-fold projection is
+1,782,194,400 bytes, under 2 GiB. The observed mix projects
+1,646,709,600 bytes. The observed SQLite-to-artifact ratio applied to the
+larger projection gives about 1.98 GB, under 3 GiB. These are small-pilot
+projections, with a SQLite page ceiling proven separately. The
+proposed 512 MiB Windows private-commit cap remains distinct from the
+128 MiB working-set cap. Sampled scratch, rollback journals and working
+set cannot attest exact hard quotas. Independently qualified exact
+process-tree working-set and 512 MiB aggregate transient storage
+enforcement are required before any official launch.
+
+[Final raw resources](evidence/p1d_ir27_integrity_resources.json) ·
+[Intermediate successful matrix](evidence/p1d_ir27_integrity_intermediate_resources.json) ·
+[Archived canonical artifacts](evidence/p1d_ir27_integrity_pilot_artifacts.json.gz) ·
+[Native host exercises](evidence/p1d_ir27_integrity_host.json)
+
 ## Statistical remediation and model truth
 
 The prior budget and v1 measurements remain below for comparison.

@@ -6,6 +6,36 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### 2026-12-28 · Walk-forward integrity follow-up
+
+The reviewed baseline is `0f3f11f29d50e14f23e58af50f06af1a141b2d38`.
+The exact tested application revision is
+`083f9f1e457ebf60c34576f0bf16fd889cfb540f`. The follow-up adds
+the replication-wide synthetic dataset and slice commitments (IR27-10),
+registry-level official admission (IR27-11), and v3 typed semantic
+artifact verification (IR27-12). The previous verification below stays
+at its original revision. [Findings and regression evidence](P1D_IR27_FINAL_REMEDIATION.md)
+
+The current matrix remains **15 passed, 31 partial, 2 blocked and
+1 downstream**. Two fresh bounded workers each completed all nine
+synthetic scenarios and the canonical bytes matched. The official
+5,400-replication schedule has zero reservations, attempts and consumed
+seeds. Host qualification and separate owner compute approval remain
+open. The hard process-tree working-set and aggregate transient disk
+quotas are unqualified, and the conservative v3 wall-time projections
+exceed the existing proposed 14,400-second cap. F07 and F12 still
+require independent and owner sign-off. [Resource evidence](P1D_CONTROL_COMPUTE_PROPOSAL.md) ·
+[Executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
+
+The standard suite passed 1,152 tests with 26 PostgreSQL opt-in skips in
+146.97 seconds. The disposable PostgreSQL suite passed 1,178 tests,
+with zero skips, in 159.79 seconds. Both suites use
+`python -B -m pytest -p no:cacheprovider -v -rs -o faulthandler_timeout=25`.
+The database-enabled run uses a fresh loopback PostgreSQL 18 instance
+initialized with SCRAM and migrated to repository head. The regression
+record identifies the environment, exact results, frozen comparisons and
+static checks. [Regression and reproduction record](evidence/p1d_ir27_integrity_verification.md)
+
 At the `0004de8` review checkpoint, IR27-01 through IR27-04, IR27-06
 and IR27-07 were resolved. The statistical follow-up at `916d421` adds
 IR27-08 permutation-sensitive causal fitting, IR27-09 independently

@@ -1,0 +1,58 @@
+{
+  "reproduced_failed_peak_assertion": {
+    "metrics": {
+      "state": "completed",
+      "elapsed_seconds": 1.2190000000009604,
+      "peak_rss_bytes": 64520192,
+      "exit_code": 0,
+      "output_bytes": 27,
+      "peak_registry_bytes": 0,
+      "peak_journal_bytes": 0,
+      "peak_scratch_bytes": 0,
+      "peak_tree_commit_bytes": 158244864
+    },
+    "result": "112 MiB allocation denied"
+  },
+  "bounded_recovery_and_memory_probe": {
+    "native_job_commit_cap_bytes": 100663296,
+    "requested_commit_bytes": 117440512,
+    "sampled_rollback_journal_cap_bytes": 1048576,
+    "descendant_terminated": true,
+    "uncommitted_update_rolled_back": true,
+    "exercises": {
+      "commit": {
+        "state": "completed",
+        "elapsed_seconds": 1.3120000000017171,
+        "peak_rss_bytes": 64905216,
+        "exit_code": 0,
+        "output_bytes": 27,
+        "peak_registry_bytes": 0,
+        "peak_journal_bytes": 0,
+        "peak_scratch_bytes": 0,
+        "peak_tree_commit_bytes": 157999104
+      },
+      "timeout": {
+        "state": "timeout",
+        "elapsed_seconds": 5.062999999998283,
+        "peak_rss_bytes": 79470592,
+        "exit_code": 1,
+        "output_bytes": 8,
+        "peak_registry_bytes": 0,
+        "peak_journal_bytes": 0,
+        "peak_scratch_bytes": 0,
+        "peak_tree_commit_bytes": 47181824
+      },
+      "journal": {
+        "state": "journal_storage_limit",
+        "elapsed_seconds": 1.125,
+        "peak_rss_bytes": 70402048,
+        "exit_code": 1,
+        "output_bytes": 30,
+        "peak_registry_bytes": 2105344,
+        "peak_journal_bytes": 1346628,
+        "peak_scratch_bytes": 0,
+        "peak_tree_commit_bytes": 46051328
+      }
+    }
+  }
+}

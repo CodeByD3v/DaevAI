@@ -1,5 +1,113 @@
 # PR #27 final implementation follow-up
 
+## Walk-forward integrity and official admission
+
+This follow-up starts at reviewed draft head `0f3f11f29d50e14f23e58af50f06af1a141b2d38`.
+The approved specification remains `36cc63f08977904231fa20e8ab5689dd532b64f9`.
+The application checkpoint for this follow-up is `083f9f1e457ebf60c34576f0bf16fd889cfb540f`.
+
+### IR27-10 · One immutable history per replication
+
+The engineering probe at master seed `20261229` reproduced volumes 13, 16
+and 14 for the same market A candle closing at 14,400,000 ms on the old
+engine. Fold-local generators also independently generated warmup bars
+that overlapped earlier validation data.
+
+V3 generates a frozen chronological dataset once per engineering
+replication. Distinct replication-level streams drive training,
+opportunity assignments, market shocks and missingness. The commitment
+includes the runtime and generator proof, replication identity, all domain
+commitments, ordered trade and mark bars, exact zero-rate funding records,
+raw training labels with endpoint and availability clocks, masks and
+opportunity memberships. No synthetic revision stream is registered for
+this generator. Each candle carries a stable record identity and receipt
+clock. Each fold slices that dataset and starts a new feature, strategy and
+portfolio instance. Permutation and fitting still use their own fold seed.
+
+A synthetic label that becomes visible after the first training cutoff
+retains the same identity, event and outcome in all folds. The later
+training cutoff can admit it without rewriting history. The existing P1-C
+decision seal requires exact causal candle availability; the replay
+request clips candle reads at the requested slice. The fold plan binds
+the parent dataset and the artifact binds the train, warmup, validation,
+decision and fit evidence. Funding, trade and mark data in overlapping
+slices have one lineage, even when consumers admit different views.
+
+The membership test independently derives the chronological label set
+and feature values from canonical rows, rehashes source slices with
+standard-library JSON and SHA-256, compares earlier validation against
+later warmup, mutates a shared bar and a future bar, and changes the
+replication and permutation seeds separately. Half-open decision
+intervals compare 62 shared sealed candles. The raw execution and warmup
+slices compare all 64 source candles, including the two whose decision
+closes at the prior validation endpoint. [Regression oracle](../../tests/test_p1d_controls.py) ·
+[Executable probe](evidence/p1d_ir27_integrity_probe.py)
+
+### IR27-11 · Authoritative registry admission
+
+The previous public registry method accepted a synthetic fake-approved
+non-pilot reservation on the unqualified host. Its public runner check
+did not cover that path. The same SQLite write transaction now checks
+consumption and conflicts, exact approved policy and programme bytes,
+generator and source/runtime commitments, replay, inference and fitting
+budgets, and an immutable typed host envelope. The envelope binds an
+independent review reference, owner approval reference, execution identity,
+supervisor configuration digest and the proposed host limits. Registering
+an envelope records claims from the trusted coordinator. The execution
+boundary still requires a qualified host, which this revision cannot
+attest. The direct registry route and the wrapper share that decision.
+
+The isolated tests cover 16 admission denial cases, including altered
+programme and runtime, resource and owner mismatches, insufficient
+replay/inference/fit budgets, missing enrollment or approval, prior
+consumption and a competing pilot. Spies prohibit seed derivation, replay,
+fit and inference on the denied path. Disposable historical-row and
+pilot fixtures exercise the active/consumed cases with zero new official
+reservations and zero attempts. The registry has no revocation protocol
+in this package. The trusted coordinator remains responsible for who may
+write registry records. Engineering uses a separate reservation method,
+`pilot-*` namespace and a one-attempt-per-scenario cap.
+
+### IR27-12 · Typed artifact and terminal semantics
+
+`synthetic-control-replication.v3` is a strict, finite, canonical JSON
+contract. The verifier streams one SQLite row at a time and checks the
+byte limit before selecting the BLOB. It checks the artifact digest and
+schema, verifies programme/scenario/attempt/seed bindings and regenerates
+the bounded synthetic dataset. The verifier rechecks chronological fold
+and membership, the causal seal and availability evidence, fit masks and
+permutation, the prescribed order set, and the paired return grid. It
+independently reconciles the recorded synthetic ledger against trade
+bars, fixed costs, risk sizing, shared opportunity capacity and booked
+equity. The checks cover the exact six hypotheses, both costs, the
+registered draw and block counts, NumPy runtime, inference seed, p-value
+lattice, stored means and Holm adjustments. Detection is the primary
+family rejection under a complete null and the primary designated
+rejection for an alternative. Economic qualification and risk vetoes
+remain separate.
+
+The index digest is checked for its canonical representation. Terminal
+verification does not reproduce every bootstrap draw or recalibrate
+the raw p-values or confidence bounds. The separate bootstrap and MDE
+oracles verify the arithmetic on bounded fixtures. Existing v2 artifacts
+retain their original schema and review history.
+
+Twenty-one independently rehashed JSON mutations plus a nonfinite JSON
+extension exercise schema and semantic denial. A separate synthetic
+ledger copy changes a requested opportunity count, rehashes the entire
+artifact and attempts terminal publication. A fail-first assertion
+showed the pilot failed but still counted the corrupt row as completed.
+The terminal transaction now attaches the failure to the consumed
+scenario/replication and reports it as invalid, preserving the raw
+artifact and attempt. A failed or interrupted programme cannot qualify.
+[Artifact verifier](../../research/control_artifacts.py) ·
+[Negative fixtures](../../tests/test_p1d_controls.py)
+
+The [compute proposal](P1D_CONTROL_COMPUTE_PROPOSAL.md) documents the
+updated statistical assumptions and measurement basis. The [executed
+matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md) records which W10 scopes
+remain partial or blocked. Official execution remains disabled.
+
 ## Statistical remediation after independent review
 
 This follow-up starts at independently reviewed draft head

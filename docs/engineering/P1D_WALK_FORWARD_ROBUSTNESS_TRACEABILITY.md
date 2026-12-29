@@ -10,6 +10,11 @@ IR27-08 maps to W10-17, W10-25 and W10-41. IR27-09 maps to W10-09,
 W10-18, W10-22 and W10-25. Revised IR27-05 supervision, failure and
 acceptance are recorded under W10-28 through W10-31 and W10-39 through
 W10-40 in the [executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md).
+The December 28 follow-up maps IR27-10 to W10-13 and W10-16 through
+W10-18, IR27-11 to W10-14–15 and W10-39–40, and IR27-12 to W10-25,
+W10-29 and W10-39–41. Native resource and interruption checks extend
+W10-29–31 and W10-48. The executed matrix preserves each outstanding
+subcase and approval dependency.
 
 **PLANNED — NOT EXECUTED** applies to every W10 scenario and subcase below. No W10
 application code, strategy run, dataset extraction or
