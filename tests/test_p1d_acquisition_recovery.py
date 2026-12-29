@@ -158,6 +158,17 @@ def test_unfinished_cleanup_remains_charged_until_bytes_are_removed(tmp_path: Pa
     assert not (tmp_path / f".staged-{key}").exists()
 
 
+def test_dead_reservation_without_payload_cannot_exhaust_another_grants_quota(tmp_path: Path) -> None:
+    with pause_worker(tmp_path, "started"):
+        key, _ = journal(tmp_path)
+    grant = lease(who="other")
+    reader = FixtureSource(grant.grant.source, (trade(102),))
+    result = asyncio.run(store(tmp_path).extract(grant, reader, tmp_path / "separate-grant"))
+    assert result.acquisition_id != key and reader.opens == 1
+    assert journal(tmp_path, key)[1] == ["STARTED", "INTERRUPTED"]
+    assert not (tmp_path / f".staged-{key}").exists()
+
+
 def test_dead_recovery_worker_reuses_bounded_private_scratch(tmp_path: Path) -> None:
     with pause_worker(tmp_path, "before-promotion"):
         key, _ = journal(tmp_path)

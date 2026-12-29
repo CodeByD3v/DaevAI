@@ -637,6 +637,7 @@ class DatasetStore:
                 raise ResearchError("snapshot_quota")
             staging.mkdir()
             bundle.mkdir()
+            self.registry.begin_acquisition_payload(key)
             started = self.clock()
             async with asyncio.timeout(_EXPORT_SECONDS):
                 manifest = await self._build(

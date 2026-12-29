@@ -118,6 +118,10 @@ CREATE TABLE IF NOT EXISTS acquisition_checkpoints_v1 (
     id TEXT PRIMARY KEY REFERENCES acquisitions(id),
     body BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS acquisition_staging_v2 (
+    id TEXT PRIMARY KEY REFERENCES acquisitions(id),
+    payload_possible INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS acquisition_outcomes_v1 (
     id TEXT PRIMARY KEY REFERENCES acquisitions(id),
     reason TEXT NOT NULL,
@@ -599,10 +603,12 @@ class Registry:
         with self._write() as connection:
             current = connection.execute(
                 "SELECT e.state, COALESCE(e.actual_bytes, "
-                " CASE WHEN o.cleanup_pending=1 THEN a.reserved_bytes ELSE 0 END)"
+                " CASE WHEN o.cleanup_pending=1 AND COALESCE(s.payload_possible,1)=1"
+                " THEN a.reserved_bytes ELSE 0 END)"
                 " FROM acquisitions a JOIN acquisition_events e ON"
                 " e.sequence=(SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id)"
-                " LEFT JOIN acquisition_outcomes_v1 o ON o.id=a.id WHERE a.root_id=?",
+                " LEFT JOIN acquisition_outcomes_v1 o ON o.id=a.id"
+                " LEFT JOIN acquisition_staging_v2 s ON s.id=a.id WHERE a.root_id=?",
                 (root_id,),
             ).fetchall()
             if any(state == "STARTED" for state, _ in current):
@@ -621,7 +627,15 @@ class Registry:
             ))
             connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'STARTED', NULL, NULL, NULL, ?)",
                                (acquisition, self._clock()))
+            connection.execute("INSERT INTO acquisition_staging_v2 VALUES (?, 0)", (acquisition,))
         return acquisition, available
+
+    def begin_acquisition_payload(self, key: str) -> None:
+        with self._write() as connection:
+            if self._last_acquisition(connection, key)[0] != "STARTED" or not connection.execute(
+                "UPDATE acquisition_staging_v2 SET payload_possible=1 WHERE id=? AND payload_possible=0", (key,),
+            ).rowcount:
+                raise ResearchError("acquisition_conflict")
 
     @staticmethod
     def _last_acquisition(connection: sqlite3.Connection, key: str) -> tuple[str, str | None, str | None, int | None]:
