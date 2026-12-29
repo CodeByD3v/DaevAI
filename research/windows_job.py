@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 from ctypes import wintypes
 from typing import Self
 
@@ -28,6 +29,8 @@ class WindowsJob:
     """Assign before the first thread runs, and kill descendants on close."""
 
     def __init__(self, maximum_bytes: int) -> None:
+        if sys.platform != "win32":
+            raise ResearchError("worker_job_unavailable")
         self.limit = maximum_bytes
         self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         k = self.kernel

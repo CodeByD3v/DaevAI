@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from functools import lru_cache
 from math import fsum, sqrt
 from random import Random
 from statistics import NormalDist
@@ -150,6 +151,7 @@ def _calculation(probability: float, edge: float, index: int, folds: int) -> Cal
     return Calibration(probability, edge, mean, gamma[0], variance, z * sqrt(variance / (PERIODS * folds)))
 
 
+@lru_cache(maxsize=60)
 def calibrate(hypothesis: str, folds: int) -> Calibration:
     try:
         index = FAMILY.index(hypothesis)
@@ -169,9 +171,9 @@ def calibrate(hypothesis: str, folds: int) -> Calibration:
     return calibration
 
 
-def proof(scenario_id: str, hypothesis: str | None, folds: int) -> str:
+def proof(scenario_id: str, hypothesis: str | None, folds: int, *, source_runtime: str | None = None) -> str:
     plan = {
-        "source_runtime": runtime_identity(), "generator": GENERATOR,
+        "source_runtime": source_runtime if source_runtime is not None else runtime_identity(), "generator": GENERATOR,
         "scenario": scenario_id, "hypothesis": hypothesis,
         "calibration": asdict(calibrate(hypothesis, folds)) if hypothesis is not None else None,
         "folds": folds, "periods": PERIODS, "group": GROUP, "slots": SLOTS, "block_lengths": BLOCKS,
@@ -187,9 +189,12 @@ def proof(scenario_id: str, hypothesis: str | None, folds: int) -> str:
 def pilot_programme(seed: int, programme_id: str = "pilot-synthetic-controls") -> ControlProgramme:
     from research.controls import ControlProgramme, ControlScenario
 
-    scenarios = tuple(ControlScenario(scenario_id=name, kind="null", proof_sha256=proof(name, None, 3))
+    runtime = runtime_identity()
+    scenarios = tuple(ControlScenario(scenario_id=name, kind="null",
+                                      proof_sha256=proof(name, None, 3, source_runtime=runtime))
                       for name in NULLS) + tuple(
-        ControlScenario(scenario_id=name, kind="alternative", hypothesis_id=name, proof_sha256=proof(name, name, 3))
+        ControlScenario(scenario_id=name, kind="alternative", hypothesis_id=name,
+                        proof_sha256=proof(name, name, 3, source_runtime=runtime))
         for name in FAMILY
     )
     return ControlProgramme(
@@ -533,13 +538,15 @@ class GeneratedControl:
     admission_ms: tuple[float, ...]
 
 
-def generate(scenario: ControlScenario, folds: int, seed: int, work: ControlWork) -> GeneratedControl:
+def generate(
+    scenario: ControlScenario, folds: int, seed: int, work: ControlWork, *, replication: int = 0,
+) -> GeneratedControl:
     """One replication. Official seed schedules and reservations belong to the registry."""
     if (scenario.kind == "null" and scenario.scenario_id not in NULLS or
             scenario.kind == "alternative" and scenario.scenario_id != scenario.hypothesis_id):
         raise ResearchError("control_generator_mismatch")
     started = perf_counter()
-    dataset = replication_dataset(scenario, folds, seed)
+    dataset = replication_dataset(scenario, folds, seed, replication=replication)
     dataset_ms = (perf_counter() - started) * 1000
     started = perf_counter()
     pin = scenario.proof_sha256

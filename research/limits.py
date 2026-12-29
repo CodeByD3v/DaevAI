@@ -11,7 +11,6 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
-from typing import NoReturn
 
 import psutil  # type: ignore[import-untyped]
 
@@ -28,7 +27,18 @@ OFFICIAL_REGISTRY_BYTES = 3 << 30
 OFFICIAL_TRANSIENT_BYTES = 512 << 20
 
 
-def require_official_host() -> NoReturn:
+@dataclass(frozen=True, slots=True)
+class OfficialHostQualification:
+    execution_identity: str
+    supervisor_sha256: str
+    working_set_bytes: int
+    private_commit_bytes: int
+    registry_bytes: int
+    transient_bytes: int
+    elapsed_ms: int
+
+
+def require_official_host(_registry_path: Path) -> OfficialHostQualification:
     """The engineering monitor cannot attest an official hard host envelope."""
     raise ResearchError("control_supervisor_unqualified")
 

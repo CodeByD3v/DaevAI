@@ -24,6 +24,7 @@ from research.contracts import (
     Span,
 )
 from research.control_generator import pilot_programme
+from research.controls import engineering_envelope
 from research.folds import arm_candles
 from research.registry import Registry
 from research.robustness import seed_for
@@ -53,7 +54,7 @@ def frozen_case(registry: Registry, *, enroll: bool) -> tuple[ReadLease, Freeze]
 
 
 def run_child(root: Path, mode: str) -> None:
-    registry = Registry(root / "registry.sqlite")
+    registry = Registry(root / "registry.sqlite", max_bytes=32 << 20)
     if mode == "frozen":
         lease, freeze = frozen_case(registry, enroll=False)
         with registry.frozen_access(lease, freeze) as active:
@@ -62,6 +63,9 @@ def run_child(root: Path, mode: str) -> None:
             sleep(30)
     else:
         programme = pilot_programme(20261229, "pilot-hard-termination-fixture")
+        registry.enroll_control_engineering(engineering_envelope(
+            (programme,), approval_ref="synthetic-interruption-probe", registry_bytes=32 << 20, transient_bytes=16 << 20,
+        ))
         registry.begin_control_pilot(programme)
         first = programme.scenarios[0]
         registry.log_control_attempt(programme.programme_id, first.scenario_id, 0,

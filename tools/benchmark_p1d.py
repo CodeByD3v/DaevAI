@@ -32,7 +32,12 @@ from research.contracts import (
     Span,
 )
 from research.control_generator import pilot_programme
-from research.controls import ControlWork, ProgrammeBudget, run_control_pilot
+from research.controls import (
+    ControlWork,
+    ProgrammeBudget,
+    engineering_envelope,
+    run_control_pilot,
+)
 from research.datasets import DatasetStore, Scalar, SourceRow
 from research.folds import arm_candles
 from research.limits import (
@@ -231,15 +236,17 @@ def _overflow() -> dict[str, object]:
     raise AssertionError("over-cap joint replay admitted")
 
 
-def run_worker(workload: str, pilot_ledger: Path | None = None) -> dict[str, object]:
+def run_worker(
+    workload: str, pilot_ledger: Path | None = None, pilot_id: str | None = None,
+) -> dict[str, object]:
     if workload in ("small-snapshot", "representative"):
         return asyncio.run(_snapshot(workload))
     if workload == "stochastic-controls-pilot":
-        if pilot_ledger is None or pilot_ledger.exists():
+        if pilot_ledger is None or not pilot_ledger.is_file() or pilot_id is None:
             raise ResearchError("invalid_pilot_ledger")
         started = perf_counter()
         registry = Registry(pilot_ledger, max_bytes=32 << 20)
-        plan = pilot_programme(STOCHASTIC_SEED)
+        plan = pilot_programme(STOCHASTIC_SEED, pilot_id)
         result = run_control_pilot(plan, registry)
         return {**result, "master_seed": plan.seed, "source_pins": {s.scenario_id: s.proof_sha256 for s in plan.scenarios},
                 "registry_bytes": pilot_ledger.stat().st_size, "ledger_sha256": digest(pilot_ledger.read_bytes()),
@@ -257,6 +264,13 @@ def run_matrix(out: Path, workloads: list[str], repeats: int) -> None:
     }
     records: list[dict[str, object]] = []
     meta["workers"] = records
+    ledger = (out / "pilot-engineering.sqlite").absolute()
+    if "stochastic-controls-pilot" in workloads:
+        programmes = tuple(pilot_programme(STOCHASTIC_SEED, f"pilot-synthetic-controls-{i}") for i in range(repeats))
+        envelope = engineering_envelope(programmes, approval_ref="synthetic-resource-benchmark",
+                                        registry_bytes=32 << 20, transient_bytes=16 << 20)
+        Registry(ledger, max_bytes=envelope.registry_bytes).enroll_control_engineering(envelope)
+        meta["engineering_envelope_sha256"] = envelope.sha256
     for workload in workloads:
         for repeat in range(repeats):
             stdout = out / f"{workload}-{repeat}.json"
@@ -265,11 +279,10 @@ def run_matrix(out: Path, workloads: list[str], repeats: int) -> None:
             command: tuple[str, ...] = ("--worker", workload)
             storage = None
             if workload == "stochastic-controls-pilot":
-                ledger = (out / f"pilot-{repeat}.sqlite").absolute()
                 scratch = (out / f"scratch-{repeat}").absolute()
                 scratch.mkdir()
                 storage = WorkerStorage(ledger, scratch, 32 << 20, 8 << 20, 8 << 20)
-                command += ("--pilot-ledger", str(ledger))
+                command += ("--pilot-ledger", str(ledger), "--pilot-id", f"pilot-synthetic-controls-{repeat}")
             result = measure_module("tools.benchmark_p1d", command, seconds=seconds, rss=rss,
                                     directory=Path.cwd(), stdout=stdout, stderr=error,
                                     output_limit=(128 << 10) if workload.endswith("controls-pilot") else None,
@@ -287,9 +300,10 @@ if __name__ == "__main__":
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--worker", choices=tuple(WORKLOADS))
     parser.add_argument("--pilot-ledger", type=Path)
+    parser.add_argument("--pilot-id")
     args = parser.parse_args()
     if args.worker:
-        print(json.dumps(run_worker(args.worker, args.pilot_ledger), allow_nan=False))
+        print(json.dumps(run_worker(args.worker, args.pilot_ledger, args.pilot_id), allow_nan=False))
     elif args.out is not None and args.repeats > 0:
         run_matrix(args.out, args.workloads, args.repeats)
     else:

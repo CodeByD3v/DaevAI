@@ -28,6 +28,8 @@ from research.controls import (
     PolicyActivation,
     ProgrammeBudget,
     Replication,
+    control_schedule_sha256,
+    engineering_envelope,
     exact_binomial_limits,
     null_acceptance_probability,
     run_control_pilot,
@@ -35,6 +37,7 @@ from research.controls import (
     screen,
 )
 from research.folds import IndexedLabel, Membership
+from research.limits import OfficialHostQualification
 from research.manifest import canonical_json, digest
 from research.registry import Registry
 from research.robustness import BootstrapSpec, seed_for
@@ -128,13 +131,16 @@ def test_exact_policy_activation_does_not_authorize_compute(tmp_path: Path) -> N
 
 def test_control_reservation_survives_invalid_replacement_and_process_restart(tmp_path: Path) -> None:
     path = tmp_path / "research.sqlite"
-    registry = Registry(path)
+    registry = Registry(path, max_bytes=32 << 20)
     one = pilot_programme(6, "pilot-compete-one")
     other = pilot_programme(6, "pilot-compete-two")
+    enrolled = engineering_envelope((one, other), approval_ref="fixture-owner",
+                                    registry_bytes=32 << 20, transient_bytes=16 << 20)
+    registry.enroll_control_engineering(enrolled.model_copy(update={"engine_calls": 162}))
     barrier = Barrier(2)
 
     def compete(item: ControlProgramme) -> str:
-        registrar = Registry(path)
+        registrar = Registry(path, max_bytes=32 << 20)
         barrier.wait(timeout=5)
         try:
             registrar.begin_control_pilot(item)
@@ -162,7 +168,12 @@ def test_control_reservation_survives_invalid_replacement_and_process_restart(tm
     winner_plan = one if winner == one.programme_id else other
     Registry(path).interrupt_controls(winner)
     with pytest.raises(ResearchError, match="control_programme_consumed"):
-        Registry(path).begin_control_pilot(winner_plan)
+        Registry(path, max_bytes=32 << 20).begin_control_pilot(winner_plan)
+    with pytest.raises(ResearchError, match="control_pilot_budget_exhausted"):
+        Registry(path, max_bytes=32 << 20).begin_control_pilot(other if winner_plan == one else one)
+    unlisted = one.model_copy(update={"programme_id": "pilot-unlisted"})
+    with pytest.raises(ResearchError, match="control_pilot_unenrolled"):
+        registry.begin_control_pilot(unlisted)
 
 
 def test_actual_control_meter_blocks_last_arm_artifacts_timeout_and_rss(monkeypatch) -> None:
@@ -301,8 +312,11 @@ def test_design_truth_before_opening_any_replication_seed() -> None:
 
 def test_joined_stochastic_pilot_uses_real_fills_and_completes_consumed_ledger(tmp_path: Path) -> None:
     path = tmp_path / "pilot.sqlite"
-    registry = Registry(path)
+    registry = Registry(path, max_bytes=32 << 20)
     plan = pilot_programme(20261228)
+    registry.enroll_control_engineering(engineering_envelope(
+        (plan,), approval_ref="fixture-owner", registry_bytes=32 << 20, transient_bytes=16 << 20,
+    ))
     pilot = run_control_pilot(plan, registry)
     assert pilot["engineering"] is True
     assert registry.control_progress(plan.programme_id) == {
@@ -471,8 +485,11 @@ def test_adequate_fixture_budget_still_requires_qualified_supervisor(tmp_path: P
 
 def test_registry_storage_abort_preserves_started_pilot_attempt(tmp_path: Path) -> None:
     path = tmp_path / "page-limit.sqlite"
-    registry = Registry(path)
+    registry = Registry(path, max_bytes=32 << 20)
     plan = pilot_programme(20261228)
+    registry.enroll_control_engineering(engineering_envelope(
+        (plan,), approval_ref="fixture-owner", registry_bytes=32 << 20, transient_bytes=16 << 20,
+    ))
     registry.begin_control_pilot(plan)
     name = plan.scenarios[0].scenario_id
     seed = seed_for(plan.seed, f"pilot-{name}", 0)
@@ -599,7 +616,7 @@ def test_replication_dataset_exists_before_fold_specific_fit() -> None:
     ("competing", "control_programme_busy"),
 ))
 def test_direct_official_reservation_denies_unqualified_host(tmp_path: Path, monkeypatch, case, reason) -> None:
-    registry = Registry(tmp_path / "direct-fixture.sqlite")
+    registry = Registry(tmp_path / "direct-fixture.sqlite", max_bytes=32 << 20)
     policy, _ = programme()
     plan = pilot_programme(20261229, "official-admission-fixture").model_copy(
         update={"activated_policy_sha256": policy.sha256},
@@ -628,11 +645,16 @@ def test_direct_official_reservation_denies_unqualified_host(tmp_path: Path, mon
             owner_approval_ref="other-owner" if case == "host-approval" else approval.approval_ref,
             execution_identity="fixture", supervisor_sha256="a" * 64, private_commit_bytes=512 << 20,
             registry_bytes=(3 << 30) - int(case == "host-limits"), transient_bytes=512 << 20,
+            schedule_sha256=control_schedule_sha256(other), projected_elapsed_ms=200_000,
+            projected_artifact_bytes=500_000,
         ))
     if case == "altered":
         plan = plan.model_copy(update={"seed": plan.seed + 1})
     pilot = pilot_programme(10, "pilot-competing")
     if case == "competing":
+        registry.enroll_control_engineering(engineering_envelope(
+            (pilot,), approval_ref="fixture-owner", registry_bytes=32 << 20, transient_bytes=16 << 20,
+        ))
         registry.begin_control_pilot(pilot)
     if case == "consumed":
         # Seed a historical reservation only in this disposable SQLite fixture.
@@ -657,9 +679,63 @@ def test_direct_official_reservation_denies_unqualified_host(tmp_path: Path, mon
         assert db.execute("SELECT COUNT(*) FROM control_attempts").fetchone() == (0,)
 
 
+def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, monkeypatch) -> None:
+    """Exercise the authorized write transaction without opening the official seed schedule."""
+    registry = Registry(tmp_path / "isolated-reservation.sqlite", max_bytes=3 << 30)
+    policy, _ = programme()
+    plan = pilot_programme(7, "isolated-reservation-fixture").model_copy(
+        update={"activated_policy_sha256": policy.sha256},
+    )
+    approval = budget(plan, fit_calls=1800, peak_rss_bytes=128 << 20)
+    host = OfficialHostEnvelope(
+        programme_id=plan.programme_id, programme_sha256=plan.sha256, budget_sha256=approval.sha256,
+        runtime_sha256=control_generator.runtime_identity(),
+        generator_proofs=tuple(item.proof_sha256 for item in plan.scenarios), independent_review_ref="isolated-review",
+        owner_approval_ref=approval.approval_ref, execution_identity="isolated-worker", supervisor_sha256="a" * 64,
+        schedule_sha256=control_schedule_sha256(plan), projected_elapsed_ms=200_000,
+        projected_artifact_bytes=500_000, private_commit_bytes=512 << 20, registry_bytes=3 << 30,
+        transient_bytes=512 << 20,
+    )
+    registry.register_controls(plan)
+    registry.activate_control_policy(policy)
+    registry.approve_control_budget(approval)
+    registry.register_control_host(host)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("The reservation fixture must never open a seed or execute a replication")
+
+    monkeypatch.setattr("research.robustness.seed_for", forbidden)
+    monkeypatch.setattr("research.controls.seed_for", forbidden)
+    monkeypatch.setattr(control_generator, "generate", forbidden)
+    observation = OfficialHostQualification(host.execution_identity, host.supervisor_sha256, approval.peak_rss_bytes,
+                                            host.private_commit_bytes, host.registry_bytes, host.transient_bytes,
+                                            approval.elapsed_ms)
+    monkeypatch.setattr("research.limits.require_official_host",
+                        lambda _path: replace(observation, execution_identity="wrong-worker"))
+    with pytest.raises(ResearchError, match="control_host_mismatch"):
+        registry.begin_controls(plan)
+    assert registry.control_progress(plan.programme_id) == {"state": "APPROVED", "consumed": False}
+    monkeypatch.setattr("research.limits.require_official_host", lambda _path: observation)
+    assert registry.begin_controls(plan) == approval
+    with sqlite3.connect(registry.path) as db:
+        assert db.execute("SELECT programme_id, host_sha, schedule_sha FROM control_official_admissions_v1").fetchone() == (
+            plan.programme_id, host.sha256, host.schedule_sha256,
+        )
+        assert db.execute("SELECT COUNT(*) FROM control_attempts").fetchone() == (0,)
+    with pytest.raises(ResearchError, match="control_programme_consumed"):
+        registry.begin_controls(plan)
+    registry.interrupt_controls(plan.programme_id)
+    assert registry.control_progress(plan.programme_id)["state"] == "INTERRUPTED"
+
+
 def test_bad_artifact_cannot_complete_a_pilot(tmp_path: Path) -> None:
-    registry = Registry(tmp_path / "artifact.sqlite")
+    registry = Registry(tmp_path / "artifact.sqlite", max_bytes=32 << 20)
     plan = pilot_programme(20261228)
+    with pytest.raises(ResearchError, match="control_pilot_unenrolled"):
+        registry.begin_control_pilot(plan)
+    registry.enroll_control_engineering(engineering_envelope(
+        (plan,), approval_ref="fixture-owner", registry_bytes=32 << 20, transient_bytes=16 << 20,
+    ))
     registry.begin_control_pilot(plan)
     scenario = plan.scenarios[0].scenario_id
     seed = seed_for(plan.seed, f"pilot-{scenario}", 0)
@@ -681,8 +757,11 @@ def test_joined_programme_persists_failed_or_interrupted_attempt(
     tmp_path: Path, monkeypatch, error: str, state: str, invalid: int,
 ) -> None:
     path = tmp_path / "bounded.sqlite"
-    registry = Registry(path)
+    registry = Registry(path, max_bytes=32 << 20)
     plan = pilot_programme(20261228)
+    registry.enroll_control_engineering(engineering_envelope(
+        (plan,), approval_ref="fixture-owner", registry_bytes=32 << 20, transient_bytes=16 << 20,
+    ))
 
     def exhausted(_scenario, _folds, _seed, work: ControlWork):
         if error == "worker_interrupted":

@@ -16,7 +16,7 @@ from pydantic import Field, model_validator
 from backtest.models import BacktestConfig, BacktestResult
 from research.contracts import Contract, Count, Hash, Identifier, ResearchError, Stamp
 from research.limits import REPLAY_RSS, WorkerGuard
-from research.manifest import digest
+from research.manifest import canonical_json, digest
 from research.registry import Registry
 from research.replay import ExecutionProjection, run_fold_arm
 from research.robustness import BootstrapSpec, Inference, PairedFold, infer, seed_for
@@ -105,9 +105,51 @@ class OfficialHostEnvelope(Contract):
     owner_approval_ref: Identifier
     execution_identity: Identifier
     supervisor_sha256: Hash
+    schedule_sha256: Hash
+    projected_elapsed_ms: Annotated[int, Field(gt=0)]
+    projected_artifact_bytes: Annotated[int, Field(gt=0)]
     private_commit_bytes: Annotated[int, Field(gt=0)]
     registry_bytes: Annotated[int, Field(gt=0)]
     transient_bytes: Annotated[int, Field(gt=0)]
+
+
+class EngineeringEnvelope(Contract):
+    schema_version: Literal["daevai.research.control-engineering.v1"] = "daevai.research.control-engineering.v1"
+    approval_ref: Identifier
+    programmes: Annotated[tuple[tuple[Identifier, Hash], ...], Field(min_length=1, max_length=16)]
+    generator_proofs: Annotated[tuple[Hash, ...], Field(min_length=CONTROL_SCENARIOS, max_length=CONTROL_SCENARIOS)]
+    seed_namespace: Literal["pilot"] = "pilot"
+    engine_calls: Count
+    inference_calls: Count
+    fit_calls: Count
+    elapsed_ms: Stamp
+    artifact_bytes: Stamp
+    peak_rss_bytes: Annotated[int, Field(gt=0, le=REPLAY_RSS)]
+    registry_bytes: Annotated[int, Field(gt=0)]
+    transient_bytes: Annotated[int, Field(gt=0)]
+
+    @model_validator(mode="after")
+    def check_enrollment(self) -> Self:
+        if (len({key for key, _ in self.programmes}) != len(self.programmes)
+                or any(not key.startswith("pilot-") for key, _ in self.programmes)):
+            raise ValueError("engineering enrollment requires distinct pilot programme IDs")
+        return self
+
+
+def engineering_envelope(
+    programmes: tuple[ControlProgramme, ...], *, approval_ref: str, registry_bytes: int, transient_bytes: int,
+) -> EngineeringEnvelope:
+    """Prepare the bounded synthetic envelope for explicit enrollment by the coordinator."""
+    count = len(programmes)
+    if not count:
+        raise ResearchError("control_pilot_unapproved")
+    proofs = tuple(item.proof_sha256 for item in programmes[0].scenarios)
+    if any(plan.folds != 3 or tuple(item.proof_sha256 for item in plan.scenarios) != proofs for plan in programmes):
+        raise ResearchError("control_pilot_unapproved")
+    return EngineeringEnvelope(approval_ref=approval_ref, programmes=tuple((p.programme_id, p.sha256) for p in programmes),
+                               generator_proofs=proofs, engine_calls=162 * count, inference_calls=9 * count,
+                               fit_calls=3 * count, elapsed_ms=180_000 * count, artifact_bytes=(32 << 20) * count,
+                               peak_rss_bytes=512 << 20, registry_bytes=registry_bytes, transient_bytes=transient_bytes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,9 +289,52 @@ def screen(scenario: ControlScenario, replications: Sequence[Replication], *, ac
     )
 
 
+def control_schedule_sha256(programme: ControlProgramme) -> str:
+    """Commit the immutable schedule definition without deriving any replication seed."""
+    return digest(canonical_json(("daevai.research.control-schedule.v1", programme.sha256, "control",
+                                  programme.seed, REPLICATIONS, tuple(row.scenario_id for row in programme.scenarios))))
+
+
 def run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple[str, Screen], ...]:
-    """Use the same durable boundary as direct registry callers."""
-    registry.begin_controls(programme)
+    """Run only after durable enrollment and host qualification have admitted the programme."""
+    from research.control_generator import generate
+
+    key = programme.programme_id
+    work = ControlWork(registry.begin_controls(programme))
+    prior = ControlUsage(0, 0, 0, 0, 0, 0)
+    completed = []
+    try:
+        for scenario in programme.scenarios:
+            records = []
+            name = scenario.scenario_id
+            for index in range(REPLICATIONS):
+                work.check()
+                seed = seed_for(programme.seed, f"control-{name}", index)
+                registry.log_control_attempt(key, name, index, seed)
+                try:
+                    result = generate(scenario, programme.folds, seed, work, replication=index)
+                    artifact = work.retain(result.payload)
+                    work.check()
+                except ResearchError as error:
+                    registry.complete_control_attempt(key, name, index, None,
+                                                      usage=_difference(work.usage, prior), reason=error.reason)
+                    raise
+                used = work.usage
+                registry.complete_control_attempt(key, name, index, result.detected,
+                                                  usage=_difference(used, prior), artifact=artifact)
+                prior = used
+                records.append(Replication(index, result.detected))
+            completed.append((scenario, records))
+        registry.finish_controls(key, resource_check=work.check)
+    except ResearchError as error:
+        if (error.reason not in ("registry_unavailable", "registry_storage_limit")
+                and registry.control_progress(key)["state"] not in ("FAILED", "COMPLETED", "INTERRUPTED")):
+            registry.finish_controls(key, reason=error.reason)
+        raise
+    except BaseException:
+        registry.interrupt_controls(key)
+        raise
+    return tuple((scenario.scenario_id, screen(scenario, records, activated=True)) for scenario, records in completed)
 
 
 def run_control_pilot(programme: ControlProgramme, registry: Registry) -> dict[str, object]:
@@ -258,13 +343,15 @@ def run_control_pilot(programme: ControlProgramme, registry: Registry) -> dict[s
 
 
 def _verify_generators(programme: ControlProgramme) -> None:
-    from research.control_generator import FAMILY, NULLS, proof
+    from research.control_generator import FAMILY, NULLS, proof, runtime_identity
 
     enrolled = tuple((scenario.scenario_id, scenario.hypothesis_id) for scenario in programme.scenarios)
     expected = tuple((name, None) for name in NULLS) + tuple((name, name) for name in FAMILY)
     if programme.family != FAMILY or enrolled != expected:
         raise ResearchError("control_generator_unverified")
-    if any(scenario.proof_sha256 != proof(scenario.scenario_id, scenario.hypothesis_id, programme.folds)
+    runtime = runtime_identity()
+    if any(scenario.proof_sha256
+           != proof(scenario.scenario_id, scenario.hypothesis_id, programme.folds, source_runtime=runtime)
            for scenario in programme.scenarios):
         raise ResearchError("control_generator_unverified")
 

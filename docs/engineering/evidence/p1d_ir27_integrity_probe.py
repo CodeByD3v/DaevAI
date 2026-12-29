@@ -41,18 +41,25 @@ def baseline() -> dict[str, object]:
     return {"master_seed": MASTER_SEED, "same_close": control_generator.BAR_MS, "first_volumes": first_volumes}
 
 
-def read_pilot(path: Path) -> dict[str, tuple[str, bytes]]:
+def read_pilot(path: Path, programme_id: str = "pilot-synthetic-controls") -> dict[str, tuple[str, bytes]]:
     with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
-        assert db.execute("SELECT state, reason FROM control_terminals_v1").fetchall() == [("COMPLETED", None)]
-        assert db.execute("SELECT id FROM control_programmes").fetchall() == [("pilot-synthetic-controls",)]
-        assert db.execute("SELECT COUNT(*), MAX(replication) FROM control_attempts").fetchone() == (9, 0)
+        assert db.execute("SELECT state, reason FROM control_terminals_v1 WHERE programme_id=?",
+                          (programme_id,)).fetchall() == [("COMPLETED", None)]
+        assert all(name.startswith("pilot-") for name, in db.execute("SELECT id FROM control_programmes"))
+        assert db.execute("SELECT COUNT(*), MAX(replication) FROM control_attempts WHERE programme_id=?",
+                          (programme_id,)).fetchone() == (9, 0)
         return {name: (sha, body) for name, sha, body in db.execute(
-            "SELECT scenario_id, sha, body FROM control_result_artifacts_v1 ORDER BY scenario_id",
+            "SELECT scenario_id, sha, body FROM control_result_artifacts_v1 WHERE programme_id=? ORDER BY scenario_id",
+            (programme_id,),
         )}
 
 
 def compare(directory: Path, archive: Path) -> dict[str, object]:
-    left, right = (read_pilot(directory / f"pilot-{i}.sqlite") for i in range(2))
+    shared = directory / "pilot-engineering.sqlite"
+    if shared.is_file():
+        left, right = (read_pilot(shared, f"pilot-synthetic-controls-{i}") for i in range(2))
+    else:
+        left, right = (read_pilot(directory / f"pilot-{i}.sqlite") for i in range(2))
     assert left == right and len(left) == 9
     evidence = {}
     archive_rows = {}
