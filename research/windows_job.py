@@ -28,10 +28,11 @@ class _JobLimit(ctypes.Structure):
 class WindowsJob:
     """Assign before the first thread runs, and kill descendants on close."""
 
-    def __init__(self, maximum_bytes: int) -> None:
+    def __init__(self, maximum_bytes: int, *, single_process_working_set: int | None = None) -> None:
         if sys.platform != "win32":
             raise ResearchError("worker_job_unavailable")
         self.limit = maximum_bytes
+        self.working_set = single_process_working_set
         self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         k = self.kernel
         k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
@@ -47,12 +48,18 @@ class WindowsJob:
         k.ResumeThread.argtypes = [wintypes.HANDLE]
         k.ResumeThread.restype = wintypes.DWORD
         k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.SetProcessWorkingSetSizeEx.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD]
+        k.GetProcessWorkingSetSizeEx.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_size_t),
+                                                ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(wintypes.DWORD)]
 
     def __enter__(self) -> Self:
         self.handle = self.kernel.CreateJobObjectW(None, None)
         bounds = _JobLimit()
         bounds.basic.flags = 0x0200 | 0x2000  # JOB_MEMORY | KILL_ON_JOB_CLOSE
         bounds.job_limit = self.limit
+        if self.working_set is not None:
+            bounds.basic.flags |= 0x0008  # ACTIVE_PROCESS
+            bounds.basic.processes = 1
         if not self.handle:
             raise ResearchError("worker_job_unavailable")
         if not self.kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)):
@@ -61,12 +68,17 @@ class WindowsJob:
         return self
 
     def attach(self, pid: int) -> None:
-        process = self.kernel.OpenProcess(0x0100 | 0x0001, False, pid)
+        rights = 0x0100 | 0x0001  # SET_QUOTA | TERMINATE
+        if self.working_set is not None:
+            rights |= 0x1000  # QUERY_LIMITED_INFORMATION
+        process = self.kernel.OpenProcess(rights, False, pid)
         if not process:
             raise ResearchError("worker_job_unavailable")
         try:
             if not self.kernel.AssignProcessToJobObject(self.handle, process):
                 raise ResearchError("worker_job_unavailable")
+            if self.working_set is not None:
+                self._apply_hard_working_set(process, self.working_set)
             threads = psutil.Process(pid).threads()
             if len(threads) != 1:
                 raise ResearchError("worker_job_unavailable")
@@ -80,6 +92,16 @@ class WindowsJob:
                 self.kernel.CloseHandle(thread)
         finally:
             self.kernel.CloseHandle(process)
+
+    def _apply_hard_working_set(self, process: int, maximum: int) -> None:
+        minimum = 1 << 20
+        if maximum < minimum or not self.kernel.SetProcessWorkingSetSizeEx(process, minimum, maximum, 4):
+            raise ResearchError("worker_working_set_unavailable")
+        current_minimum, current_maximum, flags = ctypes.c_size_t(), ctypes.c_size_t(), wintypes.DWORD()
+        if (not self.kernel.GetProcessWorkingSetSizeEx(process, ctypes.byref(current_minimum),
+                                                      ctypes.byref(current_maximum), ctypes.byref(flags))
+                or current_maximum.value != maximum or flags.value & 0xC != 4):
+            raise ResearchError("worker_working_set_unavailable")
 
     def peak(self) -> int:
         bounds = _JobLimit()

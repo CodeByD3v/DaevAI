@@ -977,7 +977,6 @@ class Registry:
             OFFICIAL_REGISTRY_BYTES,
             OFFICIAL_TRANSIENT_BYTES,
             OFFICIAL_WORKING_SET_BYTES,
-            require_official_host,
         )
 
         plan = decode(ControlProgramme, programme.canonical_bytes)
@@ -1011,20 +1010,24 @@ class Registry:
                     or host.projected_artifact_bytes > budget.artifact_bytes
                     or budget.artifact_bytes > min(2 << 30, host.registry_bytes)):
                 raise ResearchError("control_budget_exhausted")
-            observed = require_official_host(self.path)
-            if (observed.execution_identity, observed.supervisor_sha256, observed.working_set_bytes,
-                    observed.private_commit_bytes, observed.registry_bytes, observed.transient_bytes,
-                    observed.elapsed_ms) != (host.execution_identity, host.supervisor_sha256, budget.peak_rss_bytes,
-                                             host.private_commit_bytes, host.registry_bytes, host.transient_bytes,
-                                             budget.elapsed_ms):
-                raise ResearchError("control_host_mismatch")
-            if self._max_bytes != host.registry_bytes:
-                raise ResearchError("control_host_mismatch")
+            self._require_live_control_host(host, budget)
             connection.execute("INSERT INTO control_programmes VALUES (?, ?, ?, ?)",
                                (plan.programme_id, plan.sha256, plan.canonical_bytes, self._clock()))
             connection.execute("INSERT INTO control_official_admissions_v1 VALUES (?, ?, ?)",
                                (plan.programme_id, host.sha256, host.schedule_sha256))
         return budget
+
+    def _require_live_control_host(self, host: OfficialHostEnvelope, budget: ProgrammeBudget) -> None:
+        from research.limits import require_official_host
+
+        observed = require_official_host(self.path)
+        if (self._max_bytes != host.registry_bytes
+                or (observed.execution_identity, observed.supervisor_sha256, observed.working_set_bytes,
+                    observed.private_commit_bytes, observed.registry_bytes, observed.transient_bytes,
+                    observed.elapsed_ms) != (host.execution_identity, host.supervisor_sha256, budget.peak_rss_bytes,
+                                             host.private_commit_bytes, host.registry_bytes, host.transient_bytes,
+                                             budget.elapsed_ms)):
+            raise ResearchError("control_host_mismatch")
 
     def begin_control_pilot(self, programme: ControlProgramme) -> ProgrammeBudget:
         from research.controls import (
@@ -1087,15 +1090,16 @@ class Registry:
     def _control_pilot(connection: sqlite3.Connection, key: str) -> bool:
         return connection.execute("SELECT 1 FROM control_pilot_caps_v1 WHERE programme_id=?", (key,)).fetchone() is not None
 
-    @staticmethod
-    def _control_schedule(connection: sqlite3.Connection, plan: ControlProgramme) -> tuple[str, int]:
+    def _control_schedule(
+        self, connection: sqlite3.Connection, plan: ControlProgramme, *, live: bool = False,
+    ) -> tuple[str, int]:
         from research.controls import (
             REPLICATIONS,
             OfficialHostEnvelope,
             control_schedule_sha256,
         )
 
-        if Registry._control_pilot(connection, plan.programme_id):
+        if self._control_pilot(connection, plan.programme_id):
             charged = connection.execute(
                 "SELECT 1 FROM control_engineering_charges_v1 c JOIN control_engineering_envelope_v1 e"
                 " ON e.sha=c.envelope_sha WHERE c.programme_id=?", (plan.programme_id,),
@@ -1112,8 +1116,13 @@ class Registry:
             raise ResearchError("control_supervisor_unqualified")
         host = decode(OfficialHostEnvelope, admitted[2])
         if (host.sha256 != admitted[0] or host.programme_sha256 != plan.sha256
-                or admitted[1] != control_schedule_sha256(plan)):
+                or admitted[1] != host.schedule_sha256 or admitted[1] != control_schedule_sha256(plan)):
             raise ResearchError("control_host_mismatch")
+        if live:
+            budget = self._control_budget(connection, plan)
+            if budget.sha256 != host.budget_sha256:
+                raise ResearchError("control_host_mismatch")
+            self._require_live_control_host(host, budget)
         return "control", REPLICATIONS
 
     @staticmethod
@@ -1139,7 +1148,7 @@ class Registry:
                 raise ResearchError("control_programme_unregistered")
             if reason is None:
                 programme = decode(ControlProgramme, saved[0])
-                domain, repetitions = self._control_schedule(connection, programme)
+                domain, repetitions = self._control_schedule(connection, programme, live=True)
                 scenarios = {item.scenario_id: item for item in programme.scenarios}
                 rows = connection.execute(
                     "SELECT a.sha, CASE WHEN length(a.body)<=? THEN a.body END,"
@@ -1259,7 +1268,7 @@ class Registry:
             plan = decode(ControlProgramme, saved[0])
             if self._control_terminal(connection, programme_id):
                 raise ResearchError("control_programme_consumed")
-            domain, repetitions = self._control_schedule(connection, plan)
+            domain, repetitions = self._control_schedule(connection, plan, live=True)
             scenario_position = next((i for i, row in enumerate(plan.scenarios) if row.scenario_id == scenario), None)
             if (scenario_position is None or not 0 <= index < repetitions
                     or seed != seed_for(plan.seed, f"{domain}-{scenario}", index)):
@@ -1297,7 +1306,7 @@ class Registry:
             if self._control_terminal(connection, programme_id):
                 raise ResearchError("control_programme_consumed")
             plan = decode(ControlProgramme, saved[0])
-            self._control_schedule(connection, plan)
+            self._control_schedule(connection, plan, live=True)
             raw, = connection.execute("SELECT body FROM control_budgets WHERE programme_sha=?",
                                       (plan.sha256,)).fetchone()
             budget = decode(ProgrammeBudget, raw)

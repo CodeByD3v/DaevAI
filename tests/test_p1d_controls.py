@@ -724,6 +724,13 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
         assert db.execute("SELECT COUNT(*) FROM control_attempts").fetchone() == (0,)
     with pytest.raises(ResearchError, match="control_programme_consumed"):
         registry.begin_controls(plan)
+    monkeypatch.setattr("research.limits.require_official_host",
+                        lambda _path: replace(observation, execution_identity="foreign-writer"))
+    with pytest.raises(ResearchError, match="control_host_mismatch"):
+        registry.log_control_attempt(plan.programme_id, plan.scenarios[0].scenario_id, 0, 0)
+    with pytest.raises(ResearchError, match="control_host_mismatch"):
+        registry.finish_controls(plan.programme_id)
+    assert registry.control_progress(plan.programme_id)["started"] == 0
     registry.interrupt_controls(plan.programme_id)
     assert registry.control_progress(plan.programme_id)["state"] == "INTERRUPTED"
 
