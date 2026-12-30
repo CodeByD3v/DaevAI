@@ -121,6 +121,7 @@ _REPLAY_RELEASE = digest(canonical_json(("decision.json", "synthetic-frozen-repl
 _INFERENCE_UNSUPPORTED = frozenset(("insufficient_blocks", "insufficient_resample_resolution"))
 _COVERAGE_INSUFFICIENT = frozenset(("execution_coverage", "mark_coverage", "funding_coverage"))
 _RETURN_PROJECTION = TypeAdapter(tuple[PairedFold, ...])
+_SOURCE_REVISION = TypeAdapter(Identifier)
 
 
 def runtime_identity() -> str:
@@ -894,9 +895,9 @@ def _configured() -> Coordinator:
 def _configured_postgres(identity: SourceIdentity) -> tuple[AsyncEngine, PostgresSource]:
     try:
         url = os.environ["DAEVAI_RESEARCH_DATABASE_URL"]
-        revision = os.environ["DAEVAI_RESEARCH_SOURCE_REVISION"]
+        revision = _SOURCE_REVISION.validate_python(os.environ["DAEVAI_RESEARCH_SOURCE_REVISION"], strict=True)
         engine = create_async_engine(url, poolclass=NullPool)
-    except (KeyError, ArgumentError):
+    except (KeyError, ArgumentError, ValidationError, ImportError):
         raise ResearchError("coordinator_configuration") from None
     source = PostgresSource(engine, identity, source_revision=revision)
     source.check_configured(identity)

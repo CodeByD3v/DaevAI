@@ -7,6 +7,8 @@ import asyncio
 import io
 import json
 import os
+import subprocess
+import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -188,6 +190,38 @@ def _run_cli(*args: str) -> tuple[int, str, str]:
         return code, stdout.read(), stderr.getvalue()
 
 
+def _race_cli(args: tuple[str, ...], outputs: tuple[Path, Path]) -> tuple[Path, dict[str, object], str]:
+    bootstrap = (
+        "import json, sys; paths, args = json.loads(sys.argv[1]); sys.path[:0] = paths; "
+        "from research.runner import main; raise SystemExit(main(args))"
+    )
+    workers: list[tuple[Path, subprocess.Popen[str]]] = []
+    finished: list[tuple[Path, int, str, str]] = []
+    try:
+        for output in outputs:
+            script = json.dumps([sys.path[:2], [*args, str(output)]])
+            worker = subprocess.Popen(
+                [sys.executable, "-B", "-I", "-S", "-c", bootstrap, script],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            workers.append((output, worker))
+        for output, worker in workers:
+            stdout, stderr = worker.communicate(timeout=35)
+            finished.append((output, worker.returncode, stdout, stderr.strip()))
+    finally:
+        for _, worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait()
+    winners = [(output, json.loads(stdout)) for output, code, stdout, _ in finished if code == 0]
+    failures = [(output, error) for output, code, _, error in finished if code != 0]
+    assert len(winners) == len(failures) == 1, [(code, error) for _, code, _, error in finished]
+    (winner, result), = winners
+    (loser, error), = failures
+    assert error in ("replay_worker_busy", "grant_consumed") and not loser.exists()
+    return winner, result, error
+
+
 def execute(directory: Path, enrollment_pins: str) -> dict[str, object]:
     policy_sha, launch_sha = enrollment_pins.split(":")
     policy = directory / "coordinator-policy.json"
@@ -217,6 +251,8 @@ def execute(directory: Path, enrollment_pins: str) -> dict[str, object]:
     with patch.dict(os.environ, environment):
         with patch.dict(os.environ, {"DAEVAI_RESEARCH_REGISTRY": str(sqlite_copy)}):
             assert _run_cli(*args) == (1, "", "deployment_identity_mismatch\n")
+        with patch.dict(os.environ, {"DAEVAI_RESEARCH_POLICY_SHA256": "0" * 64}):
+            assert _run_cli(*args) == (1, "", "scope_denied\n")
         bound = _configured()
         assert not bound.registry.access_events("restricted-release")
         source = bound.active_policy().grants[0].source
@@ -230,14 +266,22 @@ def execute(directory: Path, enrollment_pins: str) -> dict[str, object]:
                 asyncio.run(engine.dispose())
             os.environ["DAEVAI_RESEARCH_DATABASE_URL"] = worker_url
             os.environ["DAEVAI_RESEARCH_SOURCE_REVISION"] = "restricted-scram-fixture"
-            wrong = make_url(worker_url).set(database="daevai_p1d_wrong_fixture").render_as_string(hide_password=False)
-            with patch.dict(os.environ, {"DAEVAI_RESEARCH_DATABASE_URL": wrong}):
-                assert _run_cli(*args) == (1, "", "source_binding_mismatch\n")
+            with patch.dict(os.environ, {"DAEVAI_RESEARCH_SOURCE_REVISION": ""}):
+                assert _run_cli(*args) == (1, "", "coordinator_configuration\n")
             assert not bound.registry.access_events("restricted-release")
-        status, raw, error = _run_cli(*args)
-        assert status == 0, error
-        result = json.loads(raw)
-        status, raw, error = _run_cli("verify", "--registration", "restricted-fixture", "--run", result["run_id"])
+            configured = make_url(worker_url)
+            for wrong in (
+                configured.set(database="daevai_p1d_wrong_fixture"),
+                configured.set(host="127.0.0.2"),
+                configured.set(host=None, port=None, query={"host": "/tmp/fixture-postgresql"}),
+            ):
+                encoded = wrong.render_as_string(hide_password=False)
+                with patch.dict(os.environ, {"DAEVAI_RESEARCH_DATABASE_URL": encoded}):
+                    assert _run_cli(*args) == (1, "", "source_binding_mismatch\n")
+                assert not bound.registry.access_events("restricted-release")
+        release, result, race_denial = _race_cli(args[:-1], (release, root / "contending-release"))
+        run_id = str(result["run_id"])
+        status, raw, error = _run_cli("verify", "--registration", "restricted-fixture", "--run", run_id)
         assert status == 0, error
         manifest = json.loads(raw)
         with patch("research.runner.Coordinator._source", side_effect=AssertionError("Consumed grant reopened source")):
@@ -248,14 +292,19 @@ def execute(directory: Path, enrollment_pins: str) -> dict[str, object]:
     assert artifacts == ["decision.json", "run-manifest.json"]
     assert decision["status"] == "RECORDED" and decision["inference_status"] == "available"
     with patch.dict(os.environ, environment):
-        assert [event.state for event in bound.registry.access_events(result["run_id"])] == [
-            "STARTED", "RECORDED", "DENIED",
-        ]
+        expected = ["STARTED", "RECORDED", "DENIED"]
+        if race_denial == "grant_consumed":
+            expected.append("DENIED")
+        assert [event.state for event in bound.registry.access_events(run_id)] == expected
     assert not list(root.glob(".frozen-*"))
     return {"release": decision["status"], "files": artifacts, "registered_policy_write": "denied",
             "projected_report_verified": True, "consumed_retry": "denied_before_source",
-            "bound_cli": True, "shadow_registry": "denied_before_access",
+            "bound_cli": True, "shadow_registry": "denied_before_access", "changed_scope_pin": "denied_before_access",
             "incorrect_database": "denied_before_access" if network else "not_exercised",
+            "wrong_tcp_endpoint": "denied_before_access" if network else "not_exercised",
+            "unix_socket": "denied_before_access" if network else "not_exercised",
+            "invalid_source_revision": "denied_before_access" if network else "not_exercised",
+            "concurrent_workers": 2, "registered_releases": 1, "losing_worker": race_denial,
             "official_seeds": 0, "real_protected_inputs": 0,
             "restricted_database": "enrolled_read_and_other_relation_denied" if network else "not_exercised"}
 

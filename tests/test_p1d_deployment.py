@@ -7,11 +7,11 @@ from shutil import copyfile
 
 import pytest
 
-from research.contracts import ActivePolicy, ResearchError
+from research.contracts import ActivePolicy, ResearchError, SourceIdentity
 from research.deployment import deployment_record
 from research.manifest import digest
 from research.registry import Registry
-from research.runner import _configured, main
+from research.runner import _configured, _configured_postgres, main
 
 
 @pytest.fixture
@@ -79,3 +79,15 @@ def test_registry_and_root_swap_refused_after_configuration(
     root.mkdir()
     with pytest.raises(ResearchError, match="deployment_identity_mismatch"), coordinator.registry.replay_worker():
         pytest.fail("root swap admitted a replay")
+
+
+@pytest.mark.parametrize("revision", ("", "no spaces", "r" * 65))
+def test_configured_source_revision_rejected_before_engine(
+    revision: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DAEVAI_RESEARCH_SOURCE_REVISION", revision)
+    monkeypatch.setenv("DAEVAI_RESEARCH_DATABASE_URL", "postgresql+asyncpg://127.0.0.1:5432/disposable")
+    monkeypatch.setattr("research.runner.create_async_engine", lambda *_args, **_kw: pytest.fail("engine created"))
+    source = SourceIdentity(name="fixture", venue="synthetic", network="testnet", retained_root="fixture")
+    with pytest.raises(ResearchError, match="coordinator_configuration"):
+        _configured_postgres(source)
