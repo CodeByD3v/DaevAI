@@ -59,6 +59,7 @@ SELECT family, symbol, event_ms,
  WHERE venue = :venue AND network = :network AND source = :source
    AND family = :family AND symbol = ANY(CAST(:markets AS text[]))
    AND event_ms >= :opened AND event_ms < :ended AND event_ms <= :last_complete
+   AND (family NOT IN ('trade', 'mark') OR mod(event_ms, :bar_ms) = 0)
    AND observed_ms >= :evidence_start AND observed_ms < :evidence_end
    AND received_ms >= observed_ms AND received_ms < :evidence_end
    AND observed_ms >= CASE WHEN family IN ('trade', 'mark') THEN event_ms + :bar_ms

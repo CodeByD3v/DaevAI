@@ -509,7 +509,7 @@ class VerifiedSnapshot:
         self._lease.require_payload()
         return json.loads((Path(self._scratch.name) / "coverage.json").read_bytes())
 
-    def rows(self) -> Iterator[SourceRow]:
+    def rows(self) -> Generator[SourceRow, None, None]:
         directory = Path(self._scratch.name)
         shards = iter(self.manifest.shards)
         pending = next(shards, None)

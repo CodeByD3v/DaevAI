@@ -6,14 +6,14 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from research.contracts import MAX_MANIFEST_BYTES, Outcome, ResearchError
-from research.datasets import _safe_stat, _write
+from research.datasets import _flush_directory, _promote, _safe_stat, _write
 from research.manifest import canonical_json, digest
 from research.robustness import BootstrapSpec, Inference
 
@@ -95,7 +95,7 @@ def qualify(
 
 def publish(
     out: Path, semantic: Mapping[str, object], artifacts: Mapping[str, object], *,
-    operation: Mapping[str, object], max_bytes: int,
+    operation: Mapping[str, object], max_bytes: int, before_promotion: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     """Commit artifacts before the standalone research v1 manifest."""
     if os.path.lexists(out):
@@ -108,8 +108,9 @@ def publish(
     remaining = max_bytes
     inventory: dict[str, dict[str, str | int]] = {}
     with TemporaryDirectory(prefix=".research-run-", dir=out.parent) as private:
-        stage = Path(private)
+        stage = Path(private) / "bundle"
         try:
+            stage.mkdir(mode=0o700)
             for name, value in sorted(artifacts.items()):
                 raw = value if isinstance(value, bytes) else canonical_json(value)
                 remaining -= len(raw)
@@ -124,10 +125,10 @@ def publish(
             if len(meta) > min(remaining, MAX_MANIFEST_BYTES):
                 raise ResearchError("report_size_limit")
             _write(stage / _MANIFEST, meta)
-            out.mkdir()
-            for name in inventory:
-                (stage / name).rename(out / name)
-            (stage / _MANIFEST).rename(out / _MANIFEST)
+            _flush_directory(stage)
+            if before_promotion is not None:
+                before_promotion()
+            _promote(stage, out)
             return manifest
         except FileExistsError:
             raise ResearchError("destination_reserved") from None

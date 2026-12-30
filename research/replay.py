@@ -230,6 +230,7 @@ def _choose_adjudicated(items: Iterable[SourceRow], cutoff: int) -> SourceRow | 
 def execution_projection(
     rows: Iterable[SourceRow], markets: tuple[str, ...], window: Span, config: BacktestConfig, *,
     adjudication_ms: int, warmup_start_ms: int, funding_window: Span | None = None,
+    unavailable: Callable[[str, str], None] | None = None,
 ) -> ExecutionProjection:
     if config.timeframe != "4h" or not 0 <= warmup_start_ms <= window.start < window.end <= adjudication_ms:
         raise ResearchError("invalid_execution_window")
@@ -252,7 +253,13 @@ def execution_projection(
             if any(item.available_ms is not None and item.available_ms <= adjudication_ms for item in items):
                 issues[symbol].append(opened)
             continue
-        selected = _choose_adjudicated(items, adjudication_ms)
+        try:
+            selected = _choose_adjudicated(items, adjudication_ms)
+        except ResearchError as error:
+            if error.reason != "execution_conflict" or unavailable is None:
+                raise
+            unavailable(symbol, error.reason)
+            continue
         if selected is None:
             continue
         payload = selected.payload
@@ -262,7 +269,10 @@ def execution_projection(
                 funding[symbol].append(Settlement(opened, float(str(payload[0])), RateSource.EXACT_SETTLEMENT, price))
             continue
         if (family == "trade" and payload[9] != "COMPLETE" or family == "mark" and payload[4] != "native"):
-            raise ResearchError("execution_coverage")
+            if unavailable is None:
+                raise ResearchError("execution_coverage")
+            unavailable(symbol, "execution_coverage")
+            continue
         opening, high, low, close = [float(str(value)) for value in payload[:4]]
         if not (0 < low <= min(opening, close) <= max(opening, close) <= high and isfinite(high)):
             raise ResearchError("invalid_execution_prices")

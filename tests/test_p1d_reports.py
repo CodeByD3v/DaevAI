@@ -1,5 +1,7 @@
 """Independent outcome, full-path cost and artifact publication checks."""
 
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -71,17 +73,42 @@ def test_manifest_last_and_semantic_reproduction(tmp_path: Path) -> None:
 
 
 def test_manifest_promotion_failure_leaves_no_verifiable_partial_result(tmp_path: Path, monkeypatch) -> None:
-    original = Path.rename
+    def interrupted(stage: Path, target: Path) -> None:
+        assert (stage / "run-manifest.json").is_file()
+        assert (stage / "decision.json").is_file()
+        assert not target.exists()
+        raise OSError("synthetic promotion failure")
 
-    def interrupted(path: Path, target: Path):
-        if path.name == "run-manifest.json":
-            raise OSError("synthetic promotion failure")
-        return original(path, target)
-
-    monkeypatch.setattr(Path, "rename", interrupted)
+    monkeypatch.setattr("research.reports._promote", interrupted)
     output = tmp_path / "interrupted"
     with pytest.raises(ResearchError, match="report_publication"):
         publish(output, {}, {"decision.json": {"status": "RECORDED"}}, operation={}, max_bytes=4096)
     assert not (output / "run-manifest.json").is_file()
     with pytest.raises(ResearchError, match="report_integrity"):
         verify(output, max_bytes=4096)
+
+
+def test_worker_exit_during_report_promotion_cannot_expose_partial_directory(tmp_path: Path) -> None:
+    target = tmp_path / "crashed"
+    script = """
+import os
+import sys
+from pathlib import Path
+from research.reports import publish
+
+out = Path(sys.argv[1])
+rename = Path.rename
+def stopped(self, target):
+    if target == out or (target.parent == out and target.name == "run-manifest.json"):
+        os._exit(91)
+    return rename(self, target)
+Path.rename = stopped
+publish(out, {}, {"decision.json": {"status": "RECORDED"}}, operation={}, max_bytes=4096)
+"""
+    if sys.platform != "win32":
+        pytest.skip("This launch witness intercepts the Windows native rename boundary")
+    completed = subprocess.run([sys.executable, "-B", "-c", script, str(target)], check=False, timeout=30)
+    assert completed.returncode == 91
+    assert not target.exists()
+    with pytest.raises(ResearchError, match="report_integrity"):
+        verify(target, max_bytes=4096)

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from research.access import ReadLease, _FrozenRead, utc_ms
@@ -264,23 +264,40 @@ CREATE TABLE IF NOT EXISTS release_manifest_pins_v1 (
     run_id TEXT PRIMARY KEY REFERENCES released_runs(id),
     manifest_sha TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS frozen_report_interruptions_v1 (
+    freeze_id TEXT PRIMARY KEY REFERENCES consumed(freeze_id),
+    utc_ms INTEGER NOT NULL
+);
 """
 
 
 class Registry:
     """Atomic reservations and append-only transitions on bounded SQLite locks."""
 
-    def __init__(self, path: Path, *, clock: Callable[[], int] = utc_ms, max_bytes: int | None = None) -> None:
+    def __init__(
+        self, path: Path, *, clock: Callable[[], int] = utc_ms, max_bytes: int | None = None,
+        check_binding: Callable[[], None] | None = None,
+    ) -> None:
         self.path = path
         self._clock = clock
         self._max_bytes = max_bytes
-        with self._connection() as connection:
-            connection.executescript(_SCHEMA)
+        self._check_binding = check_binding
+        if check_binding is None:
+            with self._connection() as connection:
+                connection.executescript(_SCHEMA)
+        else:
+            check_binding()
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         try:
-            with closing(sqlite3.connect(self.path, timeout=3, isolation_level=None)) as connection:
+            check = self._check_binding
+            if check is not None:
+                check()
+            target = self.path.as_uri() + "?mode=rw" if check is not None else self.path
+            with closing(sqlite3.connect(target, uri=check is not None, timeout=3, isolation_level=None)) as connection:
+                if check is not None:
+                    check()
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("PRAGMA synchronous = FULL")
                 if self._max_bytes is not None:
@@ -316,6 +333,8 @@ class Registry:
 
     @contextmanager
     def _worker_lock(self, suffix: str, busy: str) -> Iterator[None]:
+        if self._check_binding is not None:
+            self._check_binding()
         location = self.path.resolve()
         lock_file = location.with_name(location.name + suffix)
         try:
@@ -424,20 +443,41 @@ class Registry:
         """Called after the coordinator has verified a worker is no longer active."""
         self._transition(attempt_id, "INTERRUPTED", "worker_interrupted")
 
-    def _transition(self, attempt_id: str, state: str, reason: str | None) -> None:
+    def recover_trial_report(self, registration_id: str, attempt_id: str) -> str:
+        """Called under the coordinator's exclusive replay lock."""
         with self._write() as connection:
             row = connection.execute(
-                "SELECT state FROM trial_events WHERE attempt_id = ? ORDER BY sequence DESC LIMIT 1", (attempt_id,),
+                "SELECT e.state FROM trial_events e JOIN attempts a ON e.attempt_id=a.id"
+                " WHERE a.id=? AND a.registration_id=? ORDER BY e.sequence DESC LIMIT 1",
+                (attempt_id, registration_id),
             ).fetchone()
-            if (row is None or row[0] not in ("STARTED", "EXPOSED")
-                    or state == "EXPOSED" and row[0] != "STARTED"
-                    or reason == "infrastructure_before_result" and row[0] != "STARTED"):
-                raise ResearchError("invalid_trial_transition")
-            event = TrialEvent.model_validate({
-                "attempt_id": attempt_id, "state": state, "utc_ms": self._clock(), "reason": reason,
-            })
-            connection.execute("INSERT INTO trial_events VALUES (NULL, ?, ?, ?, ?)",
-                               (event.attempt_id, event.state, event.utc_ms, event.reason))
+            if row is None:
+                raise ResearchError("scope_denied")
+            state = str(row[0])
+            if state in ("STARTED", "EXPOSED"):
+                self._append_trial_transition(connection, attempt_id, "INTERRUPTED", "worker_interrupted")
+                return "INTERRUPTED"
+            return state
+
+    def _transition(self, attempt_id: str, state: str, reason: str | None) -> None:
+        with self._write() as connection:
+            self._append_trial_transition(connection, attempt_id, state, reason)
+
+    def _append_trial_transition(
+        self, connection: sqlite3.Connection, attempt_id: str, state: str, reason: str | None,
+    ) -> None:
+        row = connection.execute(
+            "SELECT state FROM trial_events WHERE attempt_id = ? ORDER BY sequence DESC LIMIT 1", (attempt_id,),
+        ).fetchone()
+        if (row is None or row[0] not in ("STARTED", "EXPOSED")
+                or state == "EXPOSED" and row[0] != "STARTED"
+                or reason == "infrastructure_before_result" and row[0] != "STARTED"):
+            raise ResearchError("invalid_trial_transition")
+        event = TrialEvent.model_validate({
+            "attempt_id": attempt_id, "state": state, "utc_ms": self._clock(), "reason": reason,
+        })
+        connection.execute("INSERT INTO trial_events VALUES (NULL, ?, ?, ?, ?)",
+                           (event.attempt_id, event.state, event.utc_ms, event.reason))
 
     def trials(self, registration_id: str) -> tuple[TrialEvent, ...]:
         with self._connection() as connection:
@@ -558,6 +598,17 @@ class Registry:
                                       reason="worker_interrupted")
             connection.execute("INSERT INTO access_input_accounting_v1 VALUES (?, ?)",
                                (freeze_id, unknown.canonical_bytes))
+
+    def recover_frozen_report(self, freeze: Freeze) -> str:
+        """Record a consumed but unpublished freeze under the exclusive replay lock."""
+        self.mark_frozen_interrupted(freeze.freeze_id)
+        with self._write() as connection:
+            self._check_frozen_clean(connection, freeze.grant_sha256)
+            if connection.execute("SELECT 1 FROM released_runs WHERE id=?", (freeze.freeze_id,)).fetchone():
+                return "RELEASED"
+            connection.execute("INSERT OR IGNORE INTO frozen_report_interruptions_v1 VALUES (?, ?)",
+                               (freeze.freeze_id, self._clock()))
+            return "INTERRUPTED"
 
     def access_events(self, freeze_id: str) -> tuple[AccessEvent, ...]:
         with self._connection() as connection:
@@ -1422,6 +1473,7 @@ class Registry:
     def record_release(
         self, run_id: str, registration_id: str, requester: str, path: str, projection: str, manifest_sha: str,
         *, frozen_grant_sha: str | None = None,
+        trial_completion: tuple[Literal["RECORDED", "INSUFFICIENT"], str | None] | None = None,
     ) -> None:
         with self._write() as connection:
             record = self._registration(connection, registration_id)
@@ -1429,6 +1481,9 @@ class Registry:
                 raise ResearchError("access_accounting_incomplete")
             if frozen_grant_sha is not None:
                 self._check_frozen_clean(connection, frozen_grant_sha)
+                if connection.execute("SELECT 1 FROM frozen_report_interruptions_v1 WHERE freeze_id=?",
+                                      (run_id,)).fetchone():
+                    raise ResearchError("report_interrupted")
                 row = connection.execute(
                     "SELECT c.access_id, a.body FROM consumed c"
                     " JOIN access_input_accounting_v1 a ON a.freeze_id=c.freeze_id"
@@ -1449,6 +1504,15 @@ class Registry:
             connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
                                (run_id, registration_id, requester, path, projection))
             connection.execute("INSERT INTO release_manifest_pins_v1 VALUES (?, ?)", (run_id, manifest_sha))
+            if trial_completion is not None:
+                if (frozen_grant_sha is not None or not connection.execute(
+                    "SELECT 1 FROM attempts WHERE id=? AND registration_id=?", (run_id, registration_id),
+                ).fetchone()):
+                    raise ResearchError("invalid_trial_transition")
+                status, reason = trial_completion
+                if status not in ("RECORDED", "INSUFFICIENT"):
+                    raise ResearchError("invalid_trial_transition")
+                self._append_trial_transition(connection, run_id, status, reason)
 
     def released_run(self, run_id: str, registration_id: str, requester: str) -> tuple[str, str, str]:
         with self._connection() as connection:
