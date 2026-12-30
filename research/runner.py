@@ -24,7 +24,8 @@ from pydantic import (
     model_serializer,
 )
 from sqlalchemy.exc import ArgumentError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from backtest.engine import funding_qualification
 from backtest.funding import PriceSource
@@ -342,6 +343,9 @@ class Coordinator:
         grant = next((entry for entry in self.active_policy().grants if entry.sha256 == prior.grant_sha256), None)
         if grant is None or grant.purpose != prior.purpose:
             raise ResearchError("scope_denied")
+        prior_synthetic = grant.source.venue == "synthetic"
+        if prior_synthetic and lease.grant.source.venue != "synthetic":
+            raise ResearchError("invalid_power_basis")
         prior_lease = self._lease(grant, "verify")
         path, projection, manifest_sha = self.registry.released_run(basis.run_id, prior.registration_id, grant.requester)
         if projection != basis.report_projection_sha256 or not _OUT.fullmatch(path):
@@ -378,6 +382,8 @@ class Coordinator:
                 raise ResearchError("report_integrity") from None
             gates = qualification.get("gates") if isinstance(qualification, dict) else None
             audits = qualification.get("historical_coverage") if isinstance(qualification, dict) else None
+            if isinstance(gates, dict) and gates.get("synthetic") is not prior_synthetic:
+                raise ResearchError("report_integrity")
             if (not isinstance(gates, dict) or gates.get("coverage") is not True or not isinstance(audits, list)
                     or len(audits) != len(prior.folds.folds)
                     or any(not isinstance(audit, dict) or audit.get("fold_id") != fold.fold_id
@@ -885,6 +891,24 @@ def _configured() -> Coordinator:
     return Coordinator(Registry(path, check_binding=bound), root, root_id, active, quota_bytes=quota)
 
 
+def _configured_postgres(identity: SourceIdentity) -> tuple[AsyncEngine, PostgresSource]:
+    try:
+        url = os.environ["DAEVAI_RESEARCH_DATABASE_URL"]
+        revision = os.environ["DAEVAI_RESEARCH_SOURCE_REVISION"]
+        engine = create_async_engine(url, poolclass=NullPool)
+    except (KeyError, ArgumentError):
+        raise ResearchError("coordinator_configuration") from None
+    source = PostgresSource(engine, identity, source_revision=revision)
+    source.check_configured(identity)
+    return engine, source
+
+
+def _with_provider(coordinator: Coordinator, source: PostgresSource) -> Coordinator:
+    return Coordinator(coordinator.registry, coordinator.root, coordinator.store.root_id,
+                       coordinator.active_policy, quota_bytes=coordinator.store.quota_bytes,
+                       clock=coordinator.clock, sources={source.identity: source})
+
+
 async def _configured_snapshot(coordinator: Coordinator, grant_id: str, out: Path) -> SnapshotRef:
     grant = next((item for item in coordinator.active_policy().grants if item.grant_id == grant_id), None)
     if grant is None or grant.source.database is None:
@@ -892,20 +916,25 @@ async def _configured_snapshot(coordinator: Coordinator, grant_id: str, out: Pat
     if grant.purpose == "qualified_prospective":
         raise ResearchError("scope_denied")
     coordinator._lease(grant, "snapshot")
+    engine, source = _configured_postgres(grant.source)
     try:
-        url = os.environ["DAEVAI_RESEARCH_DATABASE_URL"]
-        revision = os.environ["DAEVAI_RESEARCH_SOURCE_REVISION"]
-        engine = create_async_engine(url)
-    except (KeyError, ArgumentError):
-        raise ResearchError("coordinator_configuration") from None
-    try:
-        source = PostgresSource(engine, grant.source, source_revision=revision)
-        configured = Coordinator(coordinator.registry, coordinator.root, coordinator.store.root_id,
-                                 coordinator.active_policy, quota_bytes=coordinator.store.quota_bytes,
-                                 clock=coordinator.clock, sources={grant.source: source})
-        return await configured.snapshot(grant_id, out)
+        return await _with_provider(coordinator, source).snapshot(grant_id, out)
     finally:
         await engine.dispose()
+
+
+def _configured_frozen(coordinator: Coordinator, freeze_id: str, out: Path) -> RunRef:
+    freeze = coordinator.registry.freeze(freeze_id)
+    _, grant = coordinator._registration(freeze.registration_id)
+    if (grant.source.database is None or grant.source.venue != "synthetic"
+            or freeze.release_sha256 != _REPLAY_RELEASE):
+        return coordinator.evaluate_frozen(freeze_id, out)
+    coordinator._lease(grant, "evaluate-frozen")
+    engine, source = _configured_postgres(grant.source)
+    try:
+        return _with_provider(coordinator, source).evaluate_frozen(freeze_id, out)
+    finally:
+        asyncio.run(engine.dispose())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -946,7 +975,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "run-development":
             result = asdict(coordinator.run_development(args.registration, args.trial, args.snapshot, args.out.absolute()))
         elif args.action == "evaluate-frozen":
-            result = asdict(coordinator.evaluate_frozen(args.freeze, args.out.absolute()))
+            result = asdict(_configured_frozen(coordinator, args.freeze, args.out.absolute()))
         elif args.action == "recover-report":
             result = {"run_id": args.run, "status": coordinator.recover_report(args.registration, args.run)}
         else:

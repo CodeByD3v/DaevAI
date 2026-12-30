@@ -558,6 +558,15 @@ coordinator.run_development("fixture", "trial0", sys.argv[2], root / "run0")
         reason = ("development_power_coverage_unverified" if inference_fault == "prior-coverage-ineligible"
                   else "insufficient_blocks")
         assert power == {"status": "INSUFFICIENT", "reason": reason, "basis_sha256": basis.sha256}
+        if inference_fault == "prior-coverage-ineligible":
+            other = run_grant.model_copy(update={
+                "source": source.model_copy(update={"venue": "non-synthetic-admission-canary"}),
+            })
+            unseen = replace(later_lease, grant=other)
+            with monkeypatch.context() as guard:
+                guard.setattr(registry, "released_run", lambda *_: pytest.fail("synthetic prior release was read"))
+                with pytest.raises(ResearchError, match="invalid_power_basis"):
+                    coordinator._development_power(later_study, later_design, unseen)
         after_registration = basis.model_copy(update={"reviewed_ms": 40 * W})
         patch.setattr("research.runner.verify", lambda *args, **kwargs: pytest.fail("Late evidence opened a report"))
         with pytest.raises(ResearchError, match="invalid_power_basis"):

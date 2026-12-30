@@ -151,14 +151,10 @@ class PostgresSource:
             raise ResearchError("source_relation_unenrolled")
         return binding.relation.descriptor_sha256
 
-    @asynccontextmanager
-    async def open(self, lease: ReadLease) -> AsyncIterator[PostgresRead]:
-        lease.require_payload()
-        if lease.operation not in ("snapshot", "evaluate-frozen"):
-            raise ResearchError("scope_denied")
+    def check_configured(self, identity: SourceIdentity) -> EnrolledDatabaseIdentity:
         url = self._engine.url
-        bound = lease.grant.source.database
-        if (lease.grant.source != self.identity or bound is None or url.get_backend_name() != "postgresql"
+        bound = identity.database
+        if (identity != self.identity or bound is None or url.get_backend_name() != "postgresql"
                 or url.query or (url.database, url.host, url.port) != (bound.database, bound.host, bound.port)):
             raise ResearchError("source_binding_mismatch")
         if not isinstance(bound, EnrolledDatabaseIdentity):
@@ -166,6 +162,15 @@ class PostgresSource:
         relation = bound.relation
         if url.username != relation.principal:
             raise ResearchError("source_principal_mismatch")
+        return bound
+
+    @asynccontextmanager
+    async def open(self, lease: ReadLease) -> AsyncIterator[PostgresRead]:
+        lease.require_payload()
+        if lease.operation not in ("snapshot", "evaluate-frozen"):
+            raise ResearchError("scope_denied")
+        bound = self.check_configured(lease.grant.source)
+        relation = bound.relation
         try:
             async with self._engine.connect() as connection:
                 # Verify the physical connection before resolving any enrolled relation.

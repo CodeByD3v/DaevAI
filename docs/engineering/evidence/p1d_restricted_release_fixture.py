@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import os
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -17,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from docs.engineering.evidence.p1d_postgres_coverage_probe import CREATE
+from research.access import utc_ms
 from research.contracts import (
     ActivePolicy,
     Budget,
@@ -32,11 +35,13 @@ from research.contracts import (
     SourceIdentity,
 )
 from research.datasets import _KINDS
-from research.manifest import canonical_json, decode, digest
-from research.postgres import PostgresSource, relation_commitment
+from research.deployment import deployment_record
+from research.manifest import canonical_json, digest
+from research.postgres import relation_commitment
 from research.registry import Registry
 from research.robustness import BootstrapSpec
-from research.runner import Coordinator, StudyDesign, _SyntheticSource, runtime_identity
+from research.runner import StudyDesign, _configured, _SyntheticSource, runtime_identity
+from research.runner import main as coordinator_main
 from tests.test_p1d_runner import FAMILY, PIN, W, frozen_fixture_content, span
 
 
@@ -50,7 +55,7 @@ def scope(source: SourceIdentity) -> ScopeGrant:
     )
     return ScopeGrant(grant_id="restricted", requester="restricted-fixture", purpose="qualified_prospective",
                       source=source, operations=("evaluate-frozen",), markets=("AAA",), evaluation=evaluation,
-                      windows=windows, development_end_ms=6 * W, closed_through_ms=30 * W, valid_until_ms=45 * W)
+                      windows=windows, development_end_ms=6 * W, closed_through_ms=30 * W, valid_until_ms=utc_ms() + 15 * 60_000)
 
 
 async def postgres_fixture(directory: Path, source: SourceIdentity) -> tuple[ScopeGrant, str]:
@@ -157,7 +162,9 @@ def enroll(directory: Path) -> str:
         release_sha256=digest(canonical_json(("decision.json", "synthetic-frozen-replay.v1"))),
     ))
     (directory / "coordinator-policy.json").write_bytes(policy.canonical_bytes)
-    return policy.sha256
+    launch = deployment_record(registry.path, directory / "coordinator-state", "restricted-root", 1 << 30)
+    (directory / "coordinator-deployment.json").write_bytes(launch)
+    return f"{policy.sha256}:{digest(launch)}"
 
 
 async def verify_reader_role(engine: AsyncEngine, relation: PostgresRelation) -> None:
@@ -171,59 +178,86 @@ async def verify_reader_role(engine: AsyncEngine, relation: PostgresRelation) ->
             raise AssertionError("The enrolled database reader could see excluded data")
 
 
-def execute(directory: Path, policy_sha: str) -> dict[str, object]:
+def _run_cli(*args: str) -> tuple[int, str, str]:
+    # Coordinator writes canonical bytes to stdout.buffer.
+    with io.TextIOWrapper(io.BytesIO(), encoding="utf-8") as stdout, io.StringIO() as stderr:
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = coordinator_main(list(args))
+        stdout.flush()
+        stdout.seek(0)
+        return code, stdout.read(), stderr.getvalue()
+
+
+def execute(directory: Path, enrollment_pins: str) -> dict[str, object]:
+    policy_sha, launch_sha = enrollment_pins.split(":")
     policy = directory / "coordinator-policy.json"
-    try:
-        with policy.open("r+b"):
-            raise AssertionError("Low-integrity worker can change the enrolled scope policy")
-    except PermissionError:
-        pass
-
-    def active() -> ActivePolicy:
-        raw = policy.read_bytes()
-        if digest(raw) != policy_sha:
-            raise ResearchError("scope_denied")
-        return decode(ActivePolicy, raw)
-
-    root = directory / "coordinator-state"
-    registry = Registry(root / "registry.sqlite", clock=lambda: 40 * W)
-    source = active().grants[0].source
-    engine = None
-    providers = {}
-    if isinstance(source.database, EnrolledDatabaseIdentity):
-        worker_url = (directory / "coordinator-sql.txt").read_text(encoding="utf-8")
-        engine = create_async_engine(worker_url, poolclass=NullPool)
-        providers[source] = PostgresSource(engine, source, source_revision="restricted-scram-fixture")
-    coordinator = Coordinator(registry, root, "restricted-root", active, quota_bytes=1 << 30, clock=lambda: 40 * W,
-                              sources=providers)
-    try:
-        if engine is not None:
-            assert isinstance(source.database, EnrolledDatabaseIdentity)
-            asyncio.run(verify_reader_role(engine, source.database.relation))
-        result = coordinator.evaluate_frozen("restricted-release", root / "published")
-        manifest = coordinator.verify("restricted-fixture", result.run_id)
-    finally:
-        if engine is not None:
-            asyncio.run(engine.dispose())
-    with patch.object(coordinator, "_source", side_effect=AssertionError("Consumed grant reopened source")):
+    launch = directory / "coordinator-deployment.json"
+    for protected in (policy, launch):
         try:
-            coordinator.evaluate_frozen("restricted-release", root / "denied-retry")
-        except ResearchError as error:
-            assert error.reason == "grant_consumed"
-        else:
-            raise AssertionError("Consumed grant admitted a retry")
+            with protected.open("r+b"):
+                raise AssertionError("Low-integrity worker can change an enrolled configuration")
+        except PermissionError:
+            pass
+    root = directory / "coordinator-state"
+    registry_path = root / "registry.sqlite"
+    environment = {
+        "DAEVAI_RESEARCH_ROOT": str(root),
+        "DAEVAI_RESEARCH_ROOT_ID": "restricted-root",
+        "DAEVAI_RESEARCH_REGISTRY": str(registry_path),
+        "DAEVAI_RESEARCH_POLICY": str(policy),
+        "DAEVAI_RESEARCH_POLICY_SHA256": policy_sha,
+        "DAEVAI_RESEARCH_DEPLOYMENT": str(launch),
+        "DAEVAI_RESEARCH_DEPLOYMENT_SHA256": launch_sha,
+        "DAEVAI_RESEARCH_QUOTA_BYTES": str(1 << 30),
+    }
     release = root / "published"
+    sqlite_copy = root / "shadow.sqlite"
+    sqlite_copy.write_bytes(registry_path.read_bytes())
+    args = ("evaluate-frozen", "--freeze", "restricted-release", "--out", str(release))
+    with patch.dict(os.environ, environment):
+        with patch.dict(os.environ, {"DAEVAI_RESEARCH_REGISTRY": str(sqlite_copy)}):
+            assert _run_cli(*args) == (1, "", "deployment_identity_mismatch\n")
+        bound = _configured()
+        assert not bound.registry.access_events("restricted-release")
+        source = bound.active_policy().grants[0].source
+        network = isinstance(source.database, EnrolledDatabaseIdentity)
+        if isinstance(source.database, EnrolledDatabaseIdentity):
+            worker_url = (directory / "coordinator-sql.txt").read_text(encoding="utf-8")
+            engine = create_async_engine(worker_url, poolclass=NullPool)
+            try:
+                asyncio.run(verify_reader_role(engine, source.database.relation))
+            finally:
+                asyncio.run(engine.dispose())
+            os.environ["DAEVAI_RESEARCH_DATABASE_URL"] = worker_url
+            os.environ["DAEVAI_RESEARCH_SOURCE_REVISION"] = "restricted-scram-fixture"
+            wrong = make_url(worker_url).set(database="daevai_p1d_wrong_fixture").render_as_string(hide_password=False)
+            with patch.dict(os.environ, {"DAEVAI_RESEARCH_DATABASE_URL": wrong}):
+                assert _run_cli(*args) == (1, "", "source_binding_mismatch\n")
+            assert not bound.registry.access_events("restricted-release")
+        status, raw, error = _run_cli(*args)
+        assert status == 0, error
+        result = json.loads(raw)
+        status, raw, error = _run_cli("verify", "--registration", "restricted-fixture", "--run", result["run_id"])
+        assert status == 0, error
+        manifest = json.loads(raw)
+        with patch("research.runner.Coordinator._source", side_effect=AssertionError("Consumed grant reopened source")):
+            assert _run_cli(*args[:-1], str(root / "denied-retry")) == (1, "", "grant_consumed\n")
     artifacts = sorted(file.name for file in release.iterdir())
     decision = json.loads((release / "decision.json").read_bytes())
-    assert manifest["projection_sha256"] == result.projection_sha256
+    assert manifest["projection_sha256"] == result["projection_sha256"]
     assert artifacts == ["decision.json", "run-manifest.json"]
     assert decision["status"] == "RECORDED" and decision["inference_status"] == "available"
-    assert [event.state for event in registry.access_events(result.run_id)] == ["STARTED", "RECORDED", "DENIED"]
+    with patch.dict(os.environ, environment):
+        assert [event.state for event in bound.registry.access_events(result["run_id"])] == [
+            "STARTED", "RECORDED", "DENIED",
+        ]
     assert not list(root.glob(".frozen-*"))
     return {"release": decision["status"], "files": artifacts, "registered_policy_write": "denied",
             "projected_report_verified": True, "consumed_retry": "denied_before_source",
+            "bound_cli": True, "shadow_registry": "denied_before_access",
+            "incorrect_database": "denied_before_access" if network else "not_exercised",
             "official_seeds": 0, "real_protected_inputs": 0,
-            "restricted_database": "enrolled_read_and_other_relation_denied" if engine else "not_exercised"}
+            "restricted_database": "enrolled_read_and_other_relation_denied" if network else "not_exercised"}
 
 
 if __name__ == "__main__":

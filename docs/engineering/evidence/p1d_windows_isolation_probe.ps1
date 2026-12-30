@@ -119,6 +119,7 @@ $probe = Join-Path $directory 'worker.py'
 $coordinatorState = Join-Path $directory 'coordinator-state'
 $coordinatorPolicy = Join-Path $directory 'coordinator-policy.json'
 $coordinatorSql = Join-Path $directory 'coordinator-sql.txt'
+$coordinatorDeployment = Join-Path $directory 'coordinator-deployment.json'
 try {
     New-Item -ItemType Directory -Path $vault | Out-Null
     Set-Content -LiteralPath $raw -Value 'restricted-synthetic-sentinel' -Encoding ascii
@@ -140,7 +141,7 @@ try {
         New-Item -ItemType Directory -Path $coordinatorState | Out-Null
         [W10Isolation]::PrepareLowFolder($coordinatorState)
         $policyPin = & $CoordinatorPython -B -m docs.engineering.evidence.p1d_restricted_release_fixture $directory
-        if ($LASTEXITCODE -ne 0 -or $policyPin -notmatch '^[a-f0-9]{64}$') { throw 'Synthetic enrollment failed' }
+        if ($LASTEXITCODE -ne 0 -or $policyPin -notmatch '^[a-f0-9]{64}:[a-f0-9]{64}$') { throw 'Synthetic enrollment failed' }
         $checkout = (Get-Location).ProviderPath
         $site = Join-Path (Split-Path -Parent (Split-Path -Parent $CoordinatorPython)) 'Lib\site-packages'
         $coordinatorArgs = ' --coordinator "{0}" "{1}" "{2}"' -f $checkout, $site, $policyPin
@@ -193,7 +194,7 @@ if option < len(sys.argv):
     [PSCustomObject]$result
     if ($code -ne 0) { exit $code }
 } finally {
-    $files = @($probe, $report, $alias, $sym, $junction, $raw, $coordinatorPolicy, $coordinatorSql)
+    $files = @($probe, $report, $alias, $sym, $junction, $raw, $coordinatorPolicy, $coordinatorSql, $coordinatorDeployment)
     foreach ($file in $files) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }
