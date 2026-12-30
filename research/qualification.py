@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import cast
 
 from backtest.funding import RateSource
@@ -11,6 +12,7 @@ from research.coverage import COVERAGE_SCHEMA, CoverageBuilder, WindowCoverage
 from research.datasets import VerifiedSnapshot
 from research.manifest import canonical_json, digest
 from research.replay import ExecutionProjection
+from research.robustness import BootstrapSpec, Inference, power_for_variance
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,3 +141,33 @@ def reconciled_coverage(
                 or arm["exclusions"] != {}):
             return False
     return True
+
+
+def realized_power_support(
+    planning: dict[str, object], inference: Inference, spec: BootstrapSpec, *, target: float, effect: float,
+) -> tuple[dict[str, float], dict[str, object]]:
+    """Apply development variance to actual supported periods without fitting holdout variance."""
+    required = planning.get("required_periods")
+    evidence: dict[str, object] = {"periods": inference.periods, "required_periods": required}
+    if planning.get("status") != "AVAILABLE":
+        return {}, {**evidence, "status": "INSUFFICIENT", "reason": "development_power_unavailable"}
+    comparisons = planning.get("comparisons")
+    if type(required) is not int or required <= 0 or not isinstance(comparisons, tuple):
+        raise ResearchError("power_basis_integrity")
+    estimates: dict[tuple[str, int], float] = {}
+    for key, length, projection in comparisons:
+        if (key, length) in estimates or key not in spec.family or length not in spec.block_lengths:
+            raise ResearchError("power_basis_integrity")
+        result = power_for_variance(
+            gamma0=projection["gamma0"], variance=projection["variance"], periods=inference.periods,
+            comparisons=len(spec.family), alpha=spec.alpha, target=target, effect=effect,
+        )
+        estimates[key, length] = result.mde
+    if set(estimates) != {(key, length) for key in spec.family for length in spec.block_lengths}:
+        raise ResearchError("power_basis_integrity")
+    mdes = {key: max(estimates[key, length] for length in spec.block_lengths) for key in spec.family}
+    supported = inference.periods >= required and all(isfinite(value) and 0 < value <= effect for value in mdes.values())
+    return mdes, {
+        **evidence, "status": "AVAILABLE" if supported else "INSUFFICIENT",
+        "reason": None if supported else "realized_power_insufficient", "mde_by_hypothesis": mdes,
+    }

@@ -1216,13 +1216,23 @@ class Registry:
                     "scheduled": CONTROL_SCENARIOS * (1 if self._control_pilot(connection, programme_id) else REPLICATIONS),
                     "unfinished": started - completed - invalid, "consumed": last is not None}
 
-    def verified_control_screens(self, programme_id: str, programme_sha256: str) -> tuple[tuple[str, Screen], ...] | None:
+    def verified_control_screens(
+        self, programme_id: str, programme_sha256: str, runtime_sha256: str,
+    ) -> tuple[tuple[str, Screen], ...] | None:
         """Read only a completed, semantically checked official ledger bound to a study pin."""
-        from research.controls import ControlProgramme, Replication, screen
+        from research.controls import (
+            ControlProgramme,
+            OfficialHostEnvelope,
+            Replication,
+            _verify_generators,
+            screen,
+        )
 
         with self._connection() as connection:
             enrolled = connection.execute(
-                "SELECT p.body FROM control_programmes p JOIN control_official_admissions_v1 a ON a.programme_id=p.id"
+                "SELECT p.body, h.body FROM control_programmes p"
+                " JOIN control_official_admissions_v1 a ON a.programme_id=p.id"
+                " JOIN control_host_envelopes_v1 h ON h.programme_id=p.id"
                 " JOIN control_terminals_v1 t ON t.programme_id=p.id WHERE p.id=? AND p.sha=? AND t.state='COMPLETED'",
                 (programme_id, programme_sha256),
             ).fetchone()
@@ -1232,6 +1242,12 @@ class Registry:
             if programme.sha256 != programme_sha256 or programme.programme_id != programme_id:
                 raise ResearchError("registry_integrity")
             self._control_schedule(connection, programme)
+            host = decode(OfficialHostEnvelope, enrolled[1])
+            if host.runtime_sha256 != runtime_sha256:
+                return None
+            if host.generator_proofs != tuple(item.proof_sha256 for item in programme.scenarios):
+                raise ResearchError("control_host_mismatch")
+            _verify_generators(programme)
             values = []
             for scenario in programme.scenarios:
                 records = tuple(Replication(index, None if detected is None else bool(detected))

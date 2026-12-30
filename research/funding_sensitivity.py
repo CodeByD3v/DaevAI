@@ -91,8 +91,10 @@ def reprice_fixed_path(execution: ExecutionProjection, result: BacktestResult) -
             alternative_cash = direction * event.rate * trade.quantity * alternative_price
             booked += baseline_cash
             alternate += alternative_cash
-            if not all(map(isfinite, (booked, alternate))):
+            if not isfinite(booked):
                 raise ResearchError("funding_price_reconciliation")
+            if not isfinite(alternate):
+                raise ResearchError("funding_price_alternative_unavailable")
             deltas[stamp] += baseline_cash - alternative_cash
         raw_gross = direction * (trade.exit_price - trade.entry_price) * trade.quantity
         original_net = raw_gross - trade.fees - booked
@@ -120,14 +122,17 @@ def reprice_fixed_path(execution: ExecutionProjection, result: BacktestResult) -
     for stamp, value in result.equity_curve:
         adjustment += deltas.get(stamp, 0.)
         alternate_equity = value + adjustment
-        if not isfinite(alternate_equity) or alternate_equity <= 0:
+        if not isfinite(value) or value <= 0:
             raise ResearchError("funding_price_reconciliation")
+        if not isfinite(alternate_equity) or alternate_equity <= 0:
+            raise ResearchError("funding_price_alternative_unavailable")
         equity.append((stamp, alternate_equity))
     booked_net = fsum(trade.net_pnl for trade in result.trades)
     net = fsum(nets)
-    if (not _matches(result.equity_curve[-1][1], result.config.initial_equity + booked_net)
-            or not _matches(equity[-1][1], result.config.initial_equity + net)):
+    if not _matches(result.equity_curve[-1][1], result.config.initial_equity + booked_net):
         raise ResearchError("funding_price_reconciliation")
+    if not _matches(equity[-1][1], result.config.initial_equity + net):
+        raise ResearchError("funding_price_alternative_unavailable")
     path = [(trade.symbol, trade.direction, trade.entry_time_ms, trade.exit_time_ms, trade.exit_boundary_ms,
              trade.quantity, trade.entry_price, trade.exit_price, trade.exit_reason, trade.fees) for trade in result.trades]
     guard.check()

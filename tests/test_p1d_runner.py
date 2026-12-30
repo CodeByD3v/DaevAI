@@ -23,6 +23,7 @@ from research.contracts import (
     Span,
     TrialPlan,
 )
+from research.funding_sensitivity import FundingPriceRegistration
 from research.manifest import canonical_json, digest
 from research.registry import Registry
 from research.robustness import (
@@ -36,6 +37,7 @@ from research.runner import (
     Coordinator,
     DevelopmentPowerBasis,
     StudyDesign,
+    StudyQualification,
     _SyntheticSource,
     runtime_identity,
 )
@@ -257,6 +259,7 @@ def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_p
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inference_fault", (
     None, "worker_timeout", "worker_rss_limit", "inference_work_limit", "binding-sensitivity", "funding_coverage",
+    "funding-ledger-integrity", "prior-coverage-ineligible",
 ))
 async def test_synthetic_lifecycle_reproduces_without_source_fallback(
     tmp_path: Path, monkeypatch, inference_fault,
@@ -269,7 +272,8 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
         ReadWindow(family="mark", event=span(0, 34), evidence=span(0, 38)),
         ReadWindow(family="funding", event=span(0, 36), evidence=span(0, 38)),
     )
-    grant = ScopeGrant(grant_id="snapshot", requester="fixture-owner", purpose="synthetic", source=source,
+    grant = ScopeGrant(grant_id="snapshot", requester="fixture-owner", source=source,
+                       purpose="qualified_development" if inference_fault == "prior-coverage-ineligible" else "synthetic",
                        operations=("snapshot",), markets=("AAA",), evaluation=span(0, 34), windows=windows,
                        development_end_ms=38 * W, closed_through_ms=34 * W, valid_until_ms=50 * W)
     active = [ActivePolicy(requester=grant.requester, grants=(grant,), protected=())]
@@ -279,13 +283,21 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
     run_grant = grant.model_copy(update={"grant_id": "replay", "operations": ("plan", "run-development", "verify"),
                                          "snapshots": (snapshot,)})
     active[0] = ActivePolicy(requester=grant.requester, grants=(grant, run_grant), protected=())
+    registered_price = StudyQualification(
+        control_programme_id="unrun-fixture", control_programme_sha256=PIN, max_drawdown=.20,
+        funding_price=FundingPriceRegistration(method="native_mark_close_fixed_path.v1", source_sha256=source.sha256,
+                                              evidence_ref="fixture-price-rule"),
+    )
     design = StudyDesign(runtime_sha256=runtime_identity(), adjudication_ms=37 * W,
-                         profile_id="synthetic", timing_evidence_ref=None, required_features=(),
+                         profile_id="synthetic", required_features=(),
+                         timing_evidence_ref=("fixture-timing" if inference_fault == "prior-coverage-ineligible"
+                                              else None),
                          inference=BootstrapSpec(family=FAMILY, block_lengths=(1, 2) if inference_fault == "binding-sensitivity"
                                                  else (1,), resamples=999,
                                                  alpha=.05, seed=6, plausibility_sha256=PIN),
                          minimum_effect=.001, target_power=.80, max_report_bytes=8 << 20,
-                         power_window=span(34, 44))
+                         power_window=span(34, 44),
+                         qualification=registered_price if inference_fault == "funding-ledger-integrity" else None)
     folds = FoldDesign(mode="expanding", reuse_validation=True, embargo_ms=0, folds=(
         Fold(fold_id="a", train=span(0, 4), validation=span(6, 12)),
         Fold(fold_id="b", train=span(0, 12), validation=span(14, 20)),
@@ -293,7 +305,7 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
     ))
     registration = Registration(
         registration_id="fixture", owner_approval="directive", independent_reviewer="reviewer",
-        hypothesis="engineering-only", registered_ms=0, purpose="synthetic", grant_sha256=run_grant.sha256,
+        hypothesis="engineering-only", registered_ms=0, purpose=grant.purpose, grant_sha256=run_grant.sha256,
         dataset_sha256=snapshot.manifest_sha256, replay_sha256=design.sha256, policy_sha256=active[0].sha256,
         specification_sha256=PIN, endpoint="mean-paired-return", deadline_ms=40 * W,
         candidate_budget=Budget(configurations=2, fits=0, evaluations=54),
@@ -340,6 +352,17 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
         assert isinstance(semantic, dict) and semantic["status"] == "INSUFFICIENT"
         assert isinstance(artifacts, dict) and "financial.json" not in artifacts
         return
+    if inference_fault == "funding-ledger-integrity":
+        def inconsistent_funding(*args, **kwargs):
+            raise ResearchError("funding_price_reconciliation")
+
+        monkeypatch.setattr("research.runner.reprice_fixed_path", inconsistent_funding)
+        with pytest.raises(ResearchError, match="funding_price_reconciliation"):
+            coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
+        assert registry.trials("fixture")[-1].state == "ERROR"
+        assert registry.trials("fixture")[-1].reason == "funding_price_reconciliation"
+        assert not (tmp_path / "run0").exists()
+        return
     if inference_fault == "binding-sensitivity":
         primary = tuple(Comparison(id_, .02, .001, .006, .001, .025) for id_ in FAMILY)
         alternate = (replace(primary[0], adjusted_p=.5), *primary[1:])
@@ -355,7 +378,7 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
         assert qualification["gates"]["sensitivity"] is False
         assert coordinator.verify("fixture", run.run_id)["projection_sha256"] == run.projection_sha256
         return
-    if inference_fault:
+    if inference_fault in ("worker_timeout", "worker_rss_limit", "inference_work_limit"):
         def fail_inference(*args, **kwargs):
             raise ResearchError(inference_fault)
 
@@ -388,7 +411,9 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
     with monkeypatch.context() as patch:
         patch.setattr("research.runner.plan_power", plan_power)
         power = coordinator._development_power(later_study, later_design, later_lease)
-        assert power == {"status": "INSUFFICIENT", "reason": "insufficient_blocks", "basis_sha256": basis.sha256}
+        reason = ("development_power_coverage_unverified" if inference_fault == "prior-coverage-ineligible"
+                  else "insufficient_blocks")
+        assert power == {"status": "INSUFFICIENT", "reason": reason, "basis_sha256": basis.sha256}
         after_registration = basis.model_copy(update={"reviewed_ms": 40 * W})
         patch.setattr("research.runner.verify", lambda *args, **kwargs: pytest.fail("Late evidence opened a report"))
         with pytest.raises(ResearchError, match="invalid_power_basis"):

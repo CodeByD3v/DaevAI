@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, replace
 from fractions import Fraction
 from hashlib import sha256
@@ -731,6 +732,14 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
     with pytest.raises(ResearchError, match="control_host_mismatch"):
         registry.finish_controls(plan.programme_id)
     assert registry.control_progress(plan.programme_id)["started"] == 0
+    stale = Registry(tmp_path / "isolated-stale-screen.sqlite", max_bytes=3 << 30)
+    with closing(sqlite3.connect(registry.path)) as original, closing(sqlite3.connect(stale.path)) as copied:
+        original.backup(copied)
+        # Exercise the read guard on a deliberately forged terminal in a
+        # disposable copy. There are still no attempts or result records.
+        copied.execute("INSERT INTO control_terminals_v1 VALUES (?, 'COMPLETED', 0, NULL)", (plan.programme_id,))
+        copied.commit()
+    assert stale.verified_control_screens(plan.programme_id, plan.sha256, "f" * 64) is None
     registry.interrupt_controls(plan.programme_id)
     assert registry.control_progress(plan.programme_id)["state"] == "INTERRUPTED"
 

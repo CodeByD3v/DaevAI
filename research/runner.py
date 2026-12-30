@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import re
 import sys
@@ -74,6 +75,7 @@ from research.qualification import (
     FoldCoverage,
     acquisition_coverage,
     historical_coverage,
+    realized_power_support,
     reconciled_coverage,
 )
 from research.registry import Registry
@@ -121,7 +123,7 @@ def runtime_identity() -> str:
     parts = {name: version(name) for name in ("numpy", "pydantic", "sqlalchemy", "asyncpg")}
     root = Path(__file__).resolve().parents[1]
     source = {}
-    for folder in ("research", "features", "backtest", "strategy"):
+    for folder in ("research", "features", "backtest", "strategy", "risk", "shared"):
         for file in (root / folder).glob("*.py"):
             source[f"{folder}/{file.name}"] = digest(file.read_bytes())
     return digest(canonical_json({"interpreter": sys.version, "requirements": parts, "source": source}))
@@ -303,7 +305,7 @@ class Coordinator:
     def _controls(self, design: StudyDesign) -> dict[str, object]:
         registered = design.qualification
         screens = None if registered is None else self.registry.verified_control_screens(
-            registered.control_programme_id, registered.control_programme_sha256,
+            registered.control_programme_id, registered.control_programme_sha256, design.runtime_sha256,
         )
         if screens is None:
             return {"status": "INSUFFICIENT", "reason": "official_controls_incomplete"}
@@ -319,7 +321,7 @@ class Coordinator:
         cutoff = min(record.registered_ms, lease.grant.development_end_ms, window.start)
         if freeze is not None:
             cutoff = min(cutoff, freeze.frozen_ms)
-            if window.start != freeze.evaluation.start:
+            if window != freeze.evaluation or window.end > record.deadline_ms or record.folds is None:
                 raise ResearchError("invalid_power_basis")
         if (basis.registration_id == record.registration_id or basis.reviewed_ms > cutoff
                 or basis.plausibility_sha256 != design.inference.plausibility_sha256):
@@ -357,6 +359,32 @@ class Coordinator:
                 <= published <= basis.reviewed_ms):
             raise ResearchError("invalid_power_basis")
         prior_lease.recheck()
+        if prior.purpose == "qualified_development":
+            inventory = manifest.get("artifacts")
+            entry = inventory.get("qualification.json") if isinstance(inventory, dict) else None
+            if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
+                return {"status": "INSUFFICIENT", "reason": "development_power_coverage_unverified",
+                        "basis_sha256": basis.sha256}
+            payload = read_verified_artifact(
+                self.root / path, manifest, "qualification.json",
+                expected_sha256=entry["sha256"], max_bytes=REGISTRATION_BYTES,
+            )
+            try:
+                qualification = json.loads(payload)
+            except (UnicodeError, ValueError):
+                raise ResearchError("report_integrity") from None
+            gates = qualification.get("gates") if isinstance(qualification, dict) else None
+            audits = qualification.get("historical_coverage") if isinstance(qualification, dict) else None
+            if (not isinstance(gates, dict) or gates.get("coverage") is not True or not isinstance(audits, list)
+                    or len(audits) != len(prior.folds.folds)
+                    or any(not isinstance(audit, dict) or audit.get("fold_id") != fold.fold_id
+                           or audit.get("acquisition_id") != snapshot.get("acquisition_id")
+                           or audit.get("content_id") != snapshot.get("content_id")
+                           or audit.get("exclusions") != {}
+                           for audit, fold in zip(audits, prior.folds.folds, strict=True))):
+                return {"status": "INSUFFICIENT", "reason": "development_power_coverage_unverified",
+                        "basis_sha256": basis.sha256}
+            prior_lease.recheck()
         raw = read_verified_artifact(self.root / path, manifest, "paired-returns.json",
                                      expected_sha256=basis.paired_returns_sha256, max_bytes=REGISTRATION_BYTES)
         try:
@@ -379,8 +407,15 @@ class Coordinator:
             if error.reason not in ("insufficient_blocks", "invalid_power_basis"):
                 raise
             return {"status": "INSUFFICIENT", "reason": error.reason, "basis_sha256": basis.sha256}
-        return {**asdict(result), "status": "AVAILABLE" if result.meets_deadline else "INSUFFICIENT",
-                "basis_sha256": basis.sha256}
+        evidence: dict[str, object] = {**asdict(result), "basis_sha256": basis.sha256}
+        if freeze is not None:
+            assert record.folds is not None
+            scheduled = sum((fold.validation.end - fold.validation.start) // BAR_MS for fold in record.folds.folds)
+            usable = int(scheduled * design.retention_assumption)
+            evidence.update(scheduled_validation_periods=scheduled, planned_usable_periods=usable)
+            if usable < result.required_periods:
+                return {**evidence, "status": "INSUFFICIENT", "reason": "registered_folds_underpowered"}
+        return {**evidence, "status": "AVAILABLE" if result.meets_deadline else "INSUFFICIENT"}
 
     def plan(self, registration_id: str) -> FoldPlan:
         record, grant = self._registration(registration_id)
@@ -659,7 +694,7 @@ def _run_study(
                         adjusted = reprice_fixed_path(execution, result)
                     except ResearchError as error:
                         if error.reason not in (
-                            "funding_price_mode_unsupported", "funding_price_reconciliation",
+                            "funding_price_mode_unsupported", "funding_price_alternative_unavailable",
                             "funding_price_rate_unqualified", "funding_price_input_unavailable",
                         ):
                             raise
@@ -690,19 +725,19 @@ def _run_study(
     inference: object
     sensitivity: dict[str, object]
     checks: tuple[QualificationCheck, ...] = ()
+    realized_power: dict[str, object] = {"status": "INSUFFICIENT", "reason": "realized_inference_unavailable"}
     try:
         inferred = infer(portfolio, design.inference)
         blocked = binding_sensitivity_failures(inferred, design.inference)
         inference = asdict(inferred)
         sensitivity = {"status": "INSUFFICIENT" if blocked else "AVAILABLE", "failed_hypotheses": blocked}
-        comparisons = power.get("comparisons")
-        if isinstance(comparisons, tuple):
-            mdes = {key: max(value["mde"] for candidate, _, value in comparisons if candidate == key)
-                    for key in design.inference.family if any(candidate == key for candidate, _, _ in comparisons)}
-            if set(mdes) == set(design.inference.family):
-                checks = tuple(QualificationCheck(row.hypothesis_id, row.estimate, row.adjusted_p, row.lower, row.upper,
-                                                  design.minimum_effect, mdes[row.hypothesis_id])
-                               for row in inferred.lengths[0].comparisons)
+        mdes, realized_power = realized_power_support(
+            power, inferred, design.inference, target=design.target_power, effect=design.minimum_effect,
+        )
+        if mdes:
+            checks = tuple(QualificationCheck(row.hypothesis_id, row.estimate, row.adjusted_p, row.lower, row.upper,
+                                              design.minimum_effect, mdes[row.hypothesis_id])
+                           for row in inferred.lengths[0].comparisons)
     except ResearchError as error:
         if error.reason not in _INFERENCE_UNSUPPORTED:
             raise
@@ -746,7 +781,7 @@ def _run_study(
         synthetic=snapshot.manifest.source.venue == "synthetic", frozen=freeze is not None,
         approval_sha256=None if freeze is None else freeze.sha256,
         coverage=reconciled_coverage(coverage_evidence, financial), controls=controls["status"] == "AVAILABLE",
-        power=power["status"] == "AVAILABLE",
+        power=realized_power["status"] == "AVAILABLE",
         risk_veto=risk is not None and max(highest_drawdown, *alternate_drawdowns, 0.) > risk.max_drawdown,
         sensitivity=sensitivity["status"] == "AVAILABLE" and (not estimates or alternate_supported),
     )
@@ -758,6 +793,7 @@ def _run_study(
         "sensitivity.json": {"blocks": sensitivity, "funding_price": funding_sensitivity},
         "qualification.json": {"gates": asdict(gates), "checks": [asdict(check) for check in checks],
                                "controls": controls, "binding_candidate_max_drawdown": highest_drawdown,
+                               "realized_power": realized_power,
                                "alternative_candidate_max_drawdown": max(alternate_drawdowns, default=None),
                                "historical_coverage": [asdict(item) for item in coverage_evidence]},
         "folds.json": plan.model_dump(mode="json"),
