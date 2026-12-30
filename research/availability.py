@@ -51,7 +51,10 @@ class AvailabilityIndex:
             self._db.execute("PRAGMA journal_mode=OFF")
             self._db.execute("PRAGMA temp_store=MEMORY")
             page_size, = self._db.execute("PRAGMA page_size").fetchone()
-            self._db.execute(f"PRAGMA max_page_count={_INDEX_BYTES // page_size}")
+            limit = _INDEX_BYTES if snapshot.index_bytes is None else min(_INDEX_BYTES, snapshot.index_bytes)
+            if limit < 2 * page_size:
+                raise ResearchError("availability_index_limit")
+            self._db.execute(f"PRAGMA max_page_count={limit // page_size}")
             self._db.execute("CREATE TABLE positions (market TEXT, family TEXT, available INTEGER, record TEXT,"
                              " event INTEGER, shard INTEGER, offset INTEGER,"
                              " PRIMARY KEY(market,family,available,record,event,shard,offset)) WITHOUT ROWID")

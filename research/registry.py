@@ -282,6 +282,10 @@ CREATE TABLE IF NOT EXISTS report_publications_v1 (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS active_report_destination_v1
  ON report_publications_v1(root_id, destination COLLATE NOCASE) WHERE state != 'CLEANED';
+CREATE TABLE IF NOT EXISTS report_workspace_reservations_v1 (
+    run_id TEXT PRIMARY KEY REFERENCES report_publications_v1(run_id),
+    bytes INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS report_workspaces_v1 (
     run_id TEXT PRIMARY KEY REFERENCES report_publications_v1(run_id),
     identity TEXT NOT NULL
@@ -302,6 +306,7 @@ class ReportTarget:
     destination: str
     quota_bytes: int
     max_bytes: int
+    needs_workspace: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +319,7 @@ class ReportStage:
     projection: str | None
     manifest_sha: str | None
     work_identity: str | None
+    work_bytes: int
 
 
 class Registry:
@@ -721,8 +727,10 @@ class Registry:
     @staticmethod
     def _report_usage(connection: sqlite3.Connection, root_id: str) -> int:
         (used,) = connection.execute(
-            "SELECT COALESCE(SUM(CASE WHEN state='RELEASED' THEN actual_bytes ELSE reserved_bytes END),0)"
-            " FROM report_publications_v1 WHERE root_id=? AND state!='CLEANED'", (root_id,),
+            "SELECT COALESCE(SUM(CASE WHEN r.state='RELEASED' THEN r.actual_bytes"
+            " ELSE r.reserved_bytes+COALESCE(w.bytes,0) END),0)"
+            " FROM report_publications_v1 r LEFT JOIN report_workspace_reservations_v1 w ON w.run_id=r.run_id"
+            " WHERE r.root_id=? AND r.state!='CLEANED'", (root_id,),
         ).fetchone()
         return int(used)
 
@@ -733,8 +741,10 @@ class Registry:
             raise ResearchError("scope_denied")
         retained = sum(size for _, size in self._snapshot_usage(connection, target.root_id))
         retained += self._audit_bytes(connection, target.root_id) + self._report_usage(connection, target.root_id)
-        available = min(target.max_bytes, target.quota_bytes - retained)
-        if available <= 0:
+        remaining = target.quota_bytes - retained
+        available = min(target.max_bytes, remaining)
+        work_bytes = remaining - available if target.needs_workspace else 0
+        if available <= 0 or target.needs_workspace and work_bytes <= 8192:
             raise ResearchError("report_quota")
         if (connection.execute("SELECT 1 FROM acquisitions WHERE root_id=? AND destination=? COLLATE NOCASE",
                                (target.root_id, target.destination)).fetchone()
@@ -750,6 +760,8 @@ class Registry:
             (run_id, record.registration_id, target.requester, target.grant_sha, target.root_id, target.root_identity,
              target.destination, uuid4().hex, available),
         )
+        if target.needs_workspace:
+            connection.execute("INSERT INTO report_workspace_reservations_v1 VALUES (?, ?)", (run_id, work_bytes))
 
     def report_stage(
         self, run_id: str, registration_id: str, lease: ReadLease, root_id: str, root_identity: str,
@@ -758,8 +770,9 @@ class Registry:
         with self._connection() as connection:
             row = connection.execute(
                 "SELECT registration_id, requester, grant_sha, root_id, root_identity, destination, stage_token,"
-                " state, stage_identity, reserved_bytes, projection, manifest_sha, w.identity"
+                " state, stage_identity, reserved_bytes, projection, manifest_sha, w.identity, COALESCE(q.bytes,0)"
                 " FROM report_publications_v1 r LEFT JOIN report_workspaces_v1 w ON w.run_id=r.run_id"
+                " LEFT JOIN report_workspace_reservations_v1 q ON q.run_id=r.run_id"
                 " WHERE r.run_id=?", (run_id,),
             ).fetchone()
         if row is None:

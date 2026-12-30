@@ -210,7 +210,7 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
         assert bool(list(tmp_path.glob(".research-run-*"))) == (fault != "hard-report-generation")
         assert bool(list(tmp_path.glob(".research-work-*"))) == (fault == "hard-report-generation")
         with registry._connection() as connection:
-            assert Registry._report_usage(connection, "owner-root") == 64 << 10
+            assert Registry._report_usage(connection, "owner-root") == 1 << 30
         monkeypatch.setattr(coordinator, "_source", lambda *_: pytest.fail("reopened a consumed source"))
         for _ in range(2):
             assert coordinator.recover_report(record.registration_id, freeze.freeze_id) == "INTERRUPTED"
@@ -595,7 +595,7 @@ coordinator.recover_trial("fixture", "trial0")
         private, = tmp_path.glob(".research-run-*")
         assert not (private / "run-manifest.json").exists() and (private / "decision.json").exists()
         with registry._connection() as connection:
-            assert Registry._report_usage(connection, "owner-root") == design.max_report_bytes
+            assert Registry._report_usage(connection, "owner-root") > design.max_report_bytes
         with monkeypatch.context() as patch:
             patch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("recovery opened input"))
             for _ in range(2):

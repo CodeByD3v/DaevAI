@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from itertools import pairwise
+from itertools import groupby, pairwise
 from math import isfinite
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -26,6 +26,10 @@ from research.contracts import (
     Span,
     Stamp,
 )
+from research.revisions import RevisionChain
+
+if TYPE_CHECKING:
+    from research.datasets import SourceRow
 
 Partition = Literal["train", "calibration", "validation"]
 
@@ -107,7 +111,7 @@ def arm_candles(markets: int, periods: int, *, warmup: int, padding: int, mark: 
     return rows
 
 
-def plan_folds(registration: Registration, metadata: PlanningScope) -> FoldPlan:
+def plan_folds(registration: Registration, metadata: PlanningScope, *, fit: bool = False) -> FoldPlan:
     try:
         record = Registration.model_validate(registration)
         scope = PlanningScope.model_validate(metadata)
@@ -147,6 +151,15 @@ def plan_folds(registration: Registration, metadata: PlanningScope) -> FoldPlan:
             elif not scope.evaluation.contains(phase):
                 raise ResearchError("scope_denied")
             _check_window(scope, "trade", phase, phase.end + design.decision_lag_ms + 1, BAR_MS)
+            if fit and partition != "validation":
+                warm = phase.start - design.warmup_periods * BAR_MS
+                funding = phase.start - design.funding_padding_ms
+                if min(warm, funding) < 0:
+                    raise ResearchError("scope_denied")
+                _check_window(scope, "trade", Span(start=warm, end=phase.end),
+                              phase.end + design.decision_lag_ms + 1, BAR_MS)
+                _check_window(scope, "funding", Span(start=funding, end=phase.end + 1),
+                              phase.end + design.decision_lag_ms + 1)
             if any(window.family == "labels" for window in scope.windows):
                 cutoff = scope.adjudication_ms if partition == "validation" else None
                 _check_window(scope, "labels", phase, (cutoff if cutoff is not None else phase.end) + 1)
@@ -228,10 +241,7 @@ def _label_reason(
     return None
 
 
-def admit_labels(plan: FoldPlan, indexed_labels: Iterable[IndexedLabel]) -> Iterator[Membership]:
-    """Emit membership one label at a time; only admitted values may feed fits."""
-    current: tuple[int, str, str] | None = None
-    allowed = frozenset(plan.scope.markets)
+def _historical_embargo(plan: FoldPlan) -> dict[str, tuple[Span, ...]]:
     embargo: dict[str, tuple[Span, ...]] = {}
     previous: list[Span] = []
     for fold in plan.folds:
@@ -240,15 +250,82 @@ def admit_labels(plan: FoldPlan, indexed_labels: Iterable[IndexedLabel]) -> Iter
             previous.append(fold.validation)
         if plan.design.embargo_ms:
             previous.append(Span(start=fold.validation.end, end=fold.validation.end + plan.design.embargo_ms))
+    return embargo
+
+
+def _guard_label_key(plan: FoldPlan, allowed: frozenset[str], decision_ms: int, symbol: str) -> None:
+    if (symbol not in allowed or decision_ms % BAR_MS != plan.design.decision_lag_ms
+            or not plan.scope.evaluation.start <= decision_ms < plan.scope.evaluation.end
+            or any(item.start <= decision_ms < item.end for item in plan.scope.protected)):
+        raise ResearchError("label_outside_scope")
+
+
+def _indexed(row: SourceRow) -> IndexedLabel:
+    return IndexedLabel.model_validate({
+        "label_id": row.record_id, "symbol": row.symbol, "decision_ms": row.event_ms,
+        "execution_ms": row.payload[0], "endpoint_ms": row.payload[1], "available_ms": row.available_ms,
+        "outcome": row.payload[2], "net_r": None if row.payload[3] is None else float(str(row.payload[3])),
+    })
+
+
+def admit_retained_labels(plan: FoldPlan, source: Iterable[SourceRow]) -> Iterator[Membership]:
+    """Resolve one eligible source revision per decision and partition as of its cutoff."""
+    allowed = frozenset(plan.scope.markets)
+    embargo = _historical_embargo(plan)
+    current: tuple[int, str] | None = None
+    count = 0
+    for (decision_ms, symbol), versions in groupby(
+        (row for row in source if row.family == "labels"), key=lambda row: (row.event_ms, row.symbol),
+    ):
+        _guard_label_key(plan, allowed, decision_ms, symbol)
+        if current is not None and (decision_ms, symbol) <= current:
+            raise ResearchError("label_order")
+        current = decision_ms, symbol
+        selections = []
+        for fold in plan.folds:
+            for partition, phase in partitions(fold):
+                if phase.start <= decision_ms < phase.end:
+                    cutoff = plan.scope.adjudication_ms if partition == "validation" else None
+                    selections.append((fold.fold_id, partition, phase,
+                                       phase.end if cutoff is None else cutoff, RevisionChain()))
+        first = None
+        for version in versions:
+            count += 1
+            if count > MAX_RECORDS:
+                raise ResearchError("label_row_limit")
+            if first is None:
+                first = version
+            for _, _, _, cutoff, chain in selections:
+                chain.add(version, cutoff)
+        assert first is not None
+        for fold_id, partition, phase, cutoff, chain in selections:
+            try:
+                selected = chain.select()
+            except ResearchError as error:
+                if error.reason != "execution_conflict":
+                    raise
+                yield Membership(fold_id=fold_id, partition=partition, label=_indexed(first),
+                                 reason="label_conflicting_versions")
+                continue
+            row = _indexed(selected or first)
+            reason = _label_reason(row, phase, cutoff, embargo[fold_id] if partition != "validation" else (),
+                                   timeout_negative=plan.design.timeout_negative)
+            if selected is None and reason is None:
+                reason = "label_unavailable_at_cutoff"
+            yield Membership(fold_id=fold_id, partition=partition, label=row, reason=reason)
+
+
+def admit_labels(plan: FoldPlan, indexed_labels: Iterable[IndexedLabel]) -> Iterator[Membership]:
+    """Emit membership one label at a time; only admitted values may feed fits."""
+    current: tuple[int, str, str] | None = None
+    allowed = frozenset(plan.scope.markets)
+    embargo = _historical_embargo(plan)
     for count, label in enumerate(indexed_labels, 1):
         if count > MAX_RECORDS:
             raise ResearchError("label_row_limit")
         row = IndexedLabel.model_validate(label)
         key = row.decision_ms, row.symbol, row.label_id
-        if (row.symbol not in allowed or row.decision_ms % BAR_MS != plan.design.decision_lag_ms
-                or not plan.scope.evaluation.start <= row.decision_ms < plan.scope.evaluation.end
-                or any(item.start <= row.decision_ms < item.end for item in plan.scope.protected)):
-            raise ResearchError("label_outside_scope")
+        _guard_label_key(plan, allowed, row.decision_ms, row.symbol)
         if current is not None and key <= current:
             raise ResearchError("label_order")
         current = key

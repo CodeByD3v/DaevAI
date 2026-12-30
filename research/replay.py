@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import groupby
 from math import isfinite
@@ -81,7 +81,7 @@ def snapshot_decisions(
     snapshot: VerifiedSnapshot, trading: Span, *, warmup_start_ms: int, funding_start_ms: int,
     profile: FeatureProfile, private_root: Path, parameters: Parameters = DEFAULT_PARAMETERS,
     expected_manifest: str | None = None,
-) -> Iterator[SealedDecisionInput]:
+) -> Generator[SealedDecisionInput, None, None]:
     manifest, lease = snapshot.manifest, snapshot.lease
     lease.require_payload()
     if not manifest.evaluation.contains(trading) or not 0 <= warmup_start_ms <= trading.start:

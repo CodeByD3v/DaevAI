@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import asdict, dataclass
 from importlib.metadata import version
+from itertools import tee
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -38,6 +39,7 @@ from research.contracts import (
     REGISTRATION_BYTES,
     ActivePolicy,
     Contract,
+    Fold,
     Freeze,
     Hash,
     Identifier,
@@ -63,9 +65,9 @@ from research.datasets import (
 from research.deployment import check_deployment
 from research.folds import (
     FoldPlan,
-    IndexedLabel,
+    Membership,
     PlanningScope,
-    admit_labels,
+    admit_retained_labels,
     plan_folds,
 )
 from research.funding_sensitivity import (
@@ -118,6 +120,13 @@ from research.robustness import (
     aligned_differences,
     infer,
     plan_power,
+)
+from research.study_fit import (
+    CandidateRegistration,
+    FittedCandidate,
+    bind_fit,
+    candidate_code_identity,
+    fit_phase,
 )
 from shared.models import Direction
 from strategy.base import TradeIntent
@@ -185,6 +194,7 @@ class StudyDesign(Contract):
     retention_assumption: Annotated[float, Field(gt=0, le=1)] = 1.0
     max_report_bytes: Annotated[int, Field(gt=0)]
     trade_diagnostics: bool = False
+    candidate: CandidateRegistration | None = None
     initial_equity: Annotated[float, Field(gt=0)] = 10_000.0
     risk_per_trade: Annotated[float, Field(gt=0, le=.5)] = .01
     leverage: Annotated[float, Field(ge=1)] = 3.0
@@ -199,6 +209,8 @@ class StudyDesign(Contract):
             fields.pop("qualification", None)
         if not self.trade_diagnostics:
             fields.pop("trade_diagnostics", None)
+        if self.candidate is None:
+            fields.pop("candidate", None)
         return fields
 
 
@@ -312,12 +324,19 @@ class Coordinator:
         return design
 
     def _plan(self, record: Registration, lease: ReadLease, design: StudyDesign) -> FoldPlan:
+        candidate = design.candidate
+        if candidate is not None and (
+            record.purpose != "synthetic" or lease.grant.source.venue != "synthetic"
+            or lease.operation == "evaluate-frozen" or candidate.source_sha256 != candidate_code_identity()
+            or not any(window.family == "labels" for window in lease.windows)
+        ):
+            raise ResearchError("candidate_fit_unapproved")
         return plan_folds(record, PlanningScope(evaluation=lease.plan.evaluation, windows=lease.windows,
                                                 markets=lease.plan.markets, timeframe=lease.plan.timeframe,
                                                 development_end_ms=lease.grant.development_end_ms,
                                                 frozen=lease.operation == "evaluate-frozen",
                                                 protected=self.active_policy().protected,
-                                                adjudication_ms=design.adjudication_ms))
+                                                adjudication_ms=design.adjudication_ms), fit=candidate is not None)
 
     def _controls(self, design: StudyDesign) -> dict[str, object]:
         registered = design.qualification
@@ -461,19 +480,21 @@ class Coordinator:
         if path.parent != self.root or not _OUT.fullmatch(path.name) or os.path.lexists(path):
             raise ResearchError("invalid_report_output")
 
-    def _report_target(self, lease: ReadLease, out: Path, max_bytes: int) -> ReportTarget:
+    def _report_target(
+        self, lease: ReadLease, out: Path, max_bytes: int, *, needs_workspace: bool = True,
+    ) -> ReportTarget:
         lease.recheck()
         self._output(out)
         return ReportTarget(lease.grant.requester, lease.grant.sha256, self.store.root_id, report_identity(self.root),
-                            out.name, self.store.quota_bytes, max_bytes)
+                            out.name, self.store.quota_bytes, max_bytes, needs_workspace)
 
     def _report_stage(self, lease: ReadLease, registration_id: str, run_id: str) -> ReportStage | None:
         return self.registry.report_stage(run_id, registration_id, lease, self.store.root_id, report_identity(self.root))
 
     @contextmanager
-    def _report_workspace(self, lease: ReadLease, registration_id: str, run_id: str) -> Iterator[Path]:
+    def _report_workspace(self, lease: ReadLease, registration_id: str, run_id: str) -> Iterator[tuple[Path, int]]:
         state = self._report_stage(lease, registration_id, run_id)
-        if state is None or state.state != "RESERVED" or state.work_identity is not None:
+        if state is None or state.state != "RESERVED" or state.work_identity is not None or state.work_bytes <= 0:
             raise ResearchError("report_integrity")
         path = work_path(self.root, state.token)
         try:
@@ -483,7 +504,7 @@ class Coordinator:
         key = report_identity(path)
         self.registry.bind_report_work(run_id, key)
         try:
-            yield path
+            yield path, state.work_bytes
         finally:
             reclaim_work(path, key)
 
@@ -534,7 +555,8 @@ class Coordinator:
         if plan.design.liquidation_source == "trade" and any(item.family == "mark" for item in lease.windows):
             raise ResearchError("trade_projection_has_mark_input")
         trial = self.registry.trial(registration_id, trial_id)
-        if trial.kind != "candidate" or trial.units.evaluations != 9 * len(plan.folds) or trial.units.fits != 0:
+        fits = 0 if spec.candidate is None else sum(1 + int(fold.calibration is not None) for fold in plan.folds)
+        if trial.kind != "candidate" or trial.units.evaluations != 9 * len(plan.folds) or trial.units.fits != fits:
             raise ResearchError("trial_work_mismatch")
         with self.registry.replay_worker():
             return self._run_development(record, trial, lease, reference, plan, spec, out)
@@ -547,8 +569,8 @@ class Coordinator:
         attempt = self.registry.reserve(trial, report=self._report_target(lease, out, spec.max_report_bytes))
         try:
             power = self._development_power(record, spec, lease)
-            with (self._report_workspace(lease, registration_id, attempt) as private,
-                  self.store.open_snapshot(lease, reference, private_root=private) as snapshot):
+            with (self._report_workspace(lease, registration_id, attempt) as (private, work_bytes),
+                  self.store.open_snapshot(lease, reference, private_root=private, work_bytes=work_bytes) as snapshot):
                 outputs = _study_outputs(snapshot, plan, spec, private, power=power, controls=self._controls(spec))
             self.registry.expose(attempt)
             decision = outputs["decision.json"]
@@ -590,7 +612,7 @@ class Coordinator:
             if freeze.release_sha256 == _REPLAY_RELEASE:
                 return asyncio.run(self._evaluate_frozen_replay(record, freeze, lease, out))
             run_id = freeze.freeze_id
-            target = self._report_target(lease, out, min(64 << 10, self.store.quota_bytes))
+            target = self._report_target(lease, out, min(64 << 10, self.store.quota_bytes), needs_workspace=False)
             with self.registry.frozen_access(lease, freeze, report=target) as enrolled:
                 enrolled.require_payload()
                 enrolled.track_source(InputTracker(complete=True))
@@ -633,9 +655,9 @@ class Coordinator:
         controls = self._controls(spec)
         target = self._report_target(lease, out, min(64 << 10, spec.max_report_bytes))
         with (self.registry.frozen_access(lease, freeze, report=target) as enrolled,
-              self._report_workspace(lease, record.registration_id, freeze.freeze_id) as private):
+              self._report_workspace(lease, record.registration_id, freeze.freeze_id) as (private, work_bytes)):
             async with self.store.capture_frozen(
-                enrolled, self._source(enrolled), record.dataset_sha256, private_root=private,
+                enrolled, self._source(enrolled), record.dataset_sha256, private_root=private, work_bytes=work_bytes,
             ) as snapshot:
                 outputs = _study_outputs(snapshot, plan, spec, private, power=power, controls=controls, freeze=freeze)
                 reference = snapshot.manifest.reference
@@ -721,24 +743,53 @@ class Coordinator:
                       expected_manifest=manifest_sha)
 
 
-def _orders(records: tuple[DecisionRecord, ...], name: str) -> Iterator[tuple[int, str, TradeIntent]]:
+def _orders(
+    records: tuple[DecisionRecord, ...], name: str, fitted: FittedCandidate | None = None,
+) -> Iterator[tuple[int, str, TradeIntent]]:
     for row in records:
         if row.intent is None:
             continue
-        if name == "candidate" and (row.cutoff_ms // BAR_MS) % 2:
-            continue
+        if name == "candidate":
+            parity = 0 if fitted is None else fitted.selection_parity
+            if (row.cutoff_ms // BAR_MS) % 2 != parity or fitted is not None and not fitted.enabled:
+                continue
         yield row.release_ms, row.symbol, row.intent
 
 
-def _labels(snapshot: VerifiedSnapshot) -> Iterator[IndexedLabel]:
-    for item in snapshot.rows():
-        if item.family != "labels":
-            continue
-        yield IndexedLabel.model_validate({
-            "label_id": item.record_id, "symbol": item.symbol, "decision_ms": item.event_ms,
-            "execution_ms": item.payload[0], "endpoint_ms": item.payload[1], "available_ms": item.available_ms,
-            "outcome": item.payload[2], "net_r": None if item.payload[3] is None else float(str(item.payload[3])),
-        })
+def _study_membership(
+    snapshot: VerifiedSnapshot, plan: FoldPlan, limit: int,
+) -> tuple[Membership, ...]:
+    rows = []
+    remaining = limit
+    if any(window.family == "labels" for window in snapshot.manifest.windows):
+        with closing(snapshot.rows()) as stream:
+            for membership in admit_retained_labels(plan, stream):
+                remaining -= len(membership.canonical_bytes) + 1
+                if remaining < 0:
+                    raise ResearchError("report_size_limit")
+                rows.append(membership)
+    return tuple(rows)
+
+
+def _fit_registered(
+    candidate: CandidateRegistration, snapshot: VerifiedSnapshot, plan: FoldPlan, fold: Fold,
+    membership: tuple[Membership, ...], profile: FeatureProfile, design: StudyDesign, private: Path,
+) -> FittedCandidate:
+    def phase_fit(span: Span, partition: str):
+        warm = span.start - plan.design.warmup_periods * BAR_MS
+        funding = span.start - plan.design.funding_padding_ms
+        labels = (item.label for item in membership if item.fold_id == fold.fold_id and item.partition == partition
+                  and item.reason is None)
+        if warm + BAR_MS + profile.decision_lag_ms >= span.end:
+            return fit_phase((), labels, span)
+        with closing(snapshot_decisions(snapshot, span, warmup_start_ms=warm, funding_start_ms=funding,
+                                        profile=profile, private_root=private,
+                                        expected_manifest=design.feature_manifest_sha256)) as stream:
+            return fit_phase(stream, labels, span)
+
+    training = phase_fit(fold.train, "train")
+    calibration = None if fold.calibration is None else phase_fit(fold.calibration, "calibration")
+    return bind_fit(candidate, training, calibration)
 
 
 def _study_outputs(
@@ -768,6 +819,8 @@ def _run_study(
                             initial_equity=design.initial_equity, leverage=design.leverage,
                             max_positions=design.max_positions, risk_per_trade=design.risk_per_trade)
     embedded_audit = acquisition_coverage(snapshot)
+    membership = _study_membership(snapshot, plan, design.max_report_bytes)
+    fit_evidence: list[dict[str, object]] = []
     coverage_evidence: list[FoldCoverage] = []
     replay_denial: str | None = None
     portfolio: list[PairedFold] = []
@@ -824,8 +877,26 @@ def _run_study(
                                       profile=profile, private_root=private,
                                       expected_manifest=design.feature_manifest_sha256)
 
-        cohort = tuple(decisions(sealed(), _FixturePolicy(), span))
-        ema = tuple(decisions(sealed(), EmaReference(), span))
+        fitted = None
+        if design.candidate is None:
+            cohort = tuple(decisions(sealed(), _FixturePolicy(), span))
+            ema = tuple(decisions(sealed(), EmaReference(), span))
+        else:
+            try:
+                fitted = _fit_registered(design.candidate, snapshot, plan, fold, membership, profile, design, private)
+            except ResearchError as error:
+                if error.reason != "insufficient_candidate_fit":
+                    raise
+                fit_evidence.append({"fold_id": fold.fold_id, "status": "INSUFFICIENT", "reason": error.reason})
+                replay_denial = error.reason
+                continue
+            fit_evidence.append({"fold_id": fold.fold_id, "status": "AVAILABLE",
+                                 "state_sha256": fitted.commitment, **asdict(fitted)})
+            left, right = tee(sealed())
+            paired = list(zip(decisions(left, _FixturePolicy(), span), decisions(right, EmaReference(), span),
+                              strict=True))
+            cohort = tuple(candidate for candidate, _ in paired)
+            ema = tuple(control for _, control in paired)
         decisions_log.append({"fold_id": fold.fold_id, "cohort": [asdict(item) for item in cohort],
                               "ema": [asdict(item) for item in ema]})
         differences: list[tuple[float, ...]] = []
@@ -836,7 +907,7 @@ def _run_study(
             alternate = {}
             for name in ("candidate", "ema", "take-all"):
                 source = ema if name == "ema" else cohort
-                result = run_fold_arm(scaled, execution, _orders(source, name), name=name,
+                result = run_fold_arm(scaled, execution, _orders(source, name, fitted), name=name,
                                       diagnostics=capture_diagnostics)
                 if capture_diagnostics and result.diagnostics is not None:
                     diagnostic_arms.append({"fold_id": fold.fold_id, "factor": factor, "arm": name,
@@ -893,6 +964,8 @@ def _run_study(
             "decision.json": {"status": "INSUFFICIENT", "reason": replay_denial},
             "folds.json": plan.model_dump(mode="json"), "coverage.json": embedded_audit, "power.json": power,
             "qualification.json": {"historical_coverage": [asdict(item) for item in coverage_evidence]},
+            **({"fits.json": fit_evidence, "labels.json": [item.model_dump(mode="json") for item in membership]}
+               if design.candidate is not None else {}),
         }
     inference: object
     sensitivity: dict[str, object]
@@ -974,7 +1047,8 @@ def _run_study(
                                "alternative_candidate_max_drawdown": max(alternate_drawdowns, default=None),
                                "historical_coverage": [asdict(item) for item in coverage_evidence]},
         "folds.json": plan.model_dump(mode="json"),
-        "labels.json": [item.model_dump(mode="json") for item in admit_labels(plan, _labels(snapshot))],
+        "labels.json": [item.model_dump(mode="json") for item in membership],
+        **({"fits.json": fit_evidence} if design.candidate is not None else {}),
         "coverage.json": embedded_audit,
     }
 

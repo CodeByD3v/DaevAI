@@ -495,9 +495,13 @@ class _ShardWriter:
 class VerifiedSnapshot:
     """An authorized private copy, verified in full before consumer iteration."""
 
-    def __init__(self, manifest: SnapshotManifest, scratch: TemporaryDirectory[str], lease: ReadLease) -> None:
+    def __init__(
+        self, manifest: SnapshotManifest, scratch: TemporaryDirectory[str], lease: ReadLease, *,
+        index_bytes: int | None = None,
+    ) -> None:
         self.manifest = manifest
         self._scratch = scratch
+        self.index_bytes = index_bytes
         self._lease = lease
         self._ids = {market: index for index, market in enumerate(manifest.markets)}
 
@@ -569,6 +573,7 @@ class DatasetStore:
     @asynccontextmanager
     async def capture_frozen(
         self, lease: ReadLease, source: SnapshotSource, expected_content: str, *, private_root: Path | None = None,
+        work_bytes: int | None = None,
     ) -> AsyncIterator[VerifiedSnapshot]:
         """Acquire and verify one consumed synthetic input bundle in private scratch."""
         lease.require_payload()
@@ -578,6 +583,10 @@ class DatasetStore:
             raise ResearchError("scope_denied")
         _safe_stat(self.root, directory=True)
         limit = min(MAX_SNAPSHOT_BYTES, self.quota_bytes)
+        if work_bytes is not None:
+            limit = min(limit, (work_bytes - 8192) // 2)
+        if limit <= 0:
+            raise ResearchError("report_quota")
         if shutil.disk_usage(self.root).free < 2 * limit:
             raise ResearchError("snapshot_quota")
         with TemporaryDirectory(prefix=".frozen-", dir=private_root or self.root) as private:
@@ -599,7 +608,9 @@ class DatasetStore:
             scratch = TemporaryDirectory(prefix="verified-", dir=private)
             try:
                 verified = self._verify(lease, manifest.reference, staging, Path(scratch.name))
-                yield VerifiedSnapshot(verified, scratch, lease)
+                copied = verified.coverage_bytes + sum(shard.size for shard in verified.shards)
+                index_bytes = None if work_bytes is None else work_bytes - 2 * copied - len(manifest.canonical_bytes)
+                yield VerifiedSnapshot(verified, scratch, lease, index_bytes=index_bytes)
             finally:
                 scratch.cleanup()
 
@@ -737,14 +748,21 @@ class DatasetStore:
 
     def open_snapshot(
         self, lease: ReadLease, reference: SnapshotRef, *, private_root: Path | None = None,
+        work_bytes: int | None = None,
     ) -> VerifiedSnapshot:
         lease.require_snapshot(reference)
         name = self.registry.snapshot_location(lease, reference, self.root_id)
         _safe_stat(self.root, directory=True)
         scratch = TemporaryDirectory(prefix="verified-", dir=private_root or self.root)
         try:
-            manifest = self._verify(lease, reference, self.root / name / reference.acquisition_id, Path(scratch.name))
-            return VerifiedSnapshot(manifest, scratch, lease)
+            if work_bytes is not None and work_bytes <= 8192:
+                raise ResearchError("report_quota")
+            copy_limit = None if work_bytes is None else work_bytes - 8192
+            manifest = self._verify(lease, reference, self.root / name / reference.acquisition_id, Path(scratch.name),
+                                    copy_limit=copy_limit)
+            copied = manifest.coverage_bytes + sum(shard.size for shard in manifest.shards)
+            index_bytes = None if work_bytes is None else work_bytes - copied
+            return VerifiedSnapshot(manifest, scratch, lease, index_bytes=index_bytes)
         except BaseException as error:
             scratch.cleanup()
             if isinstance(error, OSError):
@@ -918,7 +936,9 @@ class DatasetStore:
         finally:
             shutil.rmtree(scratch)
 
-    def _verify(self, lease: ReadLease, reference: SnapshotRef, folder: Path, scratch: Path) -> SnapshotManifest:
+    def _verify(
+        self, lease: ReadLease, reference: SnapshotRef, folder: Path, scratch: Path, *, copy_limit: int | None = None,
+    ) -> SnapshotManifest:
         guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
         guard.check()
         _safe_stat(folder.parent, directory=True)
@@ -950,6 +970,8 @@ class DatasetStore:
         if {path.name for path in folder.iterdir()} != {"coverage.json", "snapshot-manifest.json",
                                                        *(shard.name for shard in manifest.shards)}:
             raise ResearchError("snapshot_integrity")
+        if copy_limit is not None and sum(shard.size for shard in manifest.shards) + manifest.coverage_bytes > copy_limit:
+            raise ResearchError("report_quota")
         self._checked_copy(folder / "coverage.json", scratch / "coverage.json",
                            manifest.coverage_bytes, manifest.coverage_sha256)
         for shard in manifest.shards:
