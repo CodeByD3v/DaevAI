@@ -208,12 +208,13 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
         expected = ["STARTED"] if fault == "hard-report-generation" else ["STARTED", "RECORDED"]
         assert [event.state for event in registry.access_events(freeze.freeze_id)] == expected
         assert bool(list(tmp_path.glob(".research-run-*"))) == (fault != "hard-report-generation")
+        assert bool(list(tmp_path.glob(".research-work-*"))) == (fault == "hard-report-generation")
         with registry._connection() as connection:
             assert Registry._report_usage(connection, "owner-root") == 64 << 10
         monkeypatch.setattr(coordinator, "_source", lambda *_: pytest.fail("reopened a consumed source"))
         for _ in range(2):
             assert coordinator.recover_report(record.registration_id, freeze.freeze_id) == "INTERRUPTED"
-        assert not list(tmp_path.glob(".research-run-*"))
+        assert not list(tmp_path.glob(".research-run-*")) and not list(tmp_path.glob(".research-work-*"))
         with registry._connection() as connection:
             assert Registry._report_usage(connection, "owner-root") == 0
         with pytest.raises(ResearchError, match="report_interrupted"):
@@ -311,6 +312,10 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
             assert counts.rejected_records == int(fault != "source-failure")
             assert accounting.contamination == ("possible" if violation else "none_observed")
         assert sentinel.encode() not in registry.path.read_bytes()
+        terminal = coordinator.recover_report(record.registration_id, freeze.freeze_id)
+        assert terminal == ("CONTAMINATED" if violation and fault != "journal" else "INTERRUPTED")
+        with registry._connection() as connection:
+            assert Registry._report_usage(connection, "owner-root") == 0
         retry = "contaminated_grant" if violation and fault != "journal" else "grant_consumed"
         with pytest.raises(ResearchError, match=retry):
             coordinator.evaluate_frozen(freeze.freeze_id, output)
@@ -349,7 +354,8 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
 @pytest.mark.parametrize("inference_fault", (
     None, "worker_timeout", "worker_rss_limit", "inference_work_limit", "binding-sensitivity", "funding_coverage",
     "funding-ledger-integrity", "prior-coverage-ineligible", "terminal-journal",
-    "multi-missing-mark", "multi-revision-conflict", "hard-release-crash", "optional-diagnostics",
+    "multi-missing-mark", "multi-revision-conflict", "hard-release-crash",
+    "optional-diagnostics", "optional-aggregation",
 ))
 async def test_synthetic_lifecycle_reproduces_without_source_fallback(
     tmp_path: Path, monkeypatch, inference_fault,
@@ -402,7 +408,7 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
                                                  else (1,), resamples=999,
                                                  alpha=.05, seed=6, plausibility_sha256=PIN),
                          minimum_effect=.001, target_power=.80, max_report_bytes=8 << 20,
-                         trade_diagnostics=inference_fault == "optional-diagnostics", power_window=span(34, 44),
+                         trade_diagnostics=inference_fault in ("optional-diagnostics", "optional-aggregation"), power_window=span(34, 44),
                          qualification=registered_price if inference_fault == "funding-ledger-integrity" else None)
     folds = FoldDesign(mode="expanding", reuse_validation=True, embargo_ms=0, folds=(
         Fold(fold_id="a", train=span(0, 4), validation=span(6, 12)),
@@ -488,7 +494,7 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
         assert registry.trials("fixture")[-1].reason == "funding_price_reconciliation"
         assert not (tmp_path / "run0").exists()
         return
-    if inference_fault == "optional-diagnostics":
+    if inference_fault in ("optional-diagnostics", "optional-aggregation"):
         run0 = tmp_path / "run0"
         run1 = tmp_path / "run1"
         original = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, run0)
@@ -508,15 +514,21 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
             write(path, raw)
 
         monkeypatch.setattr(DiagnosticRecorder, "finish", fail_aggregation)
-        monkeypatch.setattr(reports, "_write", fail_optional_write)
+        if inference_fault == "optional-diagnostics":
+            monkeypatch.setattr(reports, "_write", fail_optional_write)
         degraded = coordinator.run_development("fixture", "trial1", snapshot.acquisition_id, run1)
         second = coordinator.verify("fixture", degraded.run_id)
         assert first["semantic"]["trade_diagnostics"] == "recorded"
         assert second["semantic"]["trade_diagnostics"] == "unavailable"
-        assert {"trade-diagnostics.json"} == set(first["artifacts"]) - set(second["artifacts"])
-        for artifact in second["artifacts"]:
+        for artifact in set(second["artifacts"]) - {"trade-diagnostics.json"}:
             assert (run1 / artifact).read_bytes() == (run0 / artifact).read_bytes()
-        assert not (run1 / "trade-diagnostics.json").exists()
+        if inference_fault == "optional-diagnostics":
+            assert {"trade-diagnostics.json"} == set(first["artifacts"]) - set(second["artifacts"])
+            assert not (run1 / "trade-diagnostics.json").exists()
+        else:
+            unavailable = json.loads((run1 / "trade-diagnostics.json").read_bytes())
+            assert unavailable["status"] == "unavailable"
+            assert all(row["status"] == "unavailable" and row["rows"] is None for row in unavailable["arms"])
         assert registry.trials("fixture")[-1].state == "RECORDED"
         return
     if inference_fault == "hard-release-crash":

@@ -282,6 +282,10 @@ CREATE TABLE IF NOT EXISTS report_publications_v1 (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS active_report_destination_v1
  ON report_publications_v1(root_id, destination COLLATE NOCASE) WHERE state != 'CLEANED';
+CREATE TABLE IF NOT EXISTS report_workspaces_v1 (
+    run_id TEXT PRIMARY KEY REFERENCES report_publications_v1(run_id),
+    identity TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS frozen_report_interruptions_v1 (
     freeze_id TEXT PRIMARY KEY REFERENCES consumed(freeze_id),
     utc_ms INTEGER NOT NULL
@@ -309,6 +313,7 @@ class ReportStage:
     reserved_bytes: int
     projection: str | None
     manifest_sha: str | None
+    work_identity: str | None
 
 
 class Registry:
@@ -658,12 +663,13 @@ class Registry:
         """Record a consumed but unpublished freeze under the exclusive replay lock."""
         self.mark_frozen_interrupted(freeze.freeze_id)
         with self._write() as connection:
-            self._check_frozen_clean(connection, freeze.grant_sha256)
+            contaminated = connection.execute("SELECT 1 FROM contamination WHERE grant_sha=?",
+                                              (freeze.grant_sha256,)).fetchone() is not None
             if connection.execute("SELECT 1 FROM released_runs WHERE id=?", (freeze.freeze_id,)).fetchone():
-                return "RELEASED"
+                return "CONTAMINATED" if contaminated else "RELEASED"
             connection.execute("INSERT OR IGNORE INTO frozen_report_interruptions_v1 VALUES (?, ?)",
                                (freeze.freeze_id, self._clock()))
-            return "INTERRUPTED"
+            return "CONTAMINATED" if contaminated else "INTERRUPTED"
 
     def access_events(self, freeze_id: str) -> tuple[AccessEvent, ...]:
         with self._connection() as connection:
@@ -752,14 +758,23 @@ class Registry:
         with self._connection() as connection:
             row = connection.execute(
                 "SELECT registration_id, requester, grant_sha, root_id, root_identity, destination, stage_token,"
-                " state, stage_identity, reserved_bytes, projection, manifest_sha"
-                " FROM report_publications_v1 WHERE run_id=?", (run_id,),
+                " state, stage_identity, reserved_bytes, projection, manifest_sha, w.identity"
+                " FROM report_publications_v1 r LEFT JOIN report_workspaces_v1 w ON w.run_id=r.run_id"
+                " WHERE r.run_id=?", (run_id,),
             ).fetchone()
         if row is None:
             return None
         if row[:5] != (registration_id, lease.grant.requester, lease.grant.sha256, root_id, root_identity):
             raise ResearchError("scope_denied")
         return ReportStage(*row[5:])
+
+    def bind_report_work(self, run_id: str, identity: str) -> None:
+        with self._write() as connection:
+            if not connection.execute(
+                "INSERT INTO report_workspaces_v1 SELECT run_id, ? FROM report_publications_v1"
+                " WHERE run_id=? AND state='RESERVED'", (identity, run_id),
+            ).rowcount:
+                raise ResearchError("report_integrity")
 
     def bind_report_stage(self, run_id: str, identity: str) -> None:
         with self._write() as connection:

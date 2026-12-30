@@ -141,7 +141,10 @@ def publish(
                 try:
                     raw = canonical_json(optional_diagnostics)
                     inventory[name] = {"size": len(raw), "sha256": digest(raw)}
-                    evidence["trade_diagnostics"] = "recorded"
+                    status = (optional_diagnostics.get("status") if isinstance(optional_diagnostics, dict) else None)
+                    if status not in ("recorded", "partial", "unavailable"):
+                        raise ResearchError("report_integrity")
+                    evidence["trade_diagnostics"] = status
                     _, plus_optional = manifest_bytes()
                     if len(raw) + len(plus_optional) > remaining or len(plus_optional) > MAX_MANIFEST_BYTES:
                         raise ResearchError("report_size_limit")

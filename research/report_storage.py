@@ -29,18 +29,59 @@ def stage_path(root: Path, token: str) -> Path:
     return root / f".research-run-{token}"
 
 
+def work_path(root: Path, token: str) -> Path:
+    return stage_path(root, token).with_name(f".research-work-{token}")
+
+
+def present(path: Path) -> bool:
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise ResearchError("report_cleanup_incomplete") from None
+
+
+def reclaim_work(root: Path, expected: str | None) -> None:
+    if not present(root):
+        return
+    if expected is None or identity(root) != expected:
+        raise ResearchError("report_integrity")
+
+    def clean(directory: Path, depth: int) -> None:
+        if depth > 4:
+            raise ResearchError("report_integrity")
+        with os.scandir(directory) as children:
+            for item in children:
+                path = directory / item.name
+                if item.is_dir(follow_symlinks=False):
+                    _safe_stat(path, directory=True)
+                    clean(path, depth + 1)
+                else:
+                    _safe_stat(path)
+                    path.unlink()
+        directory.rmdir()
+
+    try:
+        clean(root, 0)
+        _flush_directory(root.parent)
+    except OSError:
+        raise ResearchError("report_cleanup_incomplete") from None
+
+
 def reclaim_stage(stage: Path, expected: str | None) -> None:
     """Remove only flat artifacts in the enrolled staging directory."""
-    if not os.path.lexists(stage):
+    if not present(stage):
         return
     observed = identity(stage)
-    if expected is not None and observed != expected:
+    if expected is None or observed != expected:
         raise ResearchError("report_integrity")
     try:
         with os.scandir(stage) as stream:
-            files = []
+            files: list[Path] = []
             for entry in stream:
-                if expected is None or len(files) >= _MAX_REPORT_FILES or not _REPORT_FILE.fullmatch(entry.name):
+                if len(files) >= _MAX_REPORT_FILES or not _REPORT_FILE.fullmatch(entry.name):
                     raise ResearchError("report_integrity")
                 artifact = stage / entry.name
                 _safe_stat(artifact)
@@ -56,7 +97,7 @@ def reclaim_stage(stage: Path, expected: str | None) -> None:
 
 def retire_output(out: Path, stage: Path, expected: str | None) -> bool:
     """Privatize an exact published inode before any deletion."""
-    if (expected is None or not os.path.lexists(out) or os.path.lexists(stage)):
+    if (expected is None or not present(out) or present(stage)):
         return False
     try:
         observed = identity(out)

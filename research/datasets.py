@@ -568,7 +568,7 @@ class DatasetStore:
 
     @asynccontextmanager
     async def capture_frozen(
-        self, lease: ReadLease, source: SnapshotSource, expected_content: str,
+        self, lease: ReadLease, source: SnapshotSource, expected_content: str, *, private_root: Path | None = None,
     ) -> AsyncIterator[VerifiedSnapshot]:
         """Acquire and verify one consumed synthetic input bundle in private scratch."""
         lease.require_payload()
@@ -580,7 +580,7 @@ class DatasetStore:
         limit = min(MAX_SNAPSHOT_BYTES, self.quota_bytes)
         if shutil.disk_usage(self.root).free < 2 * limit:
             raise ResearchError("snapshot_quota")
-        with TemporaryDirectory(prefix=".frozen-", dir=self.root) as private:
+        with TemporaryDirectory(prefix=".frozen-", dir=private_root or self.root) as private:
             staging = Path(private) / "input"
             staging.mkdir()
             tracker = InputTracker()
@@ -735,11 +735,13 @@ class DatasetStore:
         _write(staging / "snapshot-manifest.json", manifest.canonical_bytes)
         return manifest
 
-    def open_snapshot(self, lease: ReadLease, reference: SnapshotRef) -> VerifiedSnapshot:
+    def open_snapshot(
+        self, lease: ReadLease, reference: SnapshotRef, *, private_root: Path | None = None,
+    ) -> VerifiedSnapshot:
         lease.require_snapshot(reference)
         name = self.registry.snapshot_location(lease, reference, self.root_id)
         _safe_stat(self.root, directory=True)
-        scratch = TemporaryDirectory(prefix="verified-", dir=self.root)
+        scratch = TemporaryDirectory(prefix="verified-", dir=private_root or self.root)
         try:
             manifest = self._verify(lease, reference, self.root / name / reference.acquisition_id, Path(scratch.name))
             return VerifiedSnapshot(manifest, scratch, lease)

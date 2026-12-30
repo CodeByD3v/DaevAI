@@ -10,7 +10,7 @@ import re
 import sys
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import asdict, dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -95,7 +95,14 @@ from research.replay import (
     stress_costs,
 )
 from research.report_storage import identity as report_identity
-from research.report_storage import reclaim_stage, retire_output, stage_path
+from research.report_storage import (
+    present,
+    reclaim_stage,
+    reclaim_work,
+    retire_output,
+    stage_path,
+    work_path,
+)
 from research.reports import (
     GateEvidence,
     QualificationCheck,
@@ -463,6 +470,23 @@ class Coordinator:
     def _report_stage(self, lease: ReadLease, registration_id: str, run_id: str) -> ReportStage | None:
         return self.registry.report_stage(run_id, registration_id, lease, self.store.root_id, report_identity(self.root))
 
+    @contextmanager
+    def _report_workspace(self, lease: ReadLease, registration_id: str, run_id: str) -> Iterator[Path]:
+        state = self._report_stage(lease, registration_id, run_id)
+        if state is None or state.state != "RESERVED" or state.work_identity is not None:
+            raise ResearchError("report_integrity")
+        path = work_path(self.root, state.token)
+        try:
+            path.mkdir(mode=0o700)
+        except OSError:
+            raise ResearchError("report_publication") from None
+        key = report_identity(path)
+        self.registry.bind_report_work(run_id, key)
+        try:
+            yield path
+        finally:
+            reclaim_work(path, key)
+
     def _publish(
         self, out: Path, lease: ReadLease, registration_id: str, run_id: str,
         semantic: Mapping[str, object], artifacts: Mapping[str, object], operation: Mapping[str, object],
@@ -523,8 +547,9 @@ class Coordinator:
         attempt = self.registry.reserve(trial, report=self._report_target(lease, out, spec.max_report_bytes))
         try:
             power = self._development_power(record, spec, lease)
-            with self.store.open_snapshot(lease, reference) as snapshot:
-                outputs = _study_outputs(snapshot, plan, spec, self.root, power=power, controls=self._controls(spec))
+            with (self._report_workspace(lease, registration_id, attempt) as private,
+                  self.store.open_snapshot(lease, reference, private_root=private) as snapshot):
+                outputs = _study_outputs(snapshot, plan, spec, private, power=power, controls=self._controls(spec))
             self.registry.expose(attempt)
             decision = outputs["decision.json"]
             assert isinstance(decision, dict)
@@ -607,9 +632,12 @@ class Coordinator:
             raise ResearchError(denial)
         controls = self._controls(spec)
         target = self._report_target(lease, out, min(64 << 10, spec.max_report_bytes))
-        with self.registry.frozen_access(lease, freeze, report=target) as enrolled:
-            async with self.store.capture_frozen(enrolled, self._source(enrolled), record.dataset_sha256) as snapshot:
-                outputs = _study_outputs(snapshot, plan, spec, self.root, power=power, controls=controls, freeze=freeze)
+        with (self.registry.frozen_access(lease, freeze, report=target) as enrolled,
+              self._report_workspace(lease, record.registration_id, freeze.freeze_id) as private):
+            async with self.store.capture_frozen(
+                enrolled, self._source(enrolled), record.dataset_sha256, private_root=private,
+            ) as snapshot:
+                outputs = _study_outputs(snapshot, plan, spec, private, power=power, controls=controls, freeze=freeze)
                 reference = snapshot.manifest.reference
         inference, decision = outputs.get("inference.json"), outputs["decision.json"]
         assert isinstance(decision, dict)
@@ -656,7 +684,8 @@ class Coordinator:
         pending = stage_path(self.root, state.token)
         out = self.root / state.destination
         lease.recheck()
-        if not os.path.lexists(pending) and state.state == "PREPARED" and os.path.lexists(out):
+        reclaim_work(work_path(self.root, state.token), state.work_identity)
+        if not present(pending) and state.state == "PREPARED" and present(out):
             if (state.identity != report_identity(out) or state.projection is None or state.manifest_sha is None):
                 raise ResearchError("report_integrity")
             verify(out, max_bytes=state.reserved_bytes, expected_projection=state.projection,
@@ -929,8 +958,11 @@ def _run_study(
         sensitivity=sensitivity["status"] == "AVAILABLE" and (not estimates or alternate_supported),
     )
     qualification = qualify(gates, checks, _FAMILY, alpha=design.inference.alpha)
+    diagnostic_status = ("recorded" if all(row["status"] == "complete" for row in diagnostic_arms) else
+                         "partial" if any(row["status"] in ("complete", "partial") for row in diagnostic_arms)
+                         else "unavailable")
     return {
-        **({"trade-diagnostics.json": {"schema_version": 1, "arms": diagnostic_arms}}
+        **({"trade-diagnostics.json": {"schema_version": 1, "status": diagnostic_status, "arms": diagnostic_arms}}
            if capture_diagnostics else {}),
         "decisions.json": decisions_log, "financial.json": financial,
         "paired-returns.json": [asdict(fold) for fold in portfolio],
