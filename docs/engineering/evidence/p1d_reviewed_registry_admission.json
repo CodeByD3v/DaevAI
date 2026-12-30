@@ -1,0 +1,16 @@
+{
+  "application_commit": "2e6361ae379b790a0d9e0777daf58a4e1b3c5ac7",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "fixture_type": "empty disposable registries and active policy with no grants",
+  "command": "python -B -c \"<runpy bootstrap>\" <staged probe> from fresh git archive",
+  "exit_code": 0,
+  "results": {
+    "approved_path_configures": true,
+    "missing_path_initialized": true,
+    "operations_invoked": 0,
+    "source_reads": 0,
+    "stored_registration_count": 0,
+    "unrelated_existing_path_configures": true
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "application_commit": "08007f70191634b7785339e034cf266b08c36d71",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "run_from": "fresh git archive, native subprocess permissions for disposable link fixture",
+  "command": [
+    "python",
+    "-B",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-q",
+    "tests/test_p1d_deployment.py",
+    "tests/test_p1d_runner.py",
+    "-k",
+    "deployment or power-preflight"
+  ],
+  "fixture_type": "synthetic disposable registries and gated study data",
+  "exit_code": 0,
+  "stdout": "...                                                                      [100%]\n3 passed, 27 deselected in 2.97s\n",
+  "stderr": ""
+}

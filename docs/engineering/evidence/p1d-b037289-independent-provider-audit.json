@@ -1,0 +1,22 @@
+{
+  "revision": "b037289059523effb1c5ee17ba24fd5704b38434",
+  "source": "fresh git archive",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "arguments": [
+    "-B",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-q",
+    "tests/test_p1d_postgres.py::test_rejects_offline_replay_and_wrong_configured_identity_before_connect",
+    "tests/test_p1d_runner.py",
+    "-k",
+    "wrong_configured or prior-coverage-ineligible or power-preflight or frozen_entrypoint"
+  ],
+  "exit_code": 0,
+  "stdout": "........                                                                 [100%]\n8 passed, 23 deselected in 3.91s\n",
+  "stderr": "",
+  "scope": "Synthetic and configured source tests. No TCP integration session or protected access."
+}

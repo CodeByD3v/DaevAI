@@ -1,0 +1,51 @@
+{
+  "application_commit": "08007f70191634b7785339e034cf266b08c36d71",
+  "samples": [
+    {
+      "cap_bytes": 33554432,
+      "first_sample": [
+        15233024,
+        15233024
+      ],
+      "max_peak": 33558528,
+      "max_current": 33554432,
+      "sample_count": 49,
+      "job_peak_commit": 211161088
+    },
+    {
+      "cap_bytes": 134217728,
+      "first_sample": [
+        15486976,
+        15486976
+      ],
+      "max_peak": 134221824,
+      "max_current": 134217728,
+      "sample_count": 49,
+      "job_peak_commit": 211415040
+    },
+    {
+      "cap_bytes": 134217728,
+      "first_sample": [
+        15437824,
+        15437824
+      ],
+      "max_peak": 134225920,
+      "max_current": 134217728,
+      "sample_count": 49,
+      "job_peak_commit": 211427328
+    },
+    {
+      "cap_bytes": 134217728,
+      "first_sample": [
+        15388672,
+        15388672
+      ],
+      "max_peak": 134225920,
+      "max_current": 134217728,
+      "sample_count": 49,
+      "job_peak_commit": 211279872
+    }
+  ],
+  "official_seeds": 0,
+  "native_admission": "denied"
+}

@@ -1,0 +1,21 @@
+{
+  "revision": "376819de2b0a46c05878242b37e9683f902f7242",
+  "source": "fresh git archive",
+  "arguments": [
+    "-B",
+    "p1d-376819d-empty-source-revision-retest.py"
+  ],
+  "code": 0,
+  "observed": {
+    "cli_exit": 1,
+    "cli_stderr": "coordinator_configuration",
+    "engine_creations": 0,
+    "source_opens": 0,
+    "freeze_consume_calls": 0,
+    "access_states": [],
+    "output_exists": false,
+    "limits": "Exact runner main helper and registry, injected owner startup, poison engine/source/consume guards, synthetic only."
+  },
+  "stdout": "{\n  \"cli_exit\": 1,\n  \"cli_stderr\": \"coordinator_configuration\",\n  \"engine_creations\": 0,\n  \"source_opens\": 0,\n  \"freeze_consume_calls\": 0,\n  \"access_states\": [],\n  \"output_exists\": false,\n  \"limits\": \"Exact runner main helper and registry, injected owner startup, poison engine/source/consume guards, synthetic only.\"\n}\n",
+  "stderr": ""
+}

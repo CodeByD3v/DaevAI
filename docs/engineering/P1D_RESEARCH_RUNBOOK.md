@@ -29,9 +29,11 @@ to fixture or separately authorized research sources.
 
 ## Use existing synthetic enrollments
 
-The coordinator operator supplies the absolute paths and the independently pinned
-SHA-256 of the canonical policy. The SQLite registry must already contain the
-registration and enrolled design, trial plans and acquisition grant. Each replay
+The trusted coordinator launcher supplies absolute paths and independent
+SHA-256 pins for the canonical policy and deployment enrollment. Initialize or
+upgrade the local SQLite schema with the existing trusted `Registry` enrollment
+path before starting runtime workers. The existing registry must contain the
+registration, enrolled design, trial plans and acquisition grant. Each replay
 trial needs its own enrolled ID and a fresh output directory. Keep the registry and
 policy under the coordinator's filesystem permissions.
 
@@ -42,12 +44,28 @@ $env:DAEVAI_RESEARCH_REGISTRY = '<absolute-registry.sqlite>'
 $env:DAEVAI_RESEARCH_POLICY = '<absolute-active-policy.json>'
 $env:DAEVAI_RESEARCH_POLICY_SHA256 = '<independent-policy-digest>'
 $env:DAEVAI_RESEARCH_QUOTA_BYTES = '<approved-quota-in-bytes>'
+$env:DAEVAI_RESEARCH_DEPLOYMENT = '<absolute-owner-enrolled-deployment.json>'
+$env:DAEVAI_RESEARCH_DEPLOYMENT_SHA256 = '<independently-enrolled-deployment-digest>'
 
 python -B -m research.runner plan --registration '<registration-id>'
 python -B -m research.runner snapshot --grant '<synthetic-extraction-grant>' --out (Join-Path $env:DAEVAI_RESEARCH_ROOT 'fixture-snapshot')
 python -B -m research.runner run-development --registration '<registered-replay-id>' --trial '<trial-id>' --snapshot '<acquisition-id>' --out (Join-Path $env:DAEVAI_RESEARCH_ROOT 'fixture-run')
 python -B -m research.runner verify --registration '<registered-replay-id>' --run '<returned-run-id>'
 ```
+
+Generate deployment enrollment once as the trusted owner, after confirming
+the physical registry and retained root. Run this in the owner enrollment shell
+with the paths above. The exclusive create refuses an existing enrollment.
+Record the printed digest in the restricted launcher configuration.
+
+```powershell
+python -B -c 'from os import environ as e; from pathlib import Path; from research.deployment import deployment_record; from research.manifest import digest; record = deployment_record(Path(e["DAEVAI_RESEARCH_REGISTRY"]), Path(e["DAEVAI_RESEARCH_ROOT"]), e["DAEVAI_RESEARCH_ROOT_ID"], int(e["DAEVAI_RESEARCH_QUOTA_BYTES"])); f = Path(e["DAEVAI_RESEARCH_DEPLOYMENT"]).open("xb"); f.write(record); f.close(); print(digest(record))'
+```
+
+Keep launcher settings, the enrollment file, and the registry and root parent
+names under owner-controlled permissions. Enroll again after an authorized
+physical move, restore or replacement. The runtime opens an existing admitted
+registry and treats aliases and identity changes as `deployment_identity_mismatch`.
 
 Register the exact acquisition, content and manifest pins in the replay policy and
 registration before executing the replay. Equal content from another acquisition
@@ -82,6 +100,21 @@ For an interrupted frozen attempt, consult the event state and the versioned
 request has zero reads. An interrupted iterator can report observed counts
 with incomplete status. An absent final journal has unknown counters.
 Possible contamination or incomplete clean accounting prevents release.
+
+An authorized operator can retire an interrupted development run or consumed
+freeze after the worker exits. The coordinator takes the same exclusive replay
+lock used by the live worker. It changes only scoped registry metadata.
+
+```powershell
+python -B -m research.runner recover-report --registration '<registered-study-id>' --run '<attempt-or-freeze-id>'
+```
+
+Repeat recovery returns the same terminal disposition. Verification requires
+a committed release. An interrupted attempt can leave private staging or an
+unregistered complete directory for audit if the worker died before ledger
+commit. Recovery leaves those files intact and cannot refund budget or reopen
+a consumed grant.
+
 
 ## Run a bounded engineering control pilot
 

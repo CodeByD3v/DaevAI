@@ -1,0 +1,4 @@
+{"cap_bytes": 33554432, "first_sample": [15376384, 15376384], "max_peak": 33562624, "max_current": 33554432, "sample_count": 49, "job_peak_commit": 211316736}
+{"cap_bytes": 134217728, "first_sample": [15220736, 15220736], "max_peak": 134225920, "max_current": 134217728, "sample_count": 49, "job_peak_commit": 211124224}
+{"cap_bytes": 134217728, "first_sample": [15417344, 15417344], "max_peak": 134225920, "max_current": 134217728, "sample_count": 49, "job_peak_commit": 211410944}
+{"cap_bytes": 134217728, "first_sample": [15413248, 15413248], "max_peak": 134225920, "max_current": 134217728, "sample_count": 49, "job_peak_commit": 211337216}

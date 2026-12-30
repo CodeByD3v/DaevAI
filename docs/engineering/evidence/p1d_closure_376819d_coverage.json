@@ -1,0 +1,206 @@
+{
+  "application_commit": "376819de2b0a46c05878242b37e9683f902f7242",
+  "result": {
+    "database": "daevai_p1d_coverage_probe",
+    "old": {
+      "acquisition_id": "e65103a9474f4399bc85f70ad6b43277",
+      "content_id": "0be28031fe4a6b91b80a5fde0860dba6ba71c81e93d9d5a0b10f0a56de7d2834",
+      "manifest_sha256": "2b3f238da25a8936ffb8e46861e65688ee731cd495b8a1e268726de7d2f9a945"
+    },
+    "repaired": {
+      "acquisition_id": "28c3b872b4e7427f944523356a75b8bd",
+      "content_id": "8dc3b2b48b59b0962ccff012de36248f408e3bc0859082d149858120162d9ea1",
+      "manifest_sha256": "b395db17278c36afe90a0e929a7caa874bf6d74e07a17697f2bfe2b0e02cd911"
+    },
+    "reordered": {
+      "acquisition_id": "7166527808c34ff19e352b953478678a",
+      "content_id": "8dc3b2b48b59b0962ccff012de36248f408e3bc0859082d149858120162d9ea1",
+      "manifest_sha256": "75dd5910d01b617a23bb4110474af3d5026f983a70fd4e8f6bb7090b97e921ec"
+    },
+    "old_coverage": {
+      "expected": 4,
+      "intervals": [
+        {
+          "count": 1,
+          "end_ms": 14400000,
+          "proof": "7f7476604b7c5d6d68f0739e847fd263a926e1e20851c346d1a87d0d79372ae4",
+          "start_ms": 0,
+          "state": "verified_complete"
+        },
+        {
+          "count": 1,
+          "end_ms": 28800000,
+          "proof": "",
+          "start_ms": 14400000,
+          "state": "missing"
+        },
+        {
+          "count": 1,
+          "end_ms": 43200000,
+          "proof": "e8fee0d0a3c6f0f182f33cb504617c9b2e2e751f61916144d12b41e198f29079",
+          "start_ms": 28800000,
+          "state": "unknown_quality"
+        },
+        {
+          "count": 1,
+          "end_ms": 57600000,
+          "proof": "708c2d70ecf65852e3601e3d1369782397c25ba8d02fb35e3c12e40f5742a942",
+          "start_ms": 43200000,
+          "state": "verified_complete"
+        }
+      ],
+      "market": "AAA",
+      "totals": {
+        "missing": 1,
+        "unknown_quality": 1,
+        "verified_complete": 2
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "new_coverage": {
+      "expected": 4,
+      "intervals": [
+        {
+          "count": 2,
+          "end_ms": 28800000,
+          "proof": "e55b40c8ffebc94abefbe35fdbd8c1f2c1b29347ac6f6e0821f4b647421bf010",
+          "start_ms": 0,
+          "state": "verified_complete"
+        },
+        {
+          "count": 1,
+          "end_ms": 43200000,
+          "proof": "e8fee0d0a3c6f0f182f33cb504617c9b2e2e751f61916144d12b41e198f29079",
+          "start_ms": 28800000,
+          "state": "unknown_quality"
+        },
+        {
+          "count": 1,
+          "end_ms": 57600000,
+          "proof": "708c2d70ecf65852e3601e3d1369782397c25ba8d02fb35e3c12e40f5742a942",
+          "start_ms": 43200000,
+          "state": "verified_complete"
+        }
+      ],
+      "market": "AAA",
+      "totals": {
+        "unknown_quality": 1,
+        "verified_complete": 3
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "unknown_lifetime": {
+      "expected": null,
+      "intervals": [
+        {
+          "count": 4,
+          "end_ms": 57600000,
+          "proof": "4940ab502e5b399c14030eaa73b2c2730574502149e45c3f30877aef68c1b20a",
+          "start_ms": 0,
+          "state": "unknown_boundary"
+        }
+      ],
+      "market": "BBB",
+      "totals": {
+        "unknown_boundary": 4
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "incomplete": {
+      "expected": 4,
+      "intervals": [
+        {
+          "count": 2,
+          "end_ms": 28800000,
+          "proof": "",
+          "start_ms": 0,
+          "state": "missing"
+        },
+        {
+          "count": 1,
+          "end_ms": 43200000,
+          "proof": "9bc95b55780e557644af9e6c2d57f2143830165b5903f939f9768bd8c22f31bb",
+          "start_ms": 28800000,
+          "state": "incomplete"
+        },
+        {
+          "count": 1,
+          "end_ms": 57600000,
+          "proof": "",
+          "start_ms": 43200000,
+          "state": "missing"
+        }
+      ],
+      "market": "CCC",
+      "totals": {
+        "incomplete": 1,
+        "missing": 3
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "funding": {
+      "estimated_price": 1,
+      "regular": 2,
+      "reported_price": 1
+    },
+    "original_coverage_sha256": "5dfbf6097b18a83051356c3653268dfcc69a497c218d8ff0a0a99d097cc0e02d",
+    "old_rows_by_family": {
+      "funding": 2,
+      "labels": 1,
+      "lifetime": 2,
+      "mark": 4,
+      "metadata": 1,
+      "quality": 1,
+      "trade": 5
+    },
+    "new_rows_by_family": {
+      "funding": 2,
+      "labels": 1,
+      "lifetime": 2,
+      "mark": 4,
+      "metadata": 1,
+      "quality": 1,
+      "trade": 6
+    }
+  }
+}

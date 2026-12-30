@@ -1,0 +1,119 @@
+{
+  "application_commit": "376819de2b0a46c05878242b37e9683f902f7242",
+  "detections": {
+    "cash-base": false,
+    "cash-stress": true,
+    "ema-base": true,
+    "ema-stress": true,
+    "permuted-label": false,
+    "random-entry": false,
+    "synthetic-null": false,
+    "take-all-base": true,
+    "take-all-stress": true
+  },
+  "first_training_volumes": [
+    13.0,
+    13.0,
+    13.0
+  ],
+  "exact_training_prefixes": true,
+  "official_replications_used": 0,
+  "operating_points": {
+    "null_at_05": 0.9948929528518323,
+    "null_at_10": 0.01458162826097874,
+    "edge_at_80": 0.9959355060351015,
+    "edge_at_70": 0.0011928449045990781
+  },
+  "planning_truth": {
+    "cash-base": {
+      "null_mean": -0.00017036887254901962,
+      "effect": 0.0010773666007285456,
+      "planning_variance": 3.19307833204823e-05,
+      "mde": 0.001077366600728549
+    },
+    "ema-base": {
+      "null_mean": -0.00017036887254901962,
+      "effect": 0.0010773666007285456,
+      "planning_variance": 3.19307833204823e-05,
+      "mde": 0.001077366600728549
+    },
+    "take-all-base": {
+      "null_mean": 0.0,
+      "effect": 0.0008905601568433298,
+      "planning_variance": 2.181770569505138e-05,
+      "mde": 0.0008905601568433298
+    },
+    "cash-stress": {
+      "null_mean": -0.00025309132281553395,
+      "effect": 0.0010518028070699084,
+      "planning_variance": 3.04334514180965e-05,
+      "mde": 0.0010518028070699063
+    },
+    "ema-stress": {
+      "null_mean": -0.00025309132281553395,
+      "effect": 0.0010518028070699084,
+      "planning_variance": 3.04334514180965e-05,
+      "mde": 0.0010518028070699063
+    },
+    "take-all-stress": {
+      "null_mean": 0.0,
+      "effect": 0.0008856201358117681,
+      "planning_variance": 2.1576327296360127e-05,
+      "mde": 0.0008856201358117686
+    }
+  },
+  "paired_dependence": {
+    "paired_markets": 2,
+    "observed_mean": 3.0517578125e-05,
+    "paired_scale": 2,
+    "flat_p": 1.0,
+    "absent_support": "insufficient_blocks",
+    "registered_lengths": [
+      4,
+      6,
+      8
+    ]
+  },
+  "recomputed_inference": {
+    "cash-base": [
+      {
+        "block_length": 4,
+        "raw_p": 0.0,
+        "lower": 1.0842021724855044e-19,
+        "upper": 2.168404344971009e-19
+      },
+      {
+        "block_length": 6,
+        "raw_p": 0.0,
+        "lower": 0.0,
+        "upper": 2.168404344971009e-19
+      },
+      {
+        "block_length": 8,
+        "raw_p": 0.0,
+        "lower": 1.0842021724855044e-19,
+        "upper": 2.168404344971009e-19
+      }
+    ],
+    "permuted-label": [
+      {
+        "block_length": 4,
+        "raw_p": 0.0,
+        "lower": 2.168404344971009e-19,
+        "upper": 1.0842021724855044e-19
+      },
+      {
+        "block_length": 6,
+        "raw_p": 0.0,
+        "lower": 1.0842021724855044e-19,
+        "upper": 2.168404344971009e-19
+      },
+      {
+        "block_length": 8,
+        "raw_p": 0.0,
+        "lower": 5.421010862427522e-20,
+        "upper": 4.336808689942018e-19
+      }
+    ]
+  }
+}

@@ -1,5 +1,13 @@
 # F07 engineering acceptance record
 
+At `376819d`, the three-market disposable repair witness repeated.
+The candidate retains the acquisition and each fold audit when an
+unresolved revision or missing native mark prevents a comparison.
+The original audit remains immutable. Full adverse multi-market
+integration and owner sign-off remain open.
+[Disposable coverage witness](p1d_closure_376819d_coverage.json) ·
+[Independent adverse coordinator runs](p1d_closure_independent_cases.json)
+
 **Status on `c11f7e9a1268095a99388fb7e537b253325d4383` · Open for review**
 
 F07 requires a durable bounded history of authorized coverage, separate

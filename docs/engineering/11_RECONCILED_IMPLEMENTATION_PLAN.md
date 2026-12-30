@@ -163,6 +163,12 @@ W10-12 and W10-48 passed within the tested scope. Real frozen deployment,
 exact native host admission, aggregate compute approval, official screens
 and F07/F12 owner sign-off remain open. [Executed W10 matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
 
+**Later 2026-12-30 closure checkpoint.** Exact application `376819d`
+adds the owner-bound registry and restricted SCRAM CLI, records interrupted
+reports without reopening data, and preserves precise fold exclusions.
+Official host enforcement and the remaining engineering cases are open.
+[Closure evidence](evidence/p1d_closure_376819d.md)
+
 **P1-E  Three candidates (W10; M each).** Donchian breakout, regime-filtered trend, cross-sectional momentum, each with a pre-registered hypothesis and parameter range; EMA control unchanged. A rejection is a valid result. Report on both the whole universe and liquid subset; include no-trade and take-every-trade baselines.
 
 #### Full-universe replay prerequisite for P1-E

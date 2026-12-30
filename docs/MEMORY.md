@@ -52,6 +52,14 @@ realized-sample power, coverage and runtime evidence admission, and a
 durable funding-ledger error. The official host, protected deployment,
 integrated acceptance and F07/F12 sign-offs remain open. [Exact candidate evidence](engineering/evidence/p1d_readiness_candidate.md)
 
+**2026-12-30 PR #27 closure checkpoint.** At application `376819d` the
+restricted SCRAM CLI can attest owner enrollment and admit one synthetic
+worker. Report promotion is atomic, and interrupted reports can be retired
+without replay or refund. Unsupported fold evidence is retained and the
+prior development source class is enforced. Exact native hard admission,
+integrated acceptance, official screening and F07/F12 sign-offs remain open.
+[Closure evidence](engineering/evidence/p1d_closure_376819d.md)
+
 **PR #27 final engineering follow-up.** Local source accounting now distinguishes
 received, validated, rejected, duplicate and written records. Unauthorized returns
 consume the frozen grant and block release. Aggregate decoded-input work is

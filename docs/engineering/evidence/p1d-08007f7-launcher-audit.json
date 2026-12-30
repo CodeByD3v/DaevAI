@@ -1,0 +1,23 @@
+{
+  "application_commit": "08007f70191634b7785339e034cf266b08c36d71",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "run_from": "fresh git archive",
+  "command": [
+    "python",
+    "-B",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-q",
+    "tests/test_p1d_deployment.py",
+    "tests/test_p1d_runner.py",
+    "-k",
+    "deployment or power-preflight"
+  ],
+  "fixture_type": "synthetic disposable registries and gated study data",
+  "exit_code": 1,
+  "stdout": ".F.                                                                      [100%]\n================================== FAILURES ===================================\n___________ test_registry_and_root_swap_refused_after_configuration ___________\n\nenrollment = (WindowsPath('C:/Users/<local-user>/AppData/Local/Packages/OpenAI.Codex_2p2nqsd0c76g0/AC/#!sandbox.{672b0958-5665-473e-8d58-...ndbox.{672b0958-5665-473e-8d58-bdf7608a794d}/Temp/pytest-of-<local-user>/pytest-0/test_registry_and_root_swap_re0/retained'))\ntmp_path = WindowsPath('C:/Users/<local-user>/AppData/Local/Packages/OpenAI.Codex_2p2nqsd0c76g0/AC/#!sandbox.{672b0958-5665-473e-8d58-bdf7608a794d}/Temp/pytest-of-<local-user>/pytest-0/test_registry_and_root_swap_re0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002807FEA1C50>\n\n    def test_registry_and_root_swap_refused_after_configuration(\n        enrollment: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,\n    ) -> None:\n        registry, root = enrollment\n        coordinator = _configured()\n        original = tmp_path / \"old.sqlite\"\n        registry.rename(original)\n        copyfile(original, registry)\n        with pytest.raises(ResearchError, match=\"deployment_identity_mismatch\"):\n            coordinator.registry.registration(\"fixture\")\n        registry.unlink()\n        original.rename(registry)\n        alias = registry.with_name(\"hardlink.sqlite\")\n>       os.link(registry, alias)\nE       PermissionError: [WinError 5] Access is denied: 'C:\\\\Users\\\\<local-user>\\\\AppData\\\\Local\\\\Packages\\\\OpenAI.Codex_2p2nqsd0c76g0\\\\AC\\\\#!sandbox.{672b0958-5665-473e-8d58-bdf7608a794d}\\\\Temp\\\\pytest-of-<local-user>\\\\pytest-0\\\\test_registry_and_root_swap_re0\\\\registered.sqlite' -> 'C:\\\\Users\\\\<local-user>\\\\AppData\\\\Local\\\\Packages\\\\OpenAI.Codex_2p2nqsd0c76g0\\\\AC\\\\#!sandbox.{672b0958-5665-473e-8d58-bdf7608a794d}\\\\Temp\\\\pytest-of-<local-user>\\\\pytest-0\\\\test_registry_and_root_swap_re0\\\\hardlink.sqlite'\n\ntests\\test_p1d_deployment.py:72: PermissionError\n=========================== short test summary info ===========================\nFAILED tests/test_p1d_deployment.py::test_registry_and_root_swap_refused_after_configuration\n1 failed, 2 passed, 27 deselected in 4.24s\n",
+  "stderr": ""
+}

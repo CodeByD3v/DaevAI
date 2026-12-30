@@ -1,5 +1,14 @@
 # F12 engineering acceptance record
 
+At `376819d`, an actual bound restricted CLI and disposable SCRAM
+role verified a one-shot frozen synthetic release. The same candidate
+passed the retained corruption oracle and process-level report recovery
+tests. W10-03 passed within the synthetic and disposable scope.
+Complete joined alias/provenance and cleanup evidence, deployment and
+F12 owner sign-off remain open.
+[Restricted release](p1d_closure_376819d_restricted.json) ·
+[Retained corruption and offline replay](p1d_closure_376819d_retention.json)
+
 **Status on `c11f7e9a1268095a99388fb7e537b253325d4383` · Open for review**
 
 F12 requires exact retained research inputs beyond a fingerprint, with

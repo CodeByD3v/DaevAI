@@ -1,0 +1,46 @@
+{
+  "application_commit": "b037289059523effb1c5ee17ba24fd5704b38434",
+  "underpower": {
+    "revision": "b037289059523effb1c5ee17ba24fd5704b38434",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "outcome": "registered_folds_underpowered",
+    "attempted": [],
+    "required_periods": 84109363,
+    "planned_usable_periods": 24,
+    "release_exists": false,
+    "events": [
+      {
+        "state": "DENIED",
+        "utc_ms": 1108800000,
+        "reason": "registered_folds_underpowered",
+        "rows": 0,
+        "byte_count": 0
+      }
+    ]
+  },
+  "cross_source": {
+    "revision": "b037289059523effb1c5ee17ba24fd5704b38434",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "qualified_development_source": "synthetic",
+    "qualification_coverage": true,
+    "qualification_synthetic": true,
+    "consumer_source": "non-synthetic-admission-canary",
+    "source_callbacks": [],
+    "status": "REJECTED",
+    "reason": "invalid_power_basis",
+    "prior_report_reads": 0
+  },
+  "same_source": {
+    "revision": "b037289059523effb1c5ee17ba24fd5704b38434",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "qualified_development_source": "synthetic",
+    "qualification_coverage": true,
+    "qualification_synthetic": true,
+    "consumer_source": "synthetic",
+    "planned_usable_periods": 24,
+    "required_periods": 20,
+    "variance_calculations": 6,
+    "source_callbacks": [],
+    "status": "AVAILABLE"
+  }
+}

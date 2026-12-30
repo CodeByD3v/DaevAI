@@ -1,0 +1,11 @@
+{
+  "revision": "b037289059523effb1c5ee17ba24fd5704b38434",
+  "source": "fresh git archive",
+  "arguments": [
+    "-B",
+    "p1d-b037289-empty-source-revision-probe.py"
+  ],
+  "code": 0,
+  "stdout": "{\n  \"source_revision_validation_locations\": [\n    [\n      \"source_revision\"\n    ]\n  ],\n  \"access_states\": [\n    \"STARTED\",\n    \"INTERRUPTED\"\n  ],\n  \"synthetic_rows_received\": 77,\n  \"source_opens\": 1,\n  \"output_exists\": false,\n  \"tcp_connections\": 0,\n  \"limits\": \"Exact runner main helper and registry; synthetic memory stream substituted for SQL, and owner startup injected.\"\n}\n",
+  "stderr": ""
+}

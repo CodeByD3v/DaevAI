@@ -148,6 +148,14 @@ promotion errors from a filesystem without the required rename semantics.
 Authorization and durable failed-attempt retention still govern those
 cases. They cannot be cleared with an unconditional reset.
 
+## Closure candidate disposition
+
+The reviewed `2e6361a` baseline and exact `376819d` application
+follow-up are recorded without replacing earlier failures. The latter
+includes restricted CLI, publication and recovery, coverage and prior
+evidence-class remediation, and a separate disposition for each partial
+scenario. [Exact closure evidence](evidence/p1d_closure_376819d.md)
+
 ## Acceptance sequence
 
 1. Resolve snapshot durability and recoverability with real terminated

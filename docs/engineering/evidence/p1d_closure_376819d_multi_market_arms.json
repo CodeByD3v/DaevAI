@@ -1,0 +1,822 @@
+{
+  "application_commit": "376819de2b0a46c05878242b37e9683f902f7242",
+  "result": {
+    "revision": "376819de2b0a46c05878242b37e9683f902f7242",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "results": [
+      {
+        "case": "complete",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "decisions.json",
+          "financial.json",
+          "folds.json",
+          "inference.json",
+          "labels.json",
+          "paired-returns.json",
+          "power.json",
+          "qualification.json",
+          "run-manifest.json",
+          "sensitivity.json"
+        ],
+        "financial_scopes": [
+          {
+            "fold_id": "a",
+            "arm": "candidate",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "ema",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "take-all",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "cash",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "candidate",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "ema",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "take-all",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "cash",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "candidate",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "ema",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "take-all",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "a",
+            "arm": "cash",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "candidate",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "ema",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "take-all",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "cash",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "candidate",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "ema",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "take-all",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "cash",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "candidate",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "ema",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "take-all",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "b",
+            "arm": "cash",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "candidate",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "ema",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "take-all",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "cash",
+            "factor": 1.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "candidate",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "ema",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "take-all",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "cash",
+            "factor": 1.5,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "candidate",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "ema",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "take-all",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "fold_id": "c",
+            "arm": "cash",
+            "factor": 2.0,
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "replayed": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "RECORDED",
+            null
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          }
+        ],
+        "fold_coverage": [
+          {
+            "id": "a",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "b",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "c",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ]
+      },
+      {
+        "case": "missing-native-mark",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "folds.json",
+          "power.json",
+          "qualification.json",
+          "run-manifest.json"
+        ],
+        "financial_scopes": [],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "INSUFFICIENT",
+            "mark_coverage"
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "missing": 1,
+              "verified_complete": 33
+            }
+          }
+        ],
+        "fold_coverage": [
+          {
+            "id": "a",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "b",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA"
+            ],
+            "exclusions": {
+              "BBB": [
+                "mark_projection_mismatch",
+                "mark_coverage"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ]
+      },
+      {
+        "case": "equal-time-conflict",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "folds.json",
+          "power.json",
+          "qualification.json",
+          "run-manifest.json"
+        ],
+        "financial_scopes": [],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "INSUFFICIENT",
+            "execution_conflict"
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "conflict": 1,
+              "verified_complete": 33
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          }
+        ],
+        "fold_coverage": [
+          {
+            "id": "a",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "b",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA"
+            ],
+            "exclusions": {
+              "BBB": [
+                "execution_conflict",
+                "trade_projection_mismatch",
+                "trade_coverage"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ]
+      }
+    ]
+  }
+}

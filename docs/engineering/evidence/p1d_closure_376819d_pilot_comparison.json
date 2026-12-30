@@ -1,0 +1,16 @@
+{
+  "application_commit": "376819de2b0a46c05878242b37e9683f902f7242",
+  "prior_application": "f4cc8c41548a19db141c80a4865e5f94acdce979",
+  "matching_inference_objects": 9,
+  "matching_bootstrap_commitments": 27,
+  "matching_detection_flags": 9,
+  "identity_field_changes": {
+    "commitments/[]/decisions_sha256": 27,
+    "dataset_sha256": 9,
+    "fold_plan/registration_sha256": 9,
+    "proof": 9,
+    "runtime_sha256": 9
+  },
+  "official_seeds": 0,
+  "official_replications": 0
+}

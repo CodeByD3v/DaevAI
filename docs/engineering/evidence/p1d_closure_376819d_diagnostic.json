@@ -1,0 +1,28 @@
+{
+  "application_commit": "376819de2b0a46c05878242b37e9683f902f7242",
+  "result": {
+    "mode": "mark",
+    "timeframe": "4h",
+    "terminal_equity": 10179.804313725492,
+    "booked_trade_count": 1,
+    "aggregation": [
+      "aggregation_failed"
+    ],
+    "publication": {
+      "policy_sha256": "cd1d4d7b3a17032ec84b848799cadb63b5f1c5eee8bbcf58707402b4df6be288",
+      "reasons": [
+        "publication_failed"
+      ],
+      "rows": 0,
+      "schema_version": 1,
+      "status": "unavailable"
+    },
+    "base_artifacts": [
+      "coverage.json",
+      "equity.csv",
+      "metrics.json",
+      "trades.csv"
+    ],
+    "base_bytes_identical": true
+  }
+}

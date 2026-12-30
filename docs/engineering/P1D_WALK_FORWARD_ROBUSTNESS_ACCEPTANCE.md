@@ -6,6 +6,23 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### 2026-12-30 · Closure checkpoint
+
+Application `376819de2b0a46c05878242b37e9683f902f7242` passed
+1,207 standard tests with 26 PostgreSQL-only skips and 1,233
+disposable PostgreSQL tests with zero skips. Four frozen P1-B
+projections and 20 audited-main artifact comparisons matched.
+W10-03 passed within the restricted synthetic and disposable scope.
+The revised matrix has 20 passed, 26 partial, 2 blocked and 1 downstream.
+
+The approved exact host working-set ceiling failed in all three
+candidate trials. Native positive admission remains unimplemented.
+F07/F12 sign-offs, deployment-bound real frozen access, integrated
+verification and official acceptance remain open. No official seeds
+were opened and no official replications ran.
+[Closure report](evidence/p1d_closure_376819d.md) ·
+[Executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
+
 ### 2026-12-30 · Qualification remediation
 
 At `f4cc8c41548a19db141c80a4865e5f94acdce979` the standard suite

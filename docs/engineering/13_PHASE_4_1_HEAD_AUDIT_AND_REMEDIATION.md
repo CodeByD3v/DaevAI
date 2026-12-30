@@ -185,6 +185,11 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F07 — Historical gap inventory is process-local (data recovery)
 
+**Later 2026-12-30 checkpoint.** Exact application `376819d` adds
+verified synthetic coverage and bound coordinator evidence. F07
+closure, deployment and actual data qualification remain open.
+[F07 evidence](evidence/p1d_f07_engineering_acceptance.md)
+
 **2026-12-29 engineering checkpoint.** The P1-D coverage audit retains
 funding schedule evidence, price provenance and instrument generations
 in addition to immutable gap and repair history. Joined exclusion and
@@ -245,6 +250,11 @@ reproducible coverage-audit option for authorized research scope. [P1-C merge](P
 **Tests:** never-filled, partial entry, reduce-only/expiry pending, duplicate restart, crash around fill/commit, unknown remote state (testnet later), reserved capacity release. **Expected outcome:** every order has an auditable terminal or recoverable state; restored exposure remains protected and no duplicate fills occur. Pending paper order restoration itself is not mandatory if durable cancellation is chosen.
 
 ### F12 — Fingerprints are not immutable input snapshots (P1-D)
+
+**Later 2026-12-30 checkpoint.** Exact application `376819d` adds
+verified synthetic coverage and bound coordinator evidence. F12
+closure, deployment and actual data qualification remain open.
+[F12 evidence](evidence/p1d_f12_engineering_acceptance.md)
 
 **2026-12-30 engineering checkpoint.** Fresh-process recovery covers
 durable scoped cleanup and preservation of the exact published inputs.
