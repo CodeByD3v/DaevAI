@@ -82,7 +82,7 @@ from research.qualification import (
     realized_power_support,
     reconciled_coverage,
 )
-from research.registry import Registry
+from research.registry import Registry, ReportStage, ReportTarget
 from research.replay import (
     DecisionRecord,
     EmaReference,
@@ -94,6 +94,8 @@ from research.replay import (
     snapshot_decisions,
     stress_costs,
 )
+from research.report_storage import identity as report_identity
+from research.report_storage import reclaim_stage, retire_output, stage_path
 from research.reports import (
     GateEvidence,
     QualificationCheck,
@@ -175,6 +177,7 @@ class StudyDesign(Contract):
     qualification: StudyQualification | None = None
     retention_assumption: Annotated[float, Field(gt=0, le=1)] = 1.0
     max_report_bytes: Annotated[int, Field(gt=0)]
+    trade_diagnostics: bool = False
     initial_equity: Annotated[float, Field(gt=0)] = 10_000.0
     risk_per_trade: Annotated[float, Field(gt=0, le=.5)] = .01
     leverage: Annotated[float, Field(ge=1)] = 3.0
@@ -187,6 +190,8 @@ class StudyDesign(Contract):
             fields.pop("power_basis", None)
         if self.qualification is None:
             fields.pop("qualification", None)
+        if not self.trade_diagnostics:
+            fields.pop("trade_diagnostics", None)
         return fields
 
 
@@ -449,6 +454,48 @@ class Coordinator:
         if path.parent != self.root or not _OUT.fullmatch(path.name) or os.path.lexists(path):
             raise ResearchError("invalid_report_output")
 
+    def _report_target(self, lease: ReadLease, out: Path, max_bytes: int) -> ReportTarget:
+        lease.recheck()
+        self._output(out)
+        return ReportTarget(lease.grant.requester, lease.grant.sha256, self.store.root_id, report_identity(self.root),
+                            out.name, self.store.quota_bytes, max_bytes)
+
+    def _report_stage(self, lease: ReadLease, registration_id: str, run_id: str) -> ReportStage | None:
+        return self.registry.report_stage(run_id, registration_id, lease, self.store.root_id, report_identity(self.root))
+
+    def _publish(
+        self, out: Path, lease: ReadLease, registration_id: str, run_id: str,
+        semantic: Mapping[str, object], artifacts: Mapping[str, object], operation: Mapping[str, object],
+        *, optional_diagnostics: object | None = None,
+    ) -> dict[str, object]:
+        state = self._report_stage(lease, registration_id, run_id)
+        if state is None or state.state != "RESERVED" or state.destination != out.name:
+            raise ResearchError("report_integrity")
+        stage = stage_path(self.root, state.token)
+        bound: str | None = None
+
+        def bind(key: str) -> None:
+            nonlocal bound
+            self.registry.bind_report_stage(run_id, key)
+            bound = key
+
+        def check() -> None:
+            lease.recheck()
+            if bound is None or report_identity(stage) != bound:
+                raise ResearchError("report_integrity")
+
+        manifest = publish(out, semantic, artifacts, operation=operation, max_bytes=state.reserved_bytes,
+                           before_promotion=check, managed_stage=stage, optional_diagnostics=optional_diagnostics,
+                           bind_stage=bind, prepare=lambda size, projection, manifest_sha: self.registry.prepare_report(
+                               run_id, size, projection, manifest_sha,
+                           ))
+        lease.recheck()
+        if report_identity(out) != bound:
+            raise ResearchError("report_integrity")
+        verify(out, max_bytes=state.reserved_bytes, expected_projection=str(manifest["projection_sha256"]),
+               expected_manifest=digest(canonical_json(manifest)))
+        return manifest
+
     def run_development(self, registration_id: str, trial_id: str, acquisition_id: str, out: Path) -> RunRef:
         self._output(out)
         record, grant = self._registration(registration_id)
@@ -473,7 +520,7 @@ class Coordinator:
         reference: SnapshotRef, plan: FoldPlan, spec: StudyDesign, out: Path,
     ) -> RunRef:
         registration_id = record.registration_id
-        attempt = self.registry.reserve(trial)
+        attempt = self.registry.reserve(trial, report=self._report_target(lease, out, spec.max_report_bytes))
         try:
             power = self._development_power(record, spec, lease)
             with self.store.open_snapshot(lease, reference) as snapshot:
@@ -491,10 +538,11 @@ class Coordinator:
                 "evidence_class": record.purpose, "status": status,
             }
             lease.recheck()
-            manifest = publish(out, semantic, outputs, operation={
+            diagnostics = outputs.pop("trade-diagnostics.json", None)
+            manifest = self._publish(out, lease, registration_id, attempt, semantic, outputs, {
                 "run_id": attempt, "trial_id": trial.trial_id, "utc_ms": self.clock(),
                 "snapshot": reference.model_dump(mode="json"), "access_scope_sha256": lease.plan.sha256,
-            }, max_bytes=spec.max_report_bytes, before_promotion=lease.recheck)
+            }, optional_diagnostics=diagnostics)
             projection = str(manifest["projection_sha256"])
             self.registry.record_release(
                 attempt, registration_id, lease.grant.requester, out.name, projection, digest(canonical_json(manifest)),
@@ -517,15 +565,16 @@ class Coordinator:
             if freeze.release_sha256 == _REPLAY_RELEASE:
                 return asyncio.run(self._evaluate_frozen_replay(record, freeze, lease, out))
             run_id = freeze.freeze_id
-            with self.registry.frozen_access(lease, freeze) as enrolled:
+            target = self._report_target(lease, out, min(64 << 10, self.store.quota_bytes))
+            with self.registry.frozen_access(lease, freeze, report=target) as enrolled:
                 enrolled.require_payload()
                 enrolled.track_source(InputTracker(complete=True))
             fields = {"status": "INSUFFICIENT", "reason": "synthetic_freeze_fixture",
                       "freeze_sha256": freeze.sha256}
             self.registry.require_frozen_clean(freeze)
-            manifest = publish(out, {"registration_sha256": record.sha256, **fields},
-                               {"decision.json": fields}, operation={"run_id": run_id, "utc_ms": self.clock()},
-                               max_bytes=min(64 << 10, self.store.quota_bytes), before_promotion=lease.recheck)
+            manifest = self._publish(out, lease, record.registration_id, run_id,
+                                     {"registration_sha256": record.sha256, **fields},
+                                     {"decision.json": fields}, {"run_id": run_id, "utc_ms": self.clock()})
             projection = str(manifest["projection_sha256"])
             self.registry.record_release(run_id, record.registration_id, grant.requester, out.name, projection,
                                          digest(canonical_json(manifest)), frozen_grant_sha=freeze.grant_sha256)
@@ -557,7 +606,8 @@ class Coordinator:
             self.registry._log_denial(freeze.freeze_id, denial)
             raise ResearchError(denial)
         controls = self._controls(spec)
-        with self.registry.frozen_access(lease, freeze) as enrolled:
+        target = self._report_target(lease, out, min(64 << 10, spec.max_report_bytes))
+        with self.registry.frozen_access(lease, freeze, report=target) as enrolled:
             async with self.store.capture_frozen(enrolled, self._source(enrolled), record.dataset_sha256) as snapshot:
                 outputs = _study_outputs(snapshot, plan, spec, self.root, power=power, controls=controls, freeze=freeze)
                 reference = snapshot.manifest.reference
@@ -568,12 +618,13 @@ class Coordinator:
                   "inference_status": "available" if isinstance(inference, dict) and "lengths" in inference
                   else "insufficient"}
         self.registry.require_frozen_clean(freeze)
-        manifest = publish(
-            out, {"registration_sha256": record.sha256, "dataset_content_id": reference.content_id, **fields},
-            {"decision.json": fields}, operation={
+        manifest = self._publish(
+            out, lease, record.registration_id, freeze.freeze_id,
+            {"registration_sha256": record.sha256, "dataset_content_id": reference.content_id, **fields},
+            {"decision.json": fields}, {
                 "run_id": freeze.freeze_id, "utc_ms": self.clock(),
                 "snapshot": reference.model_dump(mode="json"), "access_scope_sha256": lease.plan.sha256,
-            }, max_bytes=min(64 << 10, spec.max_report_bytes), before_promotion=lease.recheck,
+            },
         )
         projection = str(manifest["projection_sha256"])
         self.registry.record_release(freeze.freeze_id, record.registration_id, lease.grant.requester, out.name,
@@ -581,20 +632,48 @@ class Coordinator:
         return RunRef(freeze.freeze_id, projection)
 
     def recover_report(self, registration_id: str, run_id: str) -> str:
-        """Retire an interrupted run without touching report files or replay inputs."""
+        """Retire the interrupted attempt and reclaim its checked output without replay."""
         record, grant = self._registration(registration_id)
         if record.purpose == "qualified_prospective":
             freeze = self.registry.freeze(run_id)
             if freeze.registration_id != registration_id or freeze.release_sha256 not in (_FIXTURE_RELEASE, _REPLAY_RELEASE):
                 raise ResearchError("scope_denied")
             lease = self._lease(grant, "evaluate-frozen")
-            with self.registry.replay_worker():
-                lease.recheck()
-                return self.registry.recover_frozen_report(freeze)
-        lease = self._lease(grant, "verify")
+        else:
+            freeze = None
+            lease = self._lease(grant, "verify")
         with self.registry.replay_worker():
+            state = self._report_stage(lease, registration_id, run_id)
+            terminal = (self.registry.recover_frozen_report(freeze) if freeze is not None
+                        else self.registry.recover_trial_report(registration_id, run_id))
+            if state is not None and state.state not in ("RELEASED", "CLEANED"):
+                self._reclaim_report(lease, run_id, state)
+            return terminal
+
+    def _reclaim_report(self, lease: ReadLease, run_id: str, state: ReportStage) -> None:
+        if not _OUT.fullmatch(state.destination):
+            raise ResearchError("report_integrity")
+        pending = stage_path(self.root, state.token)
+        out = self.root / state.destination
+        lease.recheck()
+        if not os.path.lexists(pending) and state.state == "PREPARED" and os.path.lexists(out):
+            if (state.identity != report_identity(out) or state.projection is None or state.manifest_sha is None):
+                raise ResearchError("report_integrity")
+            verify(out, max_bytes=state.reserved_bytes, expected_projection=state.projection,
+                   expected_manifest=state.manifest_sha)
             lease.recheck()
-            return self.registry.recover_trial_report(registration_id, run_id)
+            if not retire_output(out, pending, state.identity):
+                raise ResearchError("report_integrity")
+        reclaim_stage(pending, state.identity)
+        self.registry.finish_report_cleanup(run_id)
+
+    def recover_trial(self, registration_id: str, trial_id: str) -> tuple[str, str]:
+        record, grant = self._registration(registration_id)
+        if record.purpose == "qualified_prospective":
+            raise ResearchError("scope_denied")
+        self._lease(grant, "verify").recheck()
+        run_id = self.registry.report_attempt_id(registration_id, trial_id)
+        return run_id, self.recover_report(registration_id, run_id)
 
     def verify(self, registration_id: str, run_id: str) -> dict[str, object]:
         record, grant = self._registration(registration_id)
@@ -665,6 +744,8 @@ def _run_study(
     portfolio: list[PairedFold] = []
     financial: list[dict[str, object]] = []
     decisions_log: list[dict[str, object]] = []
+    diagnostic_arms: list[dict[str, object]] = []
+    capture_diagnostics = design.trade_diagnostics and freeze is None
     drawdowns: list[float] = []
     alternate_drawdowns: list[float] = []
     alternate_portfolio: list[PairedFold] = []
@@ -726,7 +807,11 @@ def _run_study(
             alternate = {}
             for name in ("candidate", "ema", "take-all"):
                 source = ema if name == "ema" else cohort
-                result = run_fold_arm(scaled, execution, _orders(source, name), name=name)
+                result = run_fold_arm(scaled, execution, _orders(source, name), name=name,
+                                      diagnostics=capture_diagnostics)
+                if capture_diagnostics and result.diagnostics is not None:
+                    diagnostic_arms.append({"fold_id": fold.fold_id, "factor": factor, "arm": name,
+                                            **asdict(result.diagnostics)})
                 arm[name] = result.equity_curve
                 if name == "candidate" and factor in (1.0, 1.5):
                     drawdowns.append(max_drawdown([equity for _, equity in result.equity_curve]))
@@ -845,6 +930,8 @@ def _run_study(
     )
     qualification = qualify(gates, checks, _FAMILY, alpha=design.inference.alpha)
     return {
+        **({"trade-diagnostics.json": {"schema_version": 1, "arms": diagnostic_arms}}
+           if capture_diagnostics else {}),
         "decisions.json": decisions_log, "financial.json": financial,
         "paired-returns.json": [asdict(fold) for fold in portfolio],
         "inference.json": inference, "power.json": power, "decision.json": asdict(qualification),
@@ -962,7 +1049,9 @@ def main(argv: list[str] | None = None) -> int:
     verification.add_argument("--run", required=True)
     recover_report = actions.add_parser("recover-report")
     recover_report.add_argument("--registration", required=True)
-    recover_report.add_argument("--run", required=True)
+    interrupted = recover_report.add_mutually_exclusive_group(required=True)
+    interrupted.add_argument("--run")
+    interrupted.add_argument("--trial")
     args = parser.parse_args(argv)
     try:
         coordinator = _configured()
@@ -978,7 +1067,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "evaluate-frozen":
             result = asdict(_configured_frozen(coordinator, args.freeze, args.out.absolute()))
         elif args.action == "recover-report":
-            result = {"run_id": args.run, "status": coordinator.recover_report(args.registration, args.run)}
+            if args.trial is not None:
+                run_id, state = coordinator.recover_trial(args.registration, args.trial)
+            else:
+                run_id, state = args.run, coordinator.recover_report(args.registration, args.run)
+            result = {"run_id": run_id, "status": state}
         else:
             result = coordinator.verify(args.registration, args.run)
         sys.stdout.buffer.write(canonical_json(result) + b"\n")

@@ -7,6 +7,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -15,6 +16,7 @@ from tempfile import TemporaryDirectory
 from research.contracts import MAX_MANIFEST_BYTES, Outcome, ResearchError
 from research.datasets import _flush_directory, _promote, _safe_stat, _write
 from research.manifest import canonical_json, digest
+from research.report_storage import identity
 from research.robustness import BootstrapSpec, Inference
 
 _MANIFEST = "run-manifest.json"
@@ -96,21 +98,27 @@ def qualify(
 def publish(
     out: Path, semantic: Mapping[str, object], artifacts: Mapping[str, object], *,
     operation: Mapping[str, object], max_bytes: int, before_promotion: Callable[[], None] | None = None,
+    managed_stage: Path | None = None, bind_stage: Callable[[str], None] | None = None,
+    prepare: Callable[[int, str, str], None] | None = None,
+    optional_diagnostics: object | None = None,
 ) -> dict[str, object]:
     """Commit artifacts before the standalone research v1 manifest."""
     if os.path.lexists(out):
         raise ResearchError("destination_reserved")
     if not out.is_absolute() or max_bytes <= 0 or any(
         name == _MANIFEST or not _NAME.fullmatch(name) for name in artifacts
-    ):
+    ) or optional_diagnostics is not None and "trade-diagnostics.json" in artifacts:
         raise ResearchError("invalid_report_output")
     _safe_stat(out.parent, directory=True)
     remaining = max_bytes
     inventory: dict[str, dict[str, str | int]] = {}
-    with TemporaryDirectory(prefix=".research-run-", dir=out.parent) as private:
-        stage = Path(private) / "bundle"
+    workspace = TemporaryDirectory(prefix=".research-run-", dir=out.parent) if managed_stage is None else nullcontext(out.parent)
+    with workspace as private:
+        stage = Path(private) / "bundle" if managed_stage is None else managed_stage
         try:
             stage.mkdir(mode=0o700)
+            if bind_stage is not None:
+                bind_stage(identity(stage))
             for name, value in sorted(artifacts.items()):
                 raw = value if isinstance(value, bytes) else canonical_json(value)
                 remaining -= len(raw)
@@ -118,14 +126,41 @@ def publish(
                     raise ResearchError("report_size_limit")
                 inventory[name] = {"size": len(raw), "sha256": digest(raw)}
                 _write(stage / name, raw)
-            projection = {"schema_version": _SCHEMA, "semantic": dict(semantic), "artifacts": inventory}
-            manifest: dict[str, object] = {**projection, "projection_sha256": digest(canonical_json(projection)),
-                                           "operation": dict(operation)}
-            meta = canonical_json(manifest)
+            evidence: dict[str, object] = dict(semantic)
+
+            def manifest_bytes() -> tuple[dict[str, object], bytes]:
+                projection = {"schema_version": _SCHEMA, "semantic": evidence, "artifacts": inventory}
+                manifest: dict[str, object] = {**projection,
+                                               "projection_sha256": digest(canonical_json(projection)),
+                                               "operation": dict(operation)}
+                return manifest, canonical_json(manifest)
+
+            if optional_diagnostics is not None:
+                name = "trade-diagnostics.json"
+                path = stage / name
+                try:
+                    raw = canonical_json(optional_diagnostics)
+                    inventory[name] = {"size": len(raw), "sha256": digest(raw)}
+                    evidence["trade_diagnostics"] = "recorded"
+                    _, plus_optional = manifest_bytes()
+                    if len(raw) + len(plus_optional) > remaining or len(plus_optional) > MAX_MANIFEST_BYTES:
+                        raise ResearchError("report_size_limit")
+                    _write(path, raw)
+                    remaining -= len(raw)
+                except (OSError, ValueError, TypeError):
+                    # Optional telemetry must not change the booked financial report.
+                    if os.path.lexists(path):
+                        _safe_stat(path)
+                        path.unlink()
+                    inventory.pop(name, None)
+                    evidence["trade_diagnostics"] = "unavailable"
+            manifest, meta = manifest_bytes()
             if len(meta) > min(remaining, MAX_MANIFEST_BYTES):
                 raise ResearchError("report_size_limit")
             _write(stage / _MANIFEST, meta)
             _flush_directory(stage)
+            if prepare is not None:
+                prepare(max_bytes - remaining + len(meta), str(manifest["projection_sha256"]), digest(meta))
             if before_promotion is not None:
                 before_promotion()
             _promote(stage, out)

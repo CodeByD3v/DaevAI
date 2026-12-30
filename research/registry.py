@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -264,11 +264,51 @@ CREATE TABLE IF NOT EXISTS release_manifest_pins_v1 (
     run_id TEXT PRIMARY KEY REFERENCES released_runs(id),
     manifest_sha TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS report_publications_v1 (
+    run_id TEXT PRIMARY KEY,
+    registration_id TEXT NOT NULL REFERENCES registrations(id),
+    requester TEXT NOT NULL,
+    grant_sha TEXT NOT NULL,
+    root_id TEXT NOT NULL,
+    root_identity TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    stage_token TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL,
+    stage_identity TEXT,
+    reserved_bytes INTEGER NOT NULL,
+    actual_bytes INTEGER,
+    projection TEXT,
+    manifest_sha TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_report_destination_v1
+ ON report_publications_v1(root_id, destination COLLATE NOCASE) WHERE state != 'CLEANED';
 CREATE TABLE IF NOT EXISTS frozen_report_interruptions_v1 (
     freeze_id TEXT PRIMARY KEY REFERENCES consumed(freeze_id),
     utc_ms INTEGER NOT NULL
 );
 """
+
+
+@dataclass(frozen=True, slots=True)
+class ReportTarget:
+    requester: str
+    grant_sha: str
+    root_id: str
+    root_identity: str
+    destination: str
+    quota_bytes: int
+    max_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReportStage:
+    destination: str
+    token: str
+    state: str
+    identity: str | None
+    reserved_bytes: int
+    projection: str | None
+    manifest_sha: str | None
 
 
 class Registry:
@@ -382,7 +422,7 @@ class Registry:
                 record.registration_id, record.sha256, record.canonical_bytes, record.parent_sha256,
             ))
 
-    def reserve(self, plan: TrialPlan) -> str:
+    def reserve(self, plan: TrialPlan, *, report: ReportTarget | None = None) -> str:
         request = decode(TrialPlan, plan.canonical_bytes)
         attempt_id = uuid4().hex
         with self._write() as connection:
@@ -409,6 +449,8 @@ class Registry:
                 request.canonical_bytes, *requested, request.retry_of,
             ))
             connection.execute("INSERT INTO trial_events VALUES (NULL, ?, 'STARTED', ?, NULL)", (attempt_id, now))
+            if report is not None:
+                self._reserve_report(connection, attempt_id, record, report)
         return attempt_id
 
     @staticmethod
@@ -442,6 +484,14 @@ class Registry:
     def mark_interrupted(self, attempt_id: str) -> None:
         """Called after the coordinator has verified a worker is no longer active."""
         self._transition(attempt_id, "INTERRUPTED", "worker_interrupted")
+
+    def report_attempt_id(self, registration_id: str, trial_id: str) -> str:
+        with self._connection() as connection:
+            row = connection.execute("SELECT id FROM attempts WHERE registration_id=? AND trial_id=?",
+                                     (registration_id, trial_id)).fetchone()
+            if row is None:
+                raise ResearchError("scope_denied")
+            return str(row[0])
 
     def recover_trial_report(self, registration_id: str, attempt_id: str) -> str:
         """Called under the coordinator's exclusive replay lock."""
@@ -506,7 +556,7 @@ class Registry:
                 approved.freeze_id, approved.registration_id, approved.sha256, approved.canonical_bytes,
             ))
 
-    def _consume(self, lease: ReadLease, freeze: Freeze) -> str:
+    def _consume(self, lease: ReadLease, freeze: Freeze, report: ReportTarget | None = None) -> str:
         lease.recheck()
         if (lease.operation != "evaluate-frozen" or lease.grant.sha256 != freeze.grant_sha256
                 or lease.plan.evaluation != freeze.evaluation or lease.grant.source.venue != "synthetic"
@@ -529,13 +579,18 @@ class Registry:
             })
             connection.execute("INSERT INTO access_events VALUES (NULL, ?, ?, ?)",
                                (freeze.freeze_id, event.canonical_bytes, audit))
+            if report is not None:
+                self._reserve_report(connection, freeze.freeze_id, self._registration(connection, freeze.registration_id),
+                                     report)
         return access_id
 
     @contextmanager
-    def frozen_access(self, lease: ReadLease, freeze: Freeze) -> Iterator[ReadLease]:
+    def frozen_access(
+        self, lease: ReadLease, freeze: Freeze, *, report: ReportTarget | None = None,
+    ) -> Iterator[ReadLease]:
         """Consume before yielding a read capability; interruption is never refunded."""
         try:
-            access_id = self._consume(lease, freeze)
+            access_id = self._consume(lease, freeze, report)
         except ResearchError as error:
             if error.reason != "registry_unavailable":
                 self._log_denial(freeze.freeze_id, error.reason)
@@ -644,6 +699,93 @@ class Registry:
         if connection.execute("SELECT 1 FROM contamination WHERE grant_sha=?", (grant_sha,)).fetchone():
             raise ResearchError("contaminated_grant")
 
+    @staticmethod
+    def _snapshot_usage(connection: sqlite3.Connection, root_id: str) -> list[tuple[str, int]]:
+        return connection.execute(
+            "SELECT e.state, COALESCE(e.actual_bytes,"
+            " CASE WHEN e.state='STARTED' OR (o.cleanup_pending=1 AND COALESCE(s.payload_possible,1)=1)"
+            " THEN a.reserved_bytes ELSE 0 END)"
+            " FROM acquisitions a JOIN acquisition_events e ON"
+            " e.sequence=(SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id)"
+            " LEFT JOIN acquisition_outcomes_v1 o ON o.id=a.id"
+            " LEFT JOIN acquisition_staging_v2 s ON s.id=a.id WHERE a.root_id=?",
+            (root_id,),
+        ).fetchall()
+
+    @staticmethod
+    def _report_usage(connection: sqlite3.Connection, root_id: str) -> int:
+        (used,) = connection.execute(
+            "SELECT COALESCE(SUM(CASE WHEN state='RELEASED' THEN actual_bytes ELSE reserved_bytes END),0)"
+            " FROM report_publications_v1 WHERE root_id=? AND state!='CLEANED'", (root_id,),
+        ).fetchone()
+        return int(used)
+
+    def _reserve_report(
+        self, connection: sqlite3.Connection, run_id: str, record: Registration, target: ReportTarget,
+    ) -> None:
+        if record.grant_sha256 != target.grant_sha:
+            raise ResearchError("scope_denied")
+        retained = sum(size for _, size in self._snapshot_usage(connection, target.root_id))
+        retained += self._audit_bytes(connection, target.root_id) + self._report_usage(connection, target.root_id)
+        available = min(target.max_bytes, target.quota_bytes - retained)
+        if available <= 0:
+            raise ResearchError("report_quota")
+        if (connection.execute("SELECT 1 FROM acquisitions WHERE root_id=? AND destination=? COLLATE NOCASE",
+                               (target.root_id, target.destination)).fetchone()
+                or connection.execute("SELECT 1 FROM released_runs WHERE path=? COLLATE NOCASE",
+                                      (target.destination,)).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM report_publications_v1 WHERE root_id=? AND destination=? COLLATE NOCASE"
+                    " AND state!='CLEANED'", (target.root_id, target.destination),
+                ).fetchone()):
+            raise ResearchError("destination_reserved")
+        connection.execute(
+            "INSERT INTO report_publications_v1 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RESERVED', NULL, ?, NULL, NULL, NULL)",
+            (run_id, record.registration_id, target.requester, target.grant_sha, target.root_id, target.root_identity,
+             target.destination, uuid4().hex, available),
+        )
+
+    def report_stage(
+        self, run_id: str, registration_id: str, lease: ReadLease, root_id: str, root_identity: str,
+    ) -> ReportStage | None:
+        lease.recheck()
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT registration_id, requester, grant_sha, root_id, root_identity, destination, stage_token,"
+                " state, stage_identity, reserved_bytes, projection, manifest_sha"
+                " FROM report_publications_v1 WHERE run_id=?", (run_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        if row[:5] != (registration_id, lease.grant.requester, lease.grant.sha256, root_id, root_identity):
+            raise ResearchError("scope_denied")
+        return ReportStage(*row[5:])
+
+    def bind_report_stage(self, run_id: str, identity: str) -> None:
+        with self._write() as connection:
+            if not connection.execute(
+                "UPDATE report_publications_v1 SET state='STAGING', stage_identity=?"
+                " WHERE run_id=? AND state='RESERVED'", (identity, run_id),
+            ).rowcount:
+                raise ResearchError("report_integrity")
+
+    def prepare_report(self, run_id: str, size: int, projection: str, manifest_sha: str) -> None:
+        with self._write() as connection:
+            if not connection.execute(
+                "UPDATE report_publications_v1 SET state='PREPARED', actual_bytes=?, projection=?, manifest_sha=?"
+                " WHERE run_id=? AND state='STAGING' AND ?>0 AND ?<=reserved_bytes",
+                (size, projection, manifest_sha, run_id, size, size),
+            ).rowcount:
+                raise ResearchError("report_integrity")
+
+    def finish_report_cleanup(self, run_id: str) -> None:
+        with self._write() as connection:
+            if not connection.execute(
+                "UPDATE report_publications_v1 SET state='CLEANED' WHERE run_id=? AND state!='RELEASED'"
+                " AND NOT EXISTS (SELECT 1 FROM released_runs WHERE id=?)", (run_id, run_id),
+            ).rowcount:
+                raise ResearchError("report_integrity")
+
     def reserve_acquisition(
         self, lease: ReadLease, root_id: str, destination: str, quota_bytes: int,
     ) -> tuple[str, int]:
@@ -652,25 +794,20 @@ class Registry:
             raise ResearchError("scope_denied")
         acquisition = uuid4().hex
         with self._write() as connection:
-            current = connection.execute(
-                "SELECT e.state, COALESCE(e.actual_bytes, "
-                " CASE WHEN o.cleanup_pending=1 AND COALESCE(s.payload_possible,1)=1"
-                " THEN a.reserved_bytes ELSE 0 END)"
-                " FROM acquisitions a JOIN acquisition_events e ON"
-                " e.sequence=(SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id)"
-                " LEFT JOIN acquisition_outcomes_v1 o ON o.id=a.id"
-                " LEFT JOIN acquisition_staging_v2 s ON s.id=a.id WHERE a.root_id=?",
-                (root_id,),
-            ).fetchall()
+            current = self._snapshot_usage(connection, root_id)
             if any(state == "STARTED" for state, _ in current):
                 raise ResearchError("acquisition_in_progress")
             retained = sum(size for _, size in current)
-            retained += self._audit_bytes(connection, root_id)
+            retained += self._audit_bytes(connection, root_id) + self._report_usage(connection, root_id)
             available = min(MAX_SNAPSHOT_BYTES, quota_bytes - retained)
             if available <= 0:
                 raise ResearchError("snapshot_quota")
-            if connection.execute("SELECT 1 FROM acquisitions WHERE root_id=? AND destination=?",
-                                  (root_id, destination)).fetchone():
+            if (connection.execute("SELECT 1 FROM acquisitions WHERE root_id=? AND destination=? COLLATE NOCASE",
+                                   (root_id, destination)).fetchone()
+                    or connection.execute(
+                        "SELECT 1 FROM report_publications_v1 WHERE root_id=? AND destination=? COLLATE NOCASE"
+                        " AND state!='CLEANED'", (root_id, destination),
+                    ).fetchone()):
                 raise ResearchError("destination_reserved")
             connection.execute("INSERT INTO acquisitions VALUES (?, ?, ?, ?, ?, ?, ?)", (
                 acquisition, root_id, destination, lease.grant.sha256, lease.plan.sha256,
@@ -886,13 +1023,9 @@ class Registry:
         self.snapshot_location(lease, reference, root_id)
         with self._write() as connection:
             lease.require_snapshot(reference)
-            used, = connection.execute(
-                "SELECT COALESCE(SUM(CASE WHEN e.state='PUBLISHED' THEN e.actual_bytes"
-                " WHEN e.state IN ('STARTED', 'PREPARED') THEN a.reserved_bytes ELSE 0 END), 0)"
-                " FROM acquisitions a JOIN acquisition_events e ON e.sequence="
-                " (SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id) WHERE a.root_id=?", (root_id,),
-            ).fetchone()
-            if used + self._audit_bytes(connection, root_id) + len(body) > quota_bytes:
+            used = sum(size for _, size in self._snapshot_usage(connection, root_id))
+            used += self._audit_bytes(connection, root_id) + self._report_usage(connection, root_id)
+            if used + len(body) > quota_bytes:
                 raise ResearchError("snapshot_quota")
             connection.execute("INSERT INTO coverage_audits VALUES (?, ?, ?, ?, ?)",
                                (audit_id, reference.acquisition_id, reference.manifest_sha256, digest(body), body))
@@ -1501,6 +1634,14 @@ class Registry:
                 if (final is None or final.state != "RECORDED" or summary.completeness != "complete"
                         or summary.contamination != "none_observed"):
                     raise ResearchError("access_accounting_incomplete")
+            journal = connection.execute(
+                "SELECT state, registration_id, requester, destination, projection, manifest_sha"
+                " FROM report_publications_v1 WHERE run_id=?", (run_id,),
+            ).fetchone()
+            if journal is not None:
+                if journal != ("PREPARED", registration_id, requester, path, projection, manifest_sha):
+                    raise ResearchError("report_integrity")
+                connection.execute("UPDATE report_publications_v1 SET state='RELEASED' WHERE run_id=?", (run_id,))
             connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
                                (run_id, registration_id, requester, path, projection))
             connection.execute("INSERT INTO release_manifest_pins_v1 VALUES (?, ?)", (run_id, manifest_sha))

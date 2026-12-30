@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from backtest.diagnostics import DiagnosticRecorder
+from research import reports
 from research.contracts import (
     BAR_MS,
     ActivePolicy,
@@ -99,7 +101,8 @@ def frozen_fixture_content(source: SourceIdentity, windows: tuple[ReadWindow, ..
 @pytest.mark.parametrize("fault", (
     None, "contamination", "pin", "interruption", "source-event", "source-clock",
     "source-market", "source-family", "source-malformed", "source-failure", "journal",
-    "power-preflight", "hard-report-promotion",
+    "power-preflight", "hard-report-promotion", "hard-report-required", "hard-report-manifest",
+    "hard-report-generation", "hard-report-released",
 ))
 def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_path: Path, monkeypatch, fault) -> None:
     registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 40 * W)
@@ -149,13 +152,14 @@ def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_p
     coordinator = Coordinator(registry, tmp_path, "owner-root", lambda: policy,
                               quota_bytes=1 << 30, clock=lambda: 40 * W)
     output = tmp_path / "full-release"
-    if fault == "hard-report-promotion":
+    if fault is not None and fault.startswith("hard-report-"):
         (tmp_path / "fixture-policy.json").write_bytes(policy.canonical_bytes)
         script = """
 import os
 import sys
 from pathlib import Path
 import research.reports
+import research.runner
 from research.contracts import BAR_MS, ActivePolicy
 from research.registry import Registry
 from research.runner import Coordinator
@@ -170,17 +174,48 @@ def die(stage, destination):
     assert (stage / "run-manifest.json").is_file()
     assert not destination.exists()
     os._exit(91)
-research.reports._promote = die
+mode = sys.argv[2]
+if mode == "hard-report-promotion":
+    research.reports._promote = die
+elif mode == "hard-report-generation":
+    research.runner._study_outputs = lambda *args, **kwargs: os._exit(91)
+elif mode == "hard-report-released":
+    commit = registry.record_release
+    def stop_after_release(*args, **kwargs):
+        commit(*args, **kwargs)
+        os._exit(91)
+    registry.record_release = stop_after_release
+else:
+    write = research.reports._write
+    def stop_after_write(path, raw):
+        write(path, raw)
+        if (path.name == "run-manifest.json") == (mode == "hard-report-manifest"):
+            os._exit(91)
+    research.reports._write = stop_after_write
 coordinator.evaluate_frozen("full-run", root / "full-release")
 """
-        executed = subprocess.run([sys.executable, "-B", "-c", script, str(tmp_path)],
+        executed = subprocess.run([sys.executable, "-B", "-c", script, str(tmp_path), fault],
                                   capture_output=True, check=False, timeout=45)
         assert executed.returncode == 91, (executed.stdout, executed.stderr)
+        if fault == "hard-report-released":
+            baseline = coordinator.verify(record.registration_id, freeze.freeze_id)
+            for _ in range(2):
+                assert coordinator.recover_report(record.registration_id, freeze.freeze_id) == "RELEASED"
+            assert coordinator.verify(record.registration_id, freeze.freeze_id) == baseline
+            assert not list(tmp_path.glob(".research-run-*"))
+            return
         assert not output.exists()
-        assert [event.state for event in registry.access_events(freeze.freeze_id)] == ["STARTED", "RECORDED"]
+        expected = ["STARTED"] if fault == "hard-report-generation" else ["STARTED", "RECORDED"]
+        assert [event.state for event in registry.access_events(freeze.freeze_id)] == expected
+        assert bool(list(tmp_path.glob(".research-run-*"))) == (fault != "hard-report-generation")
+        with registry._connection() as connection:
+            assert Registry._report_usage(connection, "owner-root") == 64 << 10
         monkeypatch.setattr(coordinator, "_source", lambda *_: pytest.fail("reopened a consumed source"))
         for _ in range(2):
             assert coordinator.recover_report(record.registration_id, freeze.freeze_id) == "INTERRUPTED"
+        assert not list(tmp_path.glob(".research-run-*"))
+        with registry._connection() as connection:
+            assert Registry._report_usage(connection, "owner-root") == 0
         with pytest.raises(ResearchError, match="report_interrupted"):
             registry.record_release(freeze.freeze_id, record.registration_id, grant.requester, output.name,
                                     PIN, PIN, frozen_grant_sha=grant.sha256)
@@ -314,7 +349,7 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
 @pytest.mark.parametrize("inference_fault", (
     None, "worker_timeout", "worker_rss_limit", "inference_work_limit", "binding-sensitivity", "funding_coverage",
     "funding-ledger-integrity", "prior-coverage-ineligible", "terminal-journal",
-    "multi-missing-mark", "multi-revision-conflict", "hard-release-crash",
+    "multi-missing-mark", "multi-revision-conflict", "hard-release-crash", "optional-diagnostics",
 ))
 async def test_synthetic_lifecycle_reproduces_without_source_fallback(
     tmp_path: Path, monkeypatch, inference_fault,
@@ -367,7 +402,7 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
                                                  else (1,), resamples=999,
                                                  alpha=.05, seed=6, plausibility_sha256=PIN),
                          minimum_effect=.001, target_power=.80, max_report_bytes=8 << 20,
-                         power_window=span(34, 44),
+                         trade_diagnostics=inference_fault == "optional-diagnostics", power_window=span(34, 44),
                          qualification=registered_price if inference_fault == "funding-ledger-integrity" else None)
     folds = FoldDesign(mode="expanding", reuse_validation=True, embargo_ms=0, folds=(
         Fold(fold_id="a", train=span(0, 4), validation=span(6, 12)),
@@ -453,6 +488,37 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
         assert registry.trials("fixture")[-1].reason == "funding_price_reconciliation"
         assert not (tmp_path / "run0").exists()
         return
+    if inference_fault == "optional-diagnostics":
+        run0 = tmp_path / "run0"
+        run1 = tmp_path / "run1"
+        original = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, run0)
+        first = coordinator.verify("fixture", original.run_id)
+        diagnostic = json.loads((run0 / "trade-diagnostics.json").read_bytes())
+        assert diagnostic["schema_version"] == 1 and len(diagnostic["arms"]) == 27
+
+        def fail_aggregation(*_args):
+            raise ValueError("test optional diagnostic aggregation")
+
+        write = reports._write
+
+        def fail_optional_write(path, raw):
+            if path.name == "trade-diagnostics.json":
+                write(path, raw[:20])
+                raise OSError("test partial optional diagnostic write")
+            write(path, raw)
+
+        monkeypatch.setattr(DiagnosticRecorder, "finish", fail_aggregation)
+        monkeypatch.setattr(reports, "_write", fail_optional_write)
+        degraded = coordinator.run_development("fixture", "trial1", snapshot.acquisition_id, run1)
+        second = coordinator.verify("fixture", degraded.run_id)
+        assert first["semantic"]["trade_diagnostics"] == "recorded"
+        assert second["semantic"]["trade_diagnostics"] == "unavailable"
+        assert {"trade-diagnostics.json"} == set(first["artifacts"]) - set(second["artifacts"])
+        for artifact in second["artifacts"]:
+            assert (run1 / artifact).read_bytes() == (run0 / artifact).read_bytes()
+        assert not (run1 / "trade-diagnostics.json").exists()
+        assert registry.trials("fixture")[-1].state == "RECORDED"
+        return
     if inference_fault == "hard-release-crash":
         fixture_policy = tmp_path / "fixture-policy.json"
         fixture_policy.write_bytes(active[0].canonical_bytes)
@@ -487,11 +553,44 @@ coordinator.run_development("fixture", "trial0", sys.argv[2], root / "run0")
         assert (tmp_path / "run0" / "run-manifest.json").exists()
         with pytest.raises(ResearchError, match="scope_denied"):
             coordinator.verify("fixture", events[-1].attempt_id)
+        recovery_program = """
+import os
+import sys
+from pathlib import Path
+from research.contracts import BAR_MS, ActivePolicy
+from research.registry import Registry
+from research.runner import Coordinator
+
+root = Path(sys.argv[1])
+registry = Registry(root / "registry.sqlite", clock=lambda: 3 * BAR_MS)
+coordinator = Coordinator(registry, root, "owner-root",
+                          lambda: ActivePolicy.model_validate_json((root / "fixture-policy.json").read_bytes()),
+                          quota_bytes=1 << 30, clock=lambda: 38 * BAR_MS)
+unlink = Path.unlink
+def die(self, *args, **kwargs):
+    unlink(self, *args, **kwargs)
+    if self.name == "run-manifest.json":
+        os._exit(92)
+Path.unlink = die
+coordinator.recover_trial("fixture", "trial0")
+"""
+        interrupted = await asyncio.to_thread(
+            subprocess.run, [sys.executable, "-B", "-c", recovery_program, str(tmp_path)],
+            capture_output=True, check=False, timeout=30,
+        )
+        assert interrupted.returncode == 92, (interrupted.stdout, interrupted.stderr)
+        assert not (tmp_path / "run0").exists()
+        private, = tmp_path.glob(".research-run-*")
+        assert not (private / "run-manifest.json").exists() and (private / "decision.json").exists()
+        with registry._connection() as connection:
+            assert Registry._report_usage(connection, "owner-root") == design.max_report_bytes
         with monkeypatch.context() as patch:
             patch.setattr(coordinator.store, "open_snapshot", lambda *_: pytest.fail("recovery opened input"))
             for _ in range(2):
-                result = coordinator.recover_report("fixture", events[-1].attempt_id)
-                assert result == "INTERRUPTED"
+                assert coordinator.recover_trial("fixture", "trial0") == (events[-1].attempt_id, "INTERRUPTED")
+        assert not private.exists()
+        with registry._connection() as connection:
+            assert Registry._report_usage(connection, "owner-root") == 0
         assert [event.state for event in registry.trials("fixture")] == ["STARTED", "EXPOSED", "INTERRUPTED"]
         with pytest.raises(ResearchError, match="trial_already_registered"):
             coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "unspent")

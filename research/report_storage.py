@@ -1,0 +1,72 @@
+"""Filesystem ownership and cleanup for an attempt's reserved report directory."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from research.contracts import ResearchError
+from research.datasets import _flush_directory, _promote, _safe_stat
+
+_REPORT_FILE = re.compile(r"^[a-z][a-z0-9_-]{0,63}\.(json|csv|txt|md)$")
+_MAX_REPORT_FILES = 128
+
+
+def identity(path: Path) -> str:
+    try:
+        info = _safe_stat(path, directory=True)
+        if not info.st_ino:
+            raise ResearchError("report_integrity")
+        return f"{info.st_dev}:{info.st_ino}"
+    except OSError:
+        raise ResearchError("report_integrity") from None
+
+
+def stage_path(root: Path, token: str) -> Path:
+    if not re.fullmatch("[a-f0-9]{32}", token):
+        raise ResearchError("report_integrity")
+    return root / f".research-run-{token}"
+
+
+def reclaim_stage(stage: Path, expected: str | None) -> None:
+    """Remove only flat artifacts in the enrolled staging directory."""
+    if not os.path.lexists(stage):
+        return
+    observed = identity(stage)
+    if expected is not None and observed != expected:
+        raise ResearchError("report_integrity")
+    try:
+        with os.scandir(stage) as stream:
+            files = []
+            for entry in stream:
+                if expected is None or len(files) >= _MAX_REPORT_FILES or not _REPORT_FILE.fullmatch(entry.name):
+                    raise ResearchError("report_integrity")
+                artifact = stage / entry.name
+                _safe_stat(artifact)
+                files.append(artifact)
+        # Remove the manifest first. Repeated cleanup can use the directory identity.
+        for path in sorted(files, key=lambda entry: (entry.name != "run-manifest.json", entry.name)):
+            path.unlink()
+        stage.rmdir()
+        _flush_directory(stage.parent)
+    except OSError:
+        raise ResearchError("report_cleanup_incomplete") from None
+
+
+def retire_output(out: Path, stage: Path, expected: str | None) -> bool:
+    """Privatize an exact published inode before any deletion."""
+    if (expected is None or not os.path.lexists(out) or os.path.lexists(stage)):
+        return False
+    try:
+        observed = identity(out)
+    except ResearchError:
+        # A path conflict must never allow removal of another filesystem object.
+        return False
+    if observed != expected:
+        return False
+    try:
+        _promote(out, stage)
+    except OSError:
+        raise ResearchError("report_cleanup_incomplete") from None
+    return True
