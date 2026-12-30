@@ -1,0 +1,16 @@
+{
+  "checkpoint_revision": "c11f7e9a1268095a99388fb7e537b253325d4383",
+  "application_revision": "f4cc8c41548a19db141c80a4865e5f94acdce979",
+  "matched_inference_objects": 9,
+  "matched_bootstrap_index_commitments": 27,
+  "same_detection_flags": 9,
+  "runtime_and_identity_field_changes": {
+    "commitments/[]/decisions_sha256": 27,
+    "dataset_sha256": 9,
+    "fold_plan/registration_sha256": 9,
+    "proof": 9,
+    "runtime_sha256": 9
+  },
+  "official_seeds": 0,
+  "official_replications": 0
+}

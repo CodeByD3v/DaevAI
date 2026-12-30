@@ -246,6 +246,13 @@ reproducible coverage-audit option for authorized research scope. [P1-C merge](P
 
 ### F12 — Fingerprints are not immutable input snapshots (P1-D)
 
+**2026-12-30 engineering checkpoint.** Fresh-process recovery covers
+durable scoped cleanup and preservation of the exact published inputs.
+A restricted Windows process and ordinary SCRAM role completed the
+approved synthetic frozen release. Production or prospective authorization,
+remaining restricted fault combinations and F12 sign-off are open.
+[Recovery and release evidence](evidence/p1d_readiness_candidate.md)
+
 **2026-12-29 engineering checkpoint.** The retained-input path now
 verifies the enrolled PostgreSQL schema-qualified relation and principal
 before family payload reads. Full cross-family and restricted-worker

@@ -1,0 +1,15 @@
+{
+  "previous_revision": "5e5cdeabbcd7a6fcff9d9b4d2f4a64b87bb3e9fd",
+  "candidate_revision": "c11f7e9a1268095a99388fb7e537b253325d4383",
+  "matched_inference_objects": 9,
+  "matched_sampled_index_commitments": 27,
+  "runtime_pin_changes": {
+    "commitments/[]/decisions_sha256": 27,
+    "dataset_sha256": 9,
+    "fold_plan/registration_sha256": 9,
+    "proof": 9,
+    "runtime_sha256": 9
+  },
+  "official_seeds": 0,
+  "official_replications": 0
+}

@@ -6,6 +6,47 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### 2026-12-30 · Qualification remediation
+
+At `f4cc8c41548a19db141c80a4865e5f94acdce979` the standard suite
+passed 1,195 tests with 26 database-only skips. Disposable SCRAM
+PostgreSQL passed 1,221 with zero skips. Four frozen P1-B projections
+and 20 audited-main artifact comparisons matched. Independent retest
+confirmed all four fixes and checked the realized-power support boundary.
+
+The restricted Windows and ordinary SCRAM identities exercised the
+actual one-shot synthetic release. The deployed real frozen path and
+approved candidate remain open. The native hard host qualification
+still fails closed. W10 remains 19 passed, 27 partial, 2 blocked and
+1 downstream. F07 and F12 owner sign-offs are open. No official seeds
+or official replications were consumed.
+[Exact candidate evidence](evidence/p1d_readiness_candidate.md#independent-qualification-review-and-remediation) ·
+[Independent retest](evidence/p1d_f4cc8c4_independent_qualification_retest.md)
+
+### 2026-12-29 · Acquisition recovery and qualification candidate
+
+At application `c11f7e9a1268095a99388fb7e537b253325d4383`, the
+standard suite passed 1,190 tests with 26 database-only skips in 158.59 s.
+The complete SCRAM PostgreSQL suite passed 1,216 with zero skips in
+181.82 s. All four frozen P1-B projections and 20 audited-main
+artifact comparisons matched. The retained-input oracle denied all 28
+shard corruptions and the descriptor mutation before consumption.
+
+Fresh-process snapshot fixtures cover producer and recoverer death,
+rollback and promotion, concurrent and repeated recovery, exact-scope
+renewal and quota-safe interrupted cleanup. W10-12 and W10-48 pass in
+the tested synthetic and disposable scope. The updated matrix records
+19 passed, 27 partial, 2 blocked and 1 downstream.
+
+The coverage gate and registered funding-price sensitivity are
+implemented with focused evidence. The full deployment-bound worker
+and integrated qualification permutations remain open. The current
+workstation does not demonstrate the exact hard working-set or transient
+storage limits. The official programme, F07/F12 scoped sign-offs,
+independent final acceptance and approval to merge remain open.
+[Candidate evidence](evidence/p1d_readiness_candidate.md) ·
+[Independent audit](P1D_FINAL_GAP_REGISTER.md)
+
 ### 2026-12-29 · Schedule-preserving inference
 
 Application revision `5e5cdeabbcd7a6fcff9d9b4d2f4a64b87bb3e9fd`

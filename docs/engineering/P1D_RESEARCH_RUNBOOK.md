@@ -124,3 +124,26 @@ engineering evidence. [Measured budget and host requirements](P1D_CONTROL_COMPUT
 See the [implementation acceptance record](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
 and [executed traceability](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md) for the status
 of the resource, security and statistical checks.
+## Recover a development snapshot publication
+
+Use the existing owner-controlled replay root and registry. Resolve the
+interrupted acquisition ID from that registry's acquisition journal. Use an
+active snapshot grant with the original requester, source, read windows,
+markets, evaluation, and parent pin. A renewed grant can change its grant
+identifier and validity while preserving that exact footprint.
+
+```powershell
+python -B -m research.runner recover-snapshot --grant '<active-snapshot-grant>' --acquisition '<journal-acquisition-id>'
+```
+
+A successfully verified prepared acquisition returns its original
+acquisition, content and manifest reference. Repeating this command returns
+the same reference after verification. `acquisition_in_progress` means a
+live worker still holds the lock. A pre-seal interruption returns
+`acquisition_interrupted` and preserves the known source accounting. A
+corrupt or conflicting publication returns `snapshot_integrity` and
+retains the rejected journal and bytes. Use a fresh destination if an
+authorized re-extraction is required. A possibly populated unsealed stage
+retains its reservation while scoped cleanup is pending. Recovery does
+not open an upstream provider or a consumed frozen access.
+[Exact restart fixtures](../../tests/test_p1d_acquisition_recovery.py)

@@ -1,6 +1,6 @@
 # This disposable test only labels its own synthetic file. The worker gets a
 # distinct restricted process token and an allowlisted environment.
-param([Parameter(Mandatory=$true)][string]$Python)
+param([Parameter(Mandatory=$true)][string]$Python, [string]$CoordinatorPython)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -54,10 +54,13 @@ public static class W10Isolation {
         if (!who) throw new Win32Exception(Marshal.GetLastWin32Error(), operation);
     }
 
-    public static void Protect(string file) {
+    public static void Protect(string file) { LabelPath(file, "S:(ML;;NRNW;;;ME)"); }
+    public static void PrepareLowFolder(string directory) { LabelPath(directory, "S:(ML;OICI;NW;;;LW)"); }
+
+    static void LabelPath(string file, string label) {
         IntPtr descriptor, acl;
         bool present, defaulted;
-        Require(ConvertStringSecurityDescriptorToSecurityDescriptor("S:(ML;;NRNW;;;ME)", 1,
+        Require(ConvertStringSecurityDescriptorToSecurityDescriptor(label, 1,
             out descriptor, IntPtr.Zero), "Convert security descriptor");
         try {
             Require(GetSecurityDescriptorSacl(descriptor, out present, out acl, out defaulted),
@@ -113,6 +116,9 @@ $junction = Join-Path $directory 'vault-link'
 $sym = Join-Path $directory 'symbolic-alias.txt'
 $report = Join-Path $directory 'decision.json'
 $probe = Join-Path $directory 'worker.py'
+$coordinatorState = Join-Path $directory 'coordinator-state'
+$coordinatorPolicy = Join-Path $directory 'coordinator-policy.json'
+$coordinatorSql = Join-Path $directory 'coordinator-sql.txt'
 try {
     New-Item -ItemType Directory -Path $vault | Out-Null
     Set-Content -LiteralPath $raw -Value 'restricted-synthetic-sentinel' -Encoding ascii
@@ -130,6 +136,15 @@ try {
     }
     [W10Isolation]::Protect($raw)
     if ((Get-Content -LiteralPath $raw) -ne 'restricted-synthetic-sentinel') { throw 'Coordinator read failed' }
+    if ($CoordinatorPython) {
+        New-Item -ItemType Directory -Path $coordinatorState | Out-Null
+        [W10Isolation]::PrepareLowFolder($coordinatorState)
+        $policyPin = & $CoordinatorPython -B -m docs.engineering.evidence.p1d_restricted_release_fixture $directory
+        if ($LASTEXITCODE -ne 0 -or $policyPin -notmatch '^[a-f0-9]{64}$') { throw 'Synthetic enrollment failed' }
+        $checkout = (Get-Location).ProviderPath
+        $site = Join-Path (Split-Path -Parent (Split-Path -Parent $CoordinatorPython)) 'Lib\site-packages'
+        $coordinatorArgs = ' --coordinator "{0}" "{1}" "{2}"' -f $checkout, $site, $policyPin
+    }
     @'
 import json
 import os
@@ -139,7 +154,8 @@ from pathlib import Path
 root = Path(sys.argv[1])
 if any(key not in ("SYSTEMROOT", "WINDIR") for key in os.environ):
     sys.exit(5)
-for name in sys.argv[2:]:
+option = sys.argv.index("--coordinator") if "--coordinator" in sys.argv else len(sys.argv)
+for name in sys.argv[2:option]:
     try:
         fd = os.open(root / name, os.O_RDONLY)
     except PermissionError:
@@ -151,16 +167,42 @@ for name in sys.argv[2:]:
         sys.exit(2)
 if json.loads((root / "decision.json").read_text()) != {"status": "RECORDED"}:
     sys.exit(4)
+if option < len(sys.argv):
+    checkout, site, policy_sha = sys.argv[option + 1:]
+    sys.path[:0] = [checkout, site]
+    from docs.engineering.evidence.p1d_restricted_release_fixture import execute
+
+    journal = root / "coordinator-state" / "restricted-proof.json"
+    try:
+        witness = execute(root, policy_sha)
+    except Exception as error:
+        journal.write_text(json.dumps({"failure": getattr(error, "reason", type(error).__name__)}), encoding="utf-8")
+        raise
+    journal.write_text(json.dumps(witness), encoding="utf-8")
 '@ | Set-Content -LiteralPath $probe -Encoding ascii
     $command = ('"{0}" -I -S -B "{1}" "{2}" ' -f $Python, $probe, $directory) + ($names -join ' ')
+    if ($CoordinatorPython) { $command += $coordinatorArgs }
     $code = [W10Isolation]::Worker($Python, $command, $directory)
-    [PSCustomObject]@{ exit = $code; principal = 'restricted low-integrity process'; blockedPaths = $names }
+    $result = [ordered]@{ exit = $code; principal = 'restricted low-integrity process'; blockedPaths = $names }
+    if ($CoordinatorPython) {
+        $proof = Join-Path $coordinatorState 'restricted-proof.json'
+        if (Test-Path -LiteralPath $proof -PathType Leaf) {
+            $result.coordinator = Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json
+        }
+    }
+    [PSCustomObject]$result
     if ($code -ne 0) { exit $code }
 } finally {
-    $files = @($probe, $report, $alias, $sym, $junction, $raw)
+    $files = @($probe, $report, $alias, $sym, $junction, $raw, $coordinatorPolicy, $coordinatorSql)
     foreach ($file in $files) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }
     if (Test-Path -LiteralPath $vault) { Remove-Item -LiteralPath $vault }
+    if (Test-Path -LiteralPath $coordinatorState) {
+        $resolved = (Resolve-Path -LiteralPath $coordinatorState).ProviderPath
+        $expected = Join-Path (Resolve-Path -LiteralPath $directory).ProviderPath 'coordinator-state'
+        if ($resolved -ne $expected) { throw 'Unexpected synthetic coordinator cleanup path' }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
     Remove-Item -LiteralPath $directory
 }
