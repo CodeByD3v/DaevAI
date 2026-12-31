@@ -91,13 +91,17 @@ class AvailabilityIndex:
         self._files[index] = existing
         return existing
 
-    def rows(self, window: ReadWindow, scope_sha: str) -> Iterator[Observation]:
+    def rows(self, window: ReadWindow, scope_sha: str, *, funding_not_before: int | None = None) -> Iterator[Observation]:
         source = self.snapshot.manifest.source
+        floor = funding_not_before if window.stream.family == "funding" else None
+        start_ms = window.start_ms if floor is None else max(window.start_ms, floor)
+        if start_ms >= window.end_ms:
+            return
         query = self._db.execute(
             "SELECT available, record, event, shard, offset FROM positions"
             " WHERE market=? AND family=? AND event>=? AND event<?"
             " ORDER BY available, record, event, shard, offset",
-            (window.stream.market.symbol, window.stream.family, window.start_ms, window.end_ms),
+            (window.stream.market.symbol, window.stream.family, start_ms, window.end_ms),
         )
         try:
             for available, identity, event, index, offset in query:
@@ -115,6 +119,8 @@ class AvailabilityIndex:
                     window.stream.market.symbol, window.stream.family, available, identity, event,
                 ):
                     raise ResearchError("invalid_availability_index")
+                if floor is not None and row.event_ms < floor:
+                    continue
                 evidence = Evidence(scope_sha, source.network, source.name, window.stream.market, identity,
                                     _event(row), row.observed_ms, row.available_ms, row.availability_ref)
                 yield _observation(row, evidence)

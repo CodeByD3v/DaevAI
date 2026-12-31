@@ -96,11 +96,16 @@ def snapshot_decisions(
     first_close = warmup_start_ms + BAR_MS + profile.decision_lag_ms
     if first_close >= trading.end:
         raise ResearchError("insufficient_decision_warmup")
+    if type(funding_start_ms) is not int or not start <= funding_start_ms < trading.end:
+        raise ResearchError("unauthorized_read_window")
+    # P1-C declares one common first seal. Until the independently registered
+    # funding window opens, supply no funding observation to those warmup seals.
+    funding_not_before = funding_start_ms if funding_start_ms > first_close else None
     request = ResearchRequest(pin, source.network, source.name, manifest.purpose, markets,
-                              first_close, trading.end, first_close, funding_start_ms)
+                              first_close, trading.end, first_close, min(funding_start_ms, first_close))
     with AvailabilityIndex(snapshot, private_root) as index:
         inputs = ApprovedInputs(pin, source.network, source.name, manifest.purpose,
-                                lambda window: index.rows(window, pin))
+                                lambda window: index.rows(window, pin, funding_not_before=funding_not_before))
         guard = lease.require_payload if manifest.purpose == "qualified_prospective" else None
         yield from seal_decisions(scope, request, inputs, profile, parameters,
                                   expected_manifest=expected_manifest, prospective_guard=guard)

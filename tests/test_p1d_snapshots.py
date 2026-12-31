@@ -360,3 +360,48 @@ async def test_recover_prepared_publication_without_a_second_source_read(tmp_pat
     assert store.recover_development(grant, reference) == reference
     assert store.recover_development(grant, reference) == reference
     assert source.opens == 1
+
+
+@pytest.mark.asyncio
+async def test_long_candle_warmup_does_not_widen_the_registered_funding_window(tmp_path: Path) -> None:
+    events = Span(start=0, end=4 * W)
+    evidence = Span(start=0, end=5 * W)
+    windows = (ReadWindow(family="lifetime", event=Span(start=0, end=1), evidence=evidence),
+               ReadWindow(family="trade", event=events, evidence=evidence),
+               ReadWindow(family="funding", event=events, evidence=evidence))
+    base = lease()
+    grant = base.grant.model_copy(update={"evaluation": events, "windows": windows,
+                                          "closed_through_ms": events.end, "development_end_ms": evidence.end})
+
+    def scoped(operation: Operation, reference: SnapshotRef | None = None) -> ReadLease:
+        authorized = grant.model_copy(update={"snapshots": () if reference is None else (reference,)})
+        plan = base.plan.model_copy(update={"evaluation": events, "windows": windows, "snapshot": reference,
+                                            "grant_sha256": authorized.sha256})
+        active = ActivePolicy(requester=authorized.requester, grants=(authorized,), protected=())
+        return authorize(plan, lambda: active, operation, clock=lambda: 5 * W)
+
+    listing = SourceRow("lifetime", "AAA", 0, "listing", "listed", 0, 0, 0, "fixture",
+                        (0, events.end, "generation", "fixture", None, None))
+    inputs = [listing, *(trade(opened=slot * W) for slot in range(4))]
+    for due, rate in ((W, .09), (2 * W, .01)):
+        inputs.append(SourceRow("funding", "AAA", due, "schedule", f"schedule-{due}", due, due, due, "fixture",
+                                (None, None, None, "regular_settlement", due + W, due, None, None)))
+        inputs.append(SourceRow("funding", "AAA", due, "regular", f"rate-{due}", due, due, due, "fixture",
+                                (rate, 100., "reported", "regular_settlement", None, due, None, None)))
+    # A schedule for an earlier due is late enough to enter the clock query. It must still
+    # stay out of the separately bounded funding input stream.
+    inputs.append(SourceRow("funding", "AAA", W, "schedule", "late-earlier-schedule", 2 * W, 2 * W, 2 * W, "fixture",
+                            (None, None, None, "regular_settlement", 2 * W, 2 * W, f"schedule-{W}", None)))
+    store = DatasetStore(Registry(tmp_path / "registry.sqlite"), tmp_path, "research-root", quota_bytes=1 << 24)
+    reference = await store.extract(scoped("snapshot"),
+                                    FixtureSource(grant.source, tuple(sorted(inputs, key=SourceRow.sort_prefix))),
+                                    tmp_path / "snapshot")
+    with store.open_snapshot(scoped("run-development", reference), reference) as verified:
+        sealed = list(snapshot_decisions(
+            verified, events, warmup_start_ms=0, funding_start_ms=2 * W,
+            profile=FeatureProfile("funding-window", ("settled_funding_rate.v1",)),
+            private_root=tmp_path,
+        ))
+    assert [item.close_ms for item in sealed] == [W, 2 * W, 3 * W]
+    assert sealed[0].snapshot.values[-1] is None and sealed[0].snapshot.abstain
+    assert sealed[1].snapshot.values[-1] == .01 and not sealed[1].snapshot.abstain
