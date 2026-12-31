@@ -231,6 +231,7 @@ def execution_projection(
     rows: Iterable[SourceRow], markets: tuple[str, ...], window: Span, config: BacktestConfig, *,
     adjudication_ms: int, warmup_start_ms: int, funding_window: Span | None = None,
     unavailable: Callable[[str, str], None] | None = None,
+    selected_evidence: Callable[[SourceRow], None] | None = None,
 ) -> ExecutionProjection:
     if config.timeframe != "4h" or not 0 <= warmup_start_ms <= window.start < window.end <= adjudication_ms:
         raise ResearchError("invalid_execution_window")
@@ -267,6 +268,8 @@ def execution_projection(
             if kind == "regular" and payload[3] == "regular_settlement" and payload[0] is not None:
                 price = float(str(payload[1])) if payload[1] is not None and payload[2] == "reported" else None
                 funding[symbol].append(Settlement(opened, float(str(payload[0])), RateSource.EXACT_SETTLEMENT, price))
+                if selected_evidence is not None:
+                    selected_evidence(selected)
             continue
         if (family == "trade" and payload[9] != "COMPLETE" or family == "mark" and payload[4] != "native"):
             if unavailable is None:
@@ -284,6 +287,10 @@ def execution_projection(
             candles[symbol].append(Bar(opened, opening, high, low, close, float(str(payload[4])), buy))
         elif opened >= window.start:
             marks[symbol].append(MarkBar(opened, opening, high, low, close))
+        else:
+            continue
+        if selected_evidence is not None:
+            selected_evidence(selected)
     schedule = FundingSchedule(config.assumed_funding_8h, config.funding_interval_ms, funding,
                                strict=config.funding_mode == "strict", issues=issues)
     return ExecutionProjection(candles, marks, schedule, window)

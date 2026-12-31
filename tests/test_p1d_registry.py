@@ -40,6 +40,15 @@ def registration(*, purpose: Purpose = "synthetic") -> Registration:
     )
 
 
+def test_report_release_requires_prepared_journal(tmp_path: Path) -> None:
+    registry = Registry(tmp_path / "registry.sqlite")
+    registry.register(registration())
+    with pytest.raises(ResearchError, match="report_integrity"):
+        registry.record_release("unprepared", "study", "owner", "fresh-report", PIN, PIN)
+    with pytest.raises(ResearchError, match="scope_denied"):
+        registry.released_run("unprepared", "study", "owner")
+
+
 def test_registration_immutable_and_canonical(tmp_path: Path) -> None:
     registry = Registry(tmp_path / "registry.sqlite")
     original = registration()

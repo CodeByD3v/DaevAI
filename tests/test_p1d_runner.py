@@ -102,7 +102,8 @@ def frozen_fixture_content(source: SourceIdentity, windows: tuple[ReadWindow, ..
     None, "contamination", "pin", "interruption", "source-event", "source-clock",
     "source-market", "source-family", "source-malformed", "source-failure", "journal",
     "power-preflight", "hard-report-promotion", "hard-report-required", "hard-report-manifest",
-    "hard-report-generation", "hard-report-released",
+    "hard-report-generation", "hard-report-released", "hard-report-before-work",
+    "hard-report-prebind-work", "hard-report-prebind-stage", "hard-report-verification", "hard-report-release-write",
 ))
 def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_path: Path, monkeypatch, fault) -> None:
     registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 40 * W)
@@ -157,6 +158,7 @@ def test_full_synthetic_frozen_replay_has_only_a_verified_approved_release(tmp_p
         script = """
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 import research.reports
 import research.runner
@@ -179,6 +181,27 @@ if mode == "hard-report-promotion":
     research.reports._promote = die
 elif mode == "hard-report-generation":
     research.runner._study_outputs = lambda *args, **kwargs: os._exit(91)
+elif mode == "hard-report-before-work":
+    coordinator._report_workspace = lambda *args: os._exit(91)
+elif mode == "hard-report-prebind-work":
+    registry.bind_report_work = lambda *args: os._exit(91)
+elif mode == "hard-report-prebind-stage":
+    registry.bind_report_stage = lambda *args: os._exit(91)
+elif mode == "hard-report-verification":
+    def stop_verification(path, **kwargs):
+        assert (path / "run-manifest.json").is_file()
+        os._exit(91)
+    research.reports.verify = stop_verification
+elif mode == "hard-report-release-write":
+    normal_connection = registry._connection
+    with normal_connection() as connection:
+        connection.execute("CREATE TRIGGER stop_release BEFORE INSERT ON released_runs BEGIN SELECT stop(); END")
+    @contextmanager
+    def killing_connection():
+        with normal_connection() as connection:
+            connection.create_function("stop", 0, lambda: os._exit(91))
+            yield connection
+    registry._connection = killing_connection
 elif mode == "hard-report-released":
     commit = registry.record_release
     def stop_after_release(*args, **kwargs):
@@ -204,19 +227,29 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
             assert coordinator.verify(record.registration_id, freeze.freeze_id) == baseline
             assert not list(tmp_path.glob(".research-run-*"))
             return
-        assert not output.exists()
-        expected = ["STARTED"] if fault == "hard-report-generation" else ["STARTED", "RECORDED"]
+        promoted = fault in ("hard-report-verification", "hard-report-release-write")
+        assert output.exists() == promoted
+        work_phase = fault in ("hard-report-before-work", "hard-report-prebind-work", "hard-report-generation")
+        expected = ["STARTED"] if work_phase else ["STARTED", "RECORDED"]
         assert [event.state for event in registry.access_events(freeze.freeze_id)] == expected
-        assert bool(list(tmp_path.glob(".research-run-*"))) == (fault != "hard-report-generation")
-        assert bool(list(tmp_path.glob(".research-work-*"))) == (fault == "hard-report-generation")
+        unbound_stage = fault == "hard-report-prebind-stage"
+        unbound_work = fault == "hard-report-prebind-work"
+        assert bool(list(tmp_path.glob(".research-run-*"))) == (not work_phase and not promoted)
+        assert bool(list(tmp_path.glob(".research-work-*"))) == (unbound_work or fault == "hard-report-generation")
         with registry._connection() as connection:
             assert Registry._report_usage(connection, "owner-root") == 1 << 30
         monkeypatch.setattr(coordinator, "_source", lambda *_: pytest.fail("reopened a consumed source"))
         for _ in range(2):
             assert coordinator.recover_report(record.registration_id, freeze.freeze_id) == "INTERRUPTED"
-        assert not list(tmp_path.glob(".research-run-*")) and not list(tmp_path.glob(".research-work-*"))
+        assert not output.exists()
+        retired = tuple(tmp_path.glob(".research-run-*")) + tuple(tmp_path.glob(".research-work-*"))
+        assert len(retired) == int(unbound_stage or unbound_work)
+        assert all(path.is_dir() and not list(path.iterdir()) for path in retired)
         with registry._connection() as connection:
             assert Registry._report_usage(connection, "owner-root") == 0
+            assert not connection.execute("SELECT 1 FROM released_runs").fetchone()
+            tombstones = connection.execute("SELECT kind FROM report_unbound_empty_v1").fetchall()
+        assert tombstones == ([("stage",)] if unbound_stage else [("workspace",)] if unbound_work else [])
         with pytest.raises(ResearchError, match="report_interrupted"):
             registry.record_release(freeze.freeze_id, record.registration_id, grant.requester, output.name,
                                     PIN, PIN, frozen_grant_sha=grant.sha256)
@@ -621,7 +654,7 @@ coordinator.recover_trial("fixture", "trial0")
             return verified
 
         with monkeypatch.context() as patch:
-            patch.setattr("research.runner.verify", revoke_after_verify)
+            patch.setattr(reports, "verify", revoke_after_verify)
             with pytest.raises(ResearchError, match="scope_denied"):
                 coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, out)
         assert revocations == [out]
@@ -731,7 +764,7 @@ coordinator.recover_trial("fixture", "trial0")
         coordinator.verify("fixture", first.run_id)
 
 
-@pytest.mark.parametrize("failure", (None, "before_commit", "after_commit"))
+@pytest.mark.parametrize("failure", (None, "before_commit", "after_commit", "legacy_accounting"))
 def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path: Path, monkeypatch, failure) -> None:
     registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 9 * W)
     source = SourceIdentity(name="synthetic-holdout", venue="synthetic", network="testnet",
@@ -765,7 +798,7 @@ def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path:
                 original(*args, **kwargs)
             raise RuntimeError("release interruption")
 
-        if failure:
+        if failure in ("before_commit", "after_commit"):
             patch.setattr(registry, "record_release", interrupted)
             with pytest.raises(RuntimeError, match="release interruption"):
                 coordinator.evaluate_frozen("one-shot", tmp_path / "release")
@@ -785,6 +818,26 @@ def test_frozen_entrypoint_releases_only_the_authorized_fixture_report(tmp_path:
         artifacts = manifest["artifacts"]
         assert isinstance(artifacts, dict)
         assert set(artifacts) == {"decision.json"}
+    if failure == "legacy_accounting":
+        release = tmp_path / "release"
+        original_files = {path.name: path.read_bytes() for path in release.iterdir()}
+        with registry._write() as connection:
+            connection.execute("DELETE FROM report_publications_v1 WHERE run_id='one-shot'")
+            assert Registry._report_usage(connection, "owner-root") == 0
+            with pytest.raises(ResearchError, match="historical_report_accounting_required"):
+                Registry._require_accounted_reports(connection)
+        decision = release / "decision.json"
+        decision.write_bytes(b"{}")
+        with pytest.raises(ResearchError, match="report_integrity"):
+            coordinator.account_legacy_report("frozen-study", "one-shot")
+        decision.write_bytes(original_files[decision.name])
+        size = sum(map(len, original_files.values()))
+        for _ in range(2):
+            assert coordinator.account_legacy_report("frozen-study", "one-shot") == size
+        assert {path.name: path.read_bytes() for path in release.iterdir()} == original_files
+        with registry._connection() as connection:
+            assert Registry._report_usage(connection, "owner-root") == size
+            Registry._require_accounted_reports(connection)
     with pytest.raises(ResearchError, match="grant_consumed"):
         coordinator.evaluate_frozen("one-shot", tmp_path / "second")
     assert [item.state for item in registry.access_events("one-shot")] == ["STARTED", "RECORDED", "DENIED"]

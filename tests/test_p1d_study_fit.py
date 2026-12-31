@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -52,8 +53,9 @@ def label(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lag_ms", (0, 1))
 async def test_registered_development_fits_each_fold_with_causal_label_lineage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lag_ms: int,
 ) -> None:
     windows = (
         ReadWindow(family="lifetime", event=span(0, 1), evidence=span(0, 39)),
@@ -84,6 +86,9 @@ async def test_registered_development_fits_each_fold_with_causal_label_lineage(
         label("cal-b", "AAA", 16, .6),
         label("cal-c", "AAA", 25, .6),
     ]
+    if lag_ms == 0:
+        rows = [replace(row, event_ms=row.event_ms - 1, payload=(row.event_ms - 1, *row.payload[1:]))
+                for row in rows]
     fixture = _SyntheticSource(grant)
     for window in windows:
         async for row in fixture.rows(window):
@@ -97,6 +102,12 @@ async def test_registered_development_fits_each_fold_with_causal_label_lineage(
                 opening = float(str(row.payload[0]))
                 row = replace(row, payload=(opening, opening + 12, opening - 10, *row.payload[3:]))
             rows.append(row)
+            if row.family == "trade" and row.symbol == "AAA" and row.event_ms == 13 * W:
+                rows.append(replace(
+                    row, record_id="later-fill-evidence", observed_ms=14 * W + 1, received_ms=14 * W + 1,
+                    available_ms=14 * W + 1, payload=(*row.payload[:3], float(str(row.payload[3])) + .125,
+                                                     *row.payload[4:-2], row.record_id, None),
+                ))
     policy = [ActivePolicy(requester=grant.requester, grants=(grant,), protected=())]
     registry = Registry(tmp_path / "trials.sqlite", clock=lambda: 38 * W)
     provider = FixtureSource(source, tuple(sorted(rows, key=SourceRow.sort_prefix)))
@@ -107,7 +118,7 @@ async def test_registered_development_fits_each_fold_with_causal_label_lineage(
                                       "operations": ("plan", "run-development", "verify")})
     policy[0] = ActivePolicy(requester=grant.requester, grants=(grant, replay), protected=())
     folds = FoldDesign(mode="expanding", reuse_validation=False, embargo_ms=W, warmup_periods=1,
-                       decision_lag_ms=1, timeout_negative=True, folds=(
+                       decision_lag_ms=lag_ms, timeout_negative=True, folds=(
         Fold(fold_id="a", train=span(1, 6), calibration=span(7, 9), validation=span(10, 15)),
         Fold(fold_id="b", train=span(1, 14), calibration=span(16, 18), validation=span(19, 24)),
         Fold(fold_id="c", train=span(1, 23), calibration=span(25, 27), validation=span(28, 33)),
@@ -178,9 +189,12 @@ async def test_registered_development_fits_each_fold_with_causal_label_lineage(
     first = observed[0]
     assert any(item["symbol"] == "BBB" and item["reason"] == "required_features_unavailable"
                for item in first["cohort"])
-    assert [(row["symbol"], row["cutoff_ms"]) for row in first["cohort"]] == [
-        (row["symbol"], row["cutoff_ms"]) for row in first["ema"]
-    ]
+    for report in observed:
+        assert [(row["symbol"], row["cutoff_ms"], row["close_price"]) for row in report["cohort"]] == [
+            (row["symbol"], row["cutoff_ms"], row["close_price"]) for row in report["ema"]
+        ]
+    revised = next(row for row in first["cohort"] if row["symbol"] == "AAA" and row["cutoff_ms"] == 14 * W + lag_ms)
+    assert revised["close_price"] == pytest.approx(102.6 + (.125 if lag_ms else 0.))
     assert any(deal["exit_reason"] == "LIQUIDATED"
                for arm in finances if arm["fold_id"] == "a" for deal in arm["trades"])
     with coordinator.store.open_snapshot(coordinator._lease(replay, "run-development", reference), reference) as kept:
@@ -189,6 +203,28 @@ async def test_registered_development_fits_each_fold_with_causal_label_lineage(
                                 max_positions=design.max_positions, risk_per_trade=design.risk_per_trade)
         for fold_index, fold in enumerate(folds.folds):
             span_ = fold.validation
+            clock = design.adjudication_ms
+            selected = {}
+            for row in kept.rows():
+                market_key = (row.family, row.event_ms, row.symbol)
+                if row.available_ms is None or row.available_ms > clock:
+                    continue
+                if ((row.family == "trade" and span_.start - W <= row.event_ms < span_.end)
+                        or (row.family == "mark" and span_.start <= row.event_ms < span_.end)
+                        or (row.family == "funding" and row.kind == "regular"
+                            and span_.start <= row.event_ms <= span_.end)):
+                    # This fixture contains exactly one explicit in-order supersession.
+                    selected[market_key] = row
+            expected = sha256(b"daevai.execution-input.v1\n")
+            for row in selected.values():
+                expected.update(canonical_json(asdict(row)) + b"\n")
+            evidence = observed[fold_index]["provenance"]
+            assert evidence["adjudication_ms"] == clock
+            assert evidence["adjudicated_input_sha256"] == expected.hexdigest()
+            assert sum(evidence["adjudicated_counts"].values()) == len(selected)
+            if fold_index == 0:
+                corrected = selected["trade", 13 * W, "AAA"]
+                assert corrected.record_id == "later-fill-evidence"
             projection = execution_projection(
                 kept.rows(), ("AAA", "BBB"), span_, config, adjudication_ms=design.adjudication_ms,
                 warmup_start_ms=span_.start - W, funding_window=Span(start=span_.start, end=span_.end + 1),

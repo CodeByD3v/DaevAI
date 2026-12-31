@@ -118,6 +118,7 @@ def publish(
         try:
             stage.mkdir(mode=0o700)
             if bind_stage is not None:
+                _flush_directory(stage.parent)
                 bind_stage(identity(stage))
             for name, value in sorted(artifacts.items()):
                 raw = value if isinstance(value, bytes) else canonical_json(value)
@@ -224,6 +225,16 @@ def verify(
         return dict(document)
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         raise ResearchError("report_integrity") from None
+
+
+def verified_release_size(document: Mapping[str, object], *, run_id: str, registration_sha: str) -> int:
+    """Measure a verified report and bind its manifest to the exact attempt."""
+    semantic, operation, artifacts = (document[name] for name in ("semantic", "operation", "artifacts"))
+    if (not isinstance(semantic, dict) or semantic.get("registration_sha256") != registration_sha
+            or not isinstance(operation, dict) or operation.get("run_id") != run_id
+            or not isinstance(artifacts, dict)):
+        raise ResearchError("report_integrity")
+    return len(canonical_json(document)) + sum(entry["size"] for entry in artifacts.values())
 
 
 def read_verified_artifact(

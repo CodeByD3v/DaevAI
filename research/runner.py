@@ -6,12 +6,12 @@ import argparse
 import asyncio
 import json
 import os
-import re
 import sys
-from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections import Counter, defaultdict
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from importlib.metadata import version
 from itertools import tee
 from pathlib import Path
@@ -32,6 +32,7 @@ from backtest.engine import funding_qualification
 from backtest.funding import PriceSource
 from backtest.metrics import max_drawdown
 from backtest.models import BacktestConfig
+from features.manifest import snapshot_bytes
 from features.registry import FeatureProfile
 from research.access import InputTracker, ReadLease, authorize, utc_ms
 from research.contracts import (
@@ -61,6 +62,7 @@ from research.datasets import (
     SnapshotSource,
     SourceRow,
     VerifiedSnapshot,
+    _flush_directory,
 )
 from research.deployment import check_deployment
 from research.folds import (
@@ -96,15 +98,17 @@ from research.replay import (
     snapshot_decisions,
     stress_costs,
 )
-from research.report_storage import identity as report_identity
 from research.report_storage import (
+    confirm_unbound_empty,
     present,
     reclaim_stage,
     reclaim_work,
     retire_output,
     stage_path,
+    valid_destination,
     work_path,
 )
+from research.report_storage import identity as report_identity
 from research.reports import (
     GateEvidence,
     QualificationCheck,
@@ -131,7 +135,6 @@ from research.study_fit import (
 from shared.models import Direction
 from strategy.base import TradeIntent
 
-_OUT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _CONTROLS = ("cash", "ema", "take-all")
 _FAMILY = tuple(f"{name}-{cost}" for cost in ("base", "stress") for name in _CONTROLS)
 _FIXTURE_RELEASE = digest(canonical_json(("decision.json", "synthetic-frozen-release.v1")))
@@ -380,7 +383,7 @@ class Coordinator:
             raise ResearchError("invalid_power_basis")
         prior_lease = self._lease(grant, "verify")
         path, projection, manifest_sha = self.registry.released_run(basis.run_id, prior.registration_id, grant.requester)
-        if projection != basis.report_projection_sha256 or not _OUT.fullmatch(path):
+        if projection != basis.report_projection_sha256 or not valid_destination(path):
             raise ResearchError("report_integrity")
         prior_lease.recheck()
         manifest = verify(self.root / path, max_bytes=self.store.quota_bytes, expected_projection=projection,
@@ -477,7 +480,7 @@ class Coordinator:
         return self.store.recover_development(self._snapshot_lease(grant_id), acquisition_id)
 
     def _output(self, path: Path) -> None:
-        if path.parent != self.root or not _OUT.fullmatch(path.name) or os.path.lexists(path):
+        if path.parent != self.root or not valid_destination(path.name) or os.path.lexists(path):
             raise ResearchError("invalid_report_output")
 
     def _report_target(
@@ -499,6 +502,7 @@ class Coordinator:
         path = work_path(self.root, state.token)
         try:
             path.mkdir(mode=0o700)
+            _flush_directory(path.parent)
         except OSError:
             raise ResearchError("report_publication") from None
         key = report_identity(path)
@@ -537,11 +541,6 @@ class Coordinator:
         lease.recheck()
         if report_identity(out) != bound:
             raise ResearchError("report_integrity")
-        verify(out, max_bytes=state.reserved_bytes, expected_projection=str(manifest["projection_sha256"]),
-               expected_manifest=digest(canonical_json(manifest)))
-        if report_identity(out) != bound:
-            raise ResearchError("report_integrity")
-        lease.recheck()
         return manifest
 
     def run_development(self, registration_id: str, trial_id: str, acquisition_id: str, out: Path) -> RunRef:
@@ -596,7 +595,7 @@ class Coordinator:
             projection = str(manifest["projection_sha256"])
             self.registry.record_release(
                 attempt, registration_id, lease.grant.requester, out.name, projection, digest(canonical_json(manifest)),
-                trial_completion=(status, decision["reason"] if status == "INSUFFICIENT" else None),
+                lease=lease, report_root=self.root, trial_completion=(status, decision["reason"] if status == "INSUFFICIENT" else None),
             )
         except Exception as error:
             self.registry.finish(attempt, "ERROR", error.reason if isinstance(error, ResearchError) else "execution_error")
@@ -627,7 +626,8 @@ class Coordinator:
                                      {"decision.json": fields}, {"run_id": run_id, "utc_ms": self.clock()})
             projection = str(manifest["projection_sha256"])
             self.registry.record_release(run_id, record.registration_id, grant.requester, out.name, projection,
-                                         digest(canonical_json(manifest)), frozen_grant_sha=freeze.grant_sha256)
+                                         digest(canonical_json(manifest)), lease=lease, report_root=self.root,
+                                         frozen_grant_sha=freeze.grant_sha256)
             return RunRef(run_id, projection)
 
     async def _evaluate_frozen_replay(
@@ -681,7 +681,8 @@ class Coordinator:
         )
         projection = str(manifest["projection_sha256"])
         self.registry.record_release(freeze.freeze_id, record.registration_id, lease.grant.requester, out.name,
-                                     projection, digest(canonical_json(manifest)), frozen_grant_sha=freeze.grant_sha256)
+                                     projection, digest(canonical_json(manifest)), lease=lease, report_root=self.root,
+                                     frozen_grant_sha=freeze.grant_sha256)
         return RunRef(freeze.freeze_id, projection)
 
     def recover_report(self, registration_id: str, run_id: str) -> str:
@@ -704,12 +705,18 @@ class Coordinator:
             return terminal
 
     def _reclaim_report(self, lease: ReadLease, run_id: str, state: ReportStage) -> None:
-        if not _OUT.fullmatch(state.destination):
+        if not valid_destination(state.destination):
             raise ResearchError("report_integrity")
         pending = stage_path(self.root, state.token)
         out = self.root / state.destination
         lease.recheck()
-        reclaim_work(work_path(self.root, state.token), state.work_identity)
+        root_identity = report_identity(self.root)
+        work = work_path(self.root, state.token)
+        unbound_work = None
+        if state.work_identity is None:
+            unbound_work = confirm_unbound_empty(work)
+        else:
+            reclaim_work(work, state.work_identity)
         if not present(pending) and state.state == "PREPARED" and present(out):
             if (state.identity != report_identity(out) or state.projection is None or state.manifest_sha is None):
                 raise ResearchError("report_integrity")
@@ -718,8 +725,15 @@ class Coordinator:
             lease.recheck()
             if not retire_output(out, pending, state.identity):
                 raise ResearchError("report_integrity")
-        reclaim_stage(pending, state.identity)
-        self.registry.finish_report_cleanup(run_id)
+        unbound_stage = None
+        if state.identity is None:
+            unbound_stage = confirm_unbound_empty(pending)
+        else:
+            reclaim_stage(pending, state.identity)
+        if report_identity(self.root) != root_identity:
+            raise ResearchError("report_integrity")
+        lease.recheck()
+        self.registry.finish_report_cleanup(run_id, unbound_workspace=unbound_work, unbound_stage=unbound_stage)
 
     def recover_trial(self, registration_id: str, trial_id: str) -> tuple[str, str]:
         record, grant = self._registration(registration_id)
@@ -729,25 +743,35 @@ class Coordinator:
         run_id = self.registry.report_attempt_id(registration_id, trial_id)
         return run_id, self.recover_report(registration_id, run_id)
 
-    def verify(self, registration_id: str, run_id: str) -> dict[str, object]:
+    def account_legacy_report(self, registration_id: str, run_id: str) -> int:
+        lease = self._released_report_lease(registration_id, run_id)
+        if lease.grant.source.retained_root != self.store.root_id:
+            raise ResearchError("scope_denied")
+        with self.registry.replay_worker():
+            return self.registry.account_legacy_report(run_id, registration_id, lease, self.root, self.store.quota_bytes)
+
+    def _released_report_lease(self, registration_id: str, run_id: str) -> ReadLease:
         record, grant = self._registration(registration_id)
         if record.purpose == "qualified_prospective":
             freeze = self.registry.freeze(run_id)
             if freeze.registration_id != registration_id or freeze.release_sha256 not in (_FIXTURE_RELEASE, _REPLAY_RELEASE):
                 raise ResearchError("scope_denied")
             self.registry.require_frozen_clean(freeze)
-            self._lease(grant, "evaluate-frozen").recheck()
-        else:
-            self._lease(grant, "verify").recheck()
-        path, expected, manifest_sha = self.registry.released_run(run_id, registration_id, grant.requester)
-        if not _OUT.fullmatch(path):
+            return self._lease(grant, "evaluate-frozen")
+        return self._lease(grant, "verify")
+
+    def verify(self, registration_id: str, run_id: str) -> dict[str, object]:
+        lease = self._released_report_lease(registration_id, run_id)
+        lease.recheck()
+        path, expected, manifest_sha = self.registry.released_run(run_id, registration_id, lease.grant.requester)
+        if not valid_destination(path):
             raise ResearchError("report_integrity")
         return verify(self.root / path, max_bytes=self.store.quota_bytes, expected_projection=expected,
                       expected_manifest=manifest_sha)
 
 
 def _orders(
-    records: tuple[DecisionRecord, ...], name: str, fitted: FittedCandidate | None = None,
+    records: Iterable[DecisionRecord], name: str, fitted: FittedCandidate | None = None,
 ) -> Iterator[tuple[int, str, TradeIntent]]:
     for row in records:
         if row.intent is None:
@@ -847,10 +871,21 @@ def _run_study(
         def unavailable(symbol: str, reason: str, unavailable_by_market: dict[str, set[str]] = exclusions) -> None:
             unavailable_by_market[symbol].add(reason)
 
+        adjudicated_digest = sha256(b"daevai.execution-input.v1\n")
+        adjudicated_counts: Counter[str] = Counter()
+
+        def commit_execution(
+            row: SourceRow, update: Callable[[bytes], None] = adjudicated_digest.update,
+            counts: Counter[str] = adjudicated_counts,
+        ) -> None:
+            update(canonical_json(asdict(row)) + b"\n")
+            counts[row.family] += 1
+
         with closing(snapshot.rows()) as rows:
             execution = execution_projection(rows, plan.scope.markets, span, config,
                                              adjudication_ms=design.adjudication_ms, warmup_start_ms=warm,
-                                             funding_window=funding_window, unavailable=unavailable)
+                                             funding_window=funding_window, unavailable=unavailable,
+                                             selected_evidence=commit_execution if freeze is None else None)
         _, funding_exclusions = funding_qualification(execution.funding, execution.trade, BAR_MS, span.start)
         for symbol in funding_exclusions:
             unavailable(symbol, "funding_coverage")
@@ -881,10 +916,7 @@ def _run_study(
                                       expected_manifest=design.feature_manifest_sha256)
 
         fitted = None
-        if design.candidate is None:
-            cohort = tuple(decisions(sealed(), _FixturePolicy(), span))
-            ema = tuple(decisions(sealed(), EmaReference(), span))
-        else:
+        if design.candidate is not None:
             try:
                 fitted = _fit_registered(design.candidate, snapshot, plan, fold, membership, profile, design, private)
             except ResearchError as error:
@@ -895,13 +927,30 @@ def _run_study(
                 continue
             fit_evidence.append({"fold_id": fold.fold_id, "status": "AVAILABLE",
                                  "state_sha256": fitted.commitment, **asdict(fitted)})
-            left, right = tee(sealed())
-            paired = list(zip(decisions(left, _FixturePolicy(), span), decisions(right, EmaReference(), span),
-                              strict=True))
-            cohort = tuple(candidate for candidate, _ in paired)
-            ema = tuple(control for _, control in paired)
-        decisions_log.append({"fold_id": fold.fold_id, "cohort": [asdict(item) for item in cohort],
-                              "ema": [asdict(item) for item in ema]})
+        causal_digest = sha256(b"daevai.causal-input.v1\n")
+
+        def witnessed(update: Callable[[bytes], None] = causal_digest.update) -> Iterator[SealedDecisionInput]:
+            for item in sealed():
+                if freeze is None:
+                    evidence = None if item.candle is None else asdict(item.candle.evidence)
+                    update(canonical_json((item.generation, evidence, digest(snapshot_bytes(item.snapshot)))) + b"\n")
+                yield item
+
+        left, right = tee(witnessed())
+        cohort, ema = [], []
+        for candidate_decision, ema_decision in zip(
+            decisions(left, _FixturePolicy(), span), decisions(right, EmaReference(), span), strict=True,
+        ):
+            cohort.append(candidate_decision)
+            ema.append(ema_decision)
+        decisions_log.append({
+            "fold_id": fold.fold_id, "cohort": [asdict(item) for item in cohort],
+            "ema": [asdict(item) for item in ema],
+            **({"provenance": {
+                "adjudication_ms": design.adjudication_ms, "adjudicated_input_sha256": adjudicated_digest.hexdigest(),
+                "adjudicated_counts": dict(adjudicated_counts), "causal_input_sha256": causal_digest.hexdigest(),
+            }} if freeze is None else {}),
+        })
         differences: list[tuple[float, ...]] = []
         alternate_differences: list[tuple[float, ...]] = []
         for factor in (1.0, 1.5, 2.0):
@@ -1161,6 +1210,9 @@ def main(argv: list[str] | None = None) -> int:
     interrupted = recover_report.add_mutually_exclusive_group(required=True)
     interrupted.add_argument("--run")
     interrupted.add_argument("--trial")
+    legacy = actions.add_parser("account-legacy-report")
+    legacy.add_argument("--registration", required=True)
+    legacy.add_argument("--run", required=True)
     args = parser.parse_args(argv)
     try:
         coordinator = _configured()
@@ -1181,6 +1233,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 run_id, state = args.run, coordinator.recover_report(args.registration, args.run)
             result = {"run_id": run_id, "status": state}
+        elif args.action == "account-legacy-report":
+            result = {"run_id": args.run, "accounted_bytes": coordinator.account_legacy_report(args.registration, args.run)}
         else:
             result = coordinator.verify(args.registration, args.run)
         sys.stdout.buffer.write(canonical_json(result) + b"\n")

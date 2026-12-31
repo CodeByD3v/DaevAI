@@ -11,6 +11,11 @@ from research.datasets import _flush_directory, _promote, _safe_stat
 
 _REPORT_FILE = re.compile(r"^[a-z][a-z0-9_-]{0,63}\.(json|csv|txt|md)$")
 _MAX_REPORT_FILES = 128
+_REPORT_DIRECTORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def valid_destination(name: str) -> bool:
+    return _REPORT_DIRECTORY.fullmatch(name) is not None
 
 
 def identity(path: Path) -> str:
@@ -41,6 +46,22 @@ def present(path: Path) -> bool:
         return False
     except OSError:
         raise ResearchError("report_cleanup_incomplete") from None
+
+
+def confirm_unbound_empty(path: Path) -> str | None:
+    """Reconcile an interrupted mkdir without removing an unowned filesystem object."""
+    if not present(path):
+        return None
+    observed = identity(path)
+    try:
+        with os.scandir(path) as entries:
+            if next(entries, None) is not None:
+                raise ResearchError("report_integrity")
+        if identity(path) != observed:
+            raise ResearchError("report_integrity")
+    except OSError:
+        raise ResearchError("report_cleanup_incomplete") from None
+    return observed
 
 
 def reclaim_work(root: Path, expected: str | None) -> None:

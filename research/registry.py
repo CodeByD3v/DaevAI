@@ -264,6 +264,13 @@ CREATE TABLE IF NOT EXISTS release_manifest_pins_v1 (
     run_id TEXT PRIMARY KEY REFERENCES released_runs(id),
     manifest_sha TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS legacy_report_accounting_v1 (
+    run_id TEXT PRIMARY KEY REFERENCES released_runs(id),
+    root_id TEXT NOT NULL,
+    root_identity TEXT NOT NULL,
+    manifest_sha TEXT NOT NULL,
+    bytes INTEGER NOT NULL CHECK (bytes > 0)
+);
 CREATE TABLE IF NOT EXISTS report_publications_v1 (
     run_id TEXT PRIMARY KEY,
     registration_id TEXT NOT NULL REFERENCES registrations(id),
@@ -289,6 +296,12 @@ CREATE TABLE IF NOT EXISTS report_workspace_reservations_v1 (
 CREATE TABLE IF NOT EXISTS report_workspaces_v1 (
     run_id TEXT PRIMARY KEY REFERENCES report_publications_v1(run_id),
     identity TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS report_unbound_empty_v1 (
+    run_id TEXT NOT NULL REFERENCES report_publications_v1(run_id),
+    kind TEXT NOT NULL CHECK (kind IN ('workspace', 'stage')),
+    identity TEXT NOT NULL,
+    PRIMARY KEY (run_id, kind)
 );
 CREATE TABLE IF NOT EXISTS frozen_report_interruptions_v1 (
     freeze_id TEXT PRIMARY KEY REFERENCES consumed(freeze_id),
@@ -732,13 +745,26 @@ class Registry:
             " FROM report_publications_v1 r LEFT JOIN report_workspace_reservations_v1 w ON w.run_id=r.run_id"
             " WHERE r.root_id=? AND r.state!='CLEANED'", (root_id,),
         ).fetchone()
-        return int(used)
+        (legacy,) = connection.execute(
+            "SELECT COALESCE(SUM(bytes),0) FROM legacy_report_accounting_v1 WHERE root_id=?", (root_id,),
+        ).fetchone()
+        return int(used) + int(legacy)
+
+    @staticmethod
+    def _require_accounted_reports(connection: sqlite3.Connection) -> None:
+        if connection.execute(
+            "SELECT 1 FROM released_runs r"
+            " WHERE NOT EXISTS(SELECT 1 FROM report_publications_v1 p WHERE p.run_id=r.id)"
+            " AND NOT EXISTS(SELECT 1 FROM legacy_report_accounting_v1 a WHERE a.run_id=r.id) LIMIT 1"
+        ).fetchone():
+            raise ResearchError("historical_report_accounting_required")
 
     def _reserve_report(
         self, connection: sqlite3.Connection, run_id: str, record: Registration, target: ReportTarget,
     ) -> None:
         if record.grant_sha256 != target.grant_sha:
             raise ResearchError("scope_denied")
+        self._require_accounted_reports(connection)
         retained = sum(size for _, size in self._snapshot_usage(connection, target.root_id))
         retained += self._audit_bytes(connection, target.root_id) + self._report_usage(connection, target.root_id)
         remaining = target.quota_bytes - retained
@@ -806,13 +832,21 @@ class Registry:
             ).rowcount:
                 raise ResearchError("report_integrity")
 
-    def finish_report_cleanup(self, run_id: str) -> None:
+    def finish_report_cleanup(
+        self, run_id: str, *, unbound_workspace: str | None = None, unbound_stage: str | None = None,
+    ) -> None:
         with self._write() as connection:
             if not connection.execute(
                 "UPDATE report_publications_v1 SET state='CLEANED' WHERE run_id=? AND state!='RELEASED'"
                 " AND NOT EXISTS (SELECT 1 FROM released_runs WHERE id=?)", (run_id, run_id),
             ).rowcount:
                 raise ResearchError("report_integrity")
+
+            connection.executemany(
+                "INSERT INTO report_unbound_empty_v1 VALUES (?, ?, ?)",
+                ((run_id, kind, key) for kind, key in (("workspace", unbound_workspace), ("stage", unbound_stage))
+                 if key is not None),
+            )
 
     def reserve_acquisition(
         self, lease: ReadLease, root_id: str, destination: str, quota_bytes: int,
@@ -822,6 +856,7 @@ class Registry:
             raise ResearchError("scope_denied")
         acquisition = uuid4().hex
         with self._write() as connection:
+            self._require_accounted_reports(connection)
             current = self._snapshot_usage(connection, root_id)
             if any(state == "STARTED" for state, _ in current):
                 raise ResearchError("acquisition_in_progress")
@@ -832,6 +867,8 @@ class Registry:
                 raise ResearchError("snapshot_quota")
             if (connection.execute("SELECT 1 FROM acquisitions WHERE root_id=? AND destination=? COLLATE NOCASE",
                                    (root_id, destination)).fetchone()
+                    or connection.execute("SELECT 1 FROM released_runs WHERE path=? COLLATE NOCASE",
+                                          (destination,)).fetchone()
                     or connection.execute(
                         "SELECT 1 FROM report_publications_v1 WHERE root_id=? AND destination=? COLLATE NOCASE"
                         " AND state!='CLEANED'", (root_id, destination),
@@ -1051,6 +1088,7 @@ class Registry:
         self.snapshot_location(lease, reference, root_id)
         with self._write() as connection:
             lease.require_snapshot(reference)
+            self._require_accounted_reports(connection)
             used = sum(size for _, size in self._snapshot_usage(connection, root_id))
             used += self._audit_bytes(connection, root_id) + self._report_usage(connection, root_id)
             if used + len(body) > quota_bytes:
@@ -1633,7 +1671,8 @@ class Registry:
 
     def record_release(
         self, run_id: str, registration_id: str, requester: str, path: str, projection: str, manifest_sha: str,
-        *, frozen_grant_sha: str | None = None,
+        *, lease: ReadLease | None = None, report_root: Path | None = None,
+        frozen_grant_sha: str | None = None,
         trial_completion: tuple[Literal["RECORDED", "INSUFFICIENT"], str | None] | None = None,
     ) -> None:
         with self._write() as connection:
@@ -1663,13 +1702,38 @@ class Registry:
                         or summary.contamination != "none_observed"):
                     raise ResearchError("access_accounting_incomplete")
             journal = connection.execute(
-                "SELECT state, registration_id, requester, destination, projection, manifest_sha"
+                "SELECT state, registration_id, requester, destination, projection, manifest_sha, grant_sha,"
+                " root_id, root_identity, stage_identity, actual_bytes"
                 " FROM report_publications_v1 WHERE run_id=?", (run_id,),
             ).fetchone()
-            if journal is not None:
-                if journal != ("PREPARED", registration_id, requester, path, projection, manifest_sha):
-                    raise ResearchError("report_integrity")
-                connection.execute("UPDATE report_publications_v1 SET state='RELEASED' WHERE run_id=?", (run_id,))
+            if journal is None or journal[:7] != (
+                "PREPARED", registration_id, requester, path, projection, manifest_sha, record.grant_sha256,
+            ):
+                raise ResearchError("report_integrity")
+            from research.report_storage import identity, valid_destination
+            from research.reports import verified_release_size, verify
+
+            operation = "run-development" if frozen_grant_sha is None else "evaluate-frozen"
+            if (lease is None or report_root is None or lease.operation != operation
+                    or (lease.grant.requester, lease.grant.sha256, lease.grant.source.retained_root)
+                    != (requester, record.grant_sha256, journal[7])):
+                raise ResearchError("scope_denied")
+            lease.recheck()
+            if (not valid_destination(path) or identity(report_root) != journal[8]
+                    or not isinstance(journal[9], str) or type(journal[10]) is not int or journal[10] <= 0):
+                raise ResearchError("report_integrity")
+            out = report_root / path
+            if identity(out) != journal[9]:
+                raise ResearchError("report_integrity")
+            manifest = verify(out, max_bytes=journal[10], expected_projection=projection,
+                              expected_manifest=manifest_sha)
+            if (verified_release_size(manifest, run_id=run_id, registration_sha=record.sha256) != journal[10]
+                    or identity(report_root) != journal[8] or identity(out) != journal[9]):
+                raise ResearchError("report_integrity")
+            lease.recheck()
+            if frozen_grant_sha is None and trial_completion is None:
+                raise ResearchError("invalid_trial_transition")
+            connection.execute("UPDATE report_publications_v1 SET state='RELEASED' WHERE run_id=?", (run_id,))
             connection.execute("INSERT INTO released_runs VALUES (?, ?, ?, ?, ?)",
                                (run_id, registration_id, requester, path, projection))
             connection.execute("INSERT INTO release_manifest_pins_v1 VALUES (?, ?)", (run_id, manifest_sha))
@@ -1682,17 +1746,63 @@ class Registry:
                 if status not in ("RECORDED", "INSUFFICIENT"):
                     raise ResearchError("invalid_trial_transition")
                 self._append_trial_transition(connection, run_id, status, reason)
+            lease.recheck()
+
+    def account_legacy_report(
+        self, run_id: str, registration_id: str, lease: ReadLease, root: Path, quota_bytes: int,
+    ) -> int:
+        """Charge an existing pinned historical release after verifying its original bytes."""
+        from research.report_storage import identity, valid_destination
+        from research.reports import verified_release_size, verify
+
+        with self._write() as connection:
+            record = self._registration(connection, registration_id)
+            requester = lease.grant.requester
+            operation = "evaluate-frozen" if record.purpose == "qualified_prospective" else "verify"
+            if lease.operation != operation or lease.grant.sha256 != record.grant_sha256:
+                raise ResearchError("scope_denied")
+            lease.recheck()
+            path, projection, manifest_sha = self._released_run(connection, run_id, registration_id, requester)
+            if connection.execute("SELECT 1 FROM report_publications_v1 WHERE run_id=?", (run_id,)).fetchone():
+                raise ResearchError("legacy_report_required")
+            if not valid_destination(path):
+                raise ResearchError("report_integrity")
+            root_id, root_identity = lease.grant.source.retained_root, identity(root)
+            out = root / path
+            report_identity = identity(out)
+            manifest = verify(out, max_bytes=quota_bytes, expected_projection=projection,
+                              expected_manifest=manifest_sha)
+            size = verified_release_size(manifest, run_id=run_id, registration_sha=record.sha256)
+            if (root_identity, report_identity) != (identity(root), identity(out)):
+                raise ResearchError("report_integrity")
+            values = (root_id, root_identity, manifest_sha, size)
+            prior = connection.execute(
+                "SELECT root_id, root_identity, manifest_sha, bytes FROM legacy_report_accounting_v1 WHERE run_id=?",
+                (run_id,),
+            ).fetchone()
+            if prior is None:
+                connection.execute("INSERT INTO legacy_report_accounting_v1 VALUES (?, ?, ?, ?, ?)", (run_id, *values))
+            elif prior != values:
+                raise ResearchError("report_integrity")
+            lease.recheck()
+            return size
 
     def released_run(self, run_id: str, registration_id: str, requester: str) -> tuple[str, str, str]:
         with self._connection() as connection:
-            row = connection.execute(
-                "SELECT r.path, r.projection_sha, p.manifest_sha FROM released_runs r"
-                " LEFT JOIN release_manifest_pins_v1 p ON p.run_id=r.id"
-                " WHERE r.id=? AND r.registration_id=? AND r.requester=?",
-                (run_id, registration_id, requester),
-            ).fetchone()
-            if row is None:
-                raise ResearchError("scope_denied")
-            if row[2] is None:
-                raise ResearchError("release_manifest_unpinned")
-            return str(row[0]), str(row[1]), str(row[2])
+            return self._released_run(connection, run_id, registration_id, requester)
+
+    @staticmethod
+    def _released_run(
+        connection: sqlite3.Connection, run_id: str, registration_id: str, requester: str,
+    ) -> tuple[str, str, str]:
+        row = connection.execute(
+            "SELECT r.path, r.projection_sha, p.manifest_sha FROM released_runs r"
+            " LEFT JOIN release_manifest_pins_v1 p ON p.run_id=r.id"
+            " WHERE r.id=? AND r.registration_id=? AND r.requester=?",
+            (run_id, registration_id, requester),
+        ).fetchone()
+        if row is None:
+            raise ResearchError("scope_denied")
+        if row[2] is None:
+            raise ResearchError("release_manifest_unpinned")
+        return str(row[0]), str(row[1]), str(row[2])
