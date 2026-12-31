@@ -80,6 +80,11 @@ checks independently validate the fixture arithmetic without executing these acc
 | W10-20 · P0–P1-C · D7 | `test_legacy_cli_zero_mark_reads_and_unchanged_artifacts` and retained prior suites | Trade compatibility does zero mark SQL/file reads. Compare pre-change artifacts/manifest v3 and diagnostic v1, four frozen P1-B projections and 20 audited-main artifact pairs. Execute full P1-C A01–A16/C01–C05 and R01–R05 with all R03 subcases. Verify existing paper/EMA interfaces and default CLI behavior. |
 | W10-21 · 02 §6, 12 §4 · D4/D5 | `test_paired_return_grid_and_cash` | Use equity fixture below. Match pair-wise returns including cash and terminal fee. Reject missing, duplicated or misaligned dates and nonpositive denominators without dropping rows. Distinguish flat valid series from unsupported series and undefined Sharpe. |
 
+The local final-mandate witnesses include the refreshed retained-history
+and source-order tests, the joined study at both timing settings, and
+the interruption and legacy-accounting cases. The [open checklist](P1D_FINAL_MANDATE_LOCAL_CHECKLIST.md)
+maps the evidence gaps to each acceptance condition.
+
 ## Robustness, reporting and resources
 
 | ID and source | Proposed committed executable evidence | Acceptance assertion |

@@ -6,6 +6,15 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### Local final mandate and no-push gate
+
+Local candidate `9c5cf53` adds checked publication and legacy accounting,
+pending-funding and PostgreSQL ordering corrections, and separate causal
+and financial input commitments. The published 49 dispositions remain
+the acceptance baseline pending independent final verification. Positive
+official admission, host qualification, nine official screens and
+F07/F12 sign-offs remain open. [Local evidence](evidence/p1d_nopush_acceptance_9c5cf53.md)
+
 ### 2026-12-31 · Mandatory closure follow-up
 
 Application `38bb119` adds a registered fit and calibration fixture and

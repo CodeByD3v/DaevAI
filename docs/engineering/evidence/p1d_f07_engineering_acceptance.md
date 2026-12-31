@@ -1,5 +1,7 @@
 # F07 engineering acceptance record
 
+**Local final mandate.** The local synthetic fixture distinguishes pending settlement, missing exact rate, and an unknown schedule under two snapshot watermarks. Owner sign-off and the complete independent acceptance remain open. [Local evidence](p1d_nopush_acceptance_9c5cf53.md)
+
 **2026-12-31 · `38bb119`.** The joined synthetic acquisition and replay independently check 280 candle periods, 108 due records, five lifetime spans, and 36 repaired arms. The off-grid mark is rejected at acquisition. Pending-watermark and real historical/venue qualification remain open. [Consolidated evidence](p1d_mandatory_acceptance_38bb119.md)
 
 At `376819d`, the three-market disposable repair witness repeated.

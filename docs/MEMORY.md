@@ -52,6 +52,11 @@ realized-sample power, coverage and runtime evidence admission, and a
 durable funding-ledger error. The official host, protected deployment,
 integrated acceptance and F07/F12 sign-offs remain open. [Exact candidate evidence](engineering/evidence/p1d_readiness_candidate.md)
 
+**Local final mandate.** PR #27 remains in draft under the no-push gate.
+The local branch carries focused report, coverage, canonical ordering and
+provenance corrections. Native qualification, independent final acceptance
+and official results remain open. [Local evidence](engineering/evidence/p1d_nopush_acceptance_9c5cf53.md)
+
 **2026-12-31 PR #27 follow-up.**
 Six registered synthetic fit/calibration units, joined cohort and funding verification,
 and scoped report/workspace recovery ran locally. The Ubuntu VM guide prepares

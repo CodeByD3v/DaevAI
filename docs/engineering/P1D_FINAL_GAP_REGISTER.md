@@ -70,6 +70,13 @@ remaining requirements. The [executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULT
 lists the current outstanding assertions. Official admission remains closed.
 [Exact follow-up](evidence/p1d_mandatory_acceptance_38bb119.md)
 
+## Local final mandate
+
+The [local checklist](P1D_FINAL_MANDATE_LOCAL_CHECKLIST.md) lists the
+implementation, integration, independent review and external action
+remaining for each open row. The baseline findings below remain
+historical. [Local evidence](evidence/p1d_nopush_acceptance_9c5cf53.md)
+
 ## Requirement-level reconciliation
 
 | Requirement and baseline status | Specification | Implementation | Existing evidence | Implementation gap | Verification gap | External dependency | Corrective action and acceptance |

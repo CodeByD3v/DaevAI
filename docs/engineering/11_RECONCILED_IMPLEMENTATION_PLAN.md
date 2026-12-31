@@ -163,6 +163,12 @@ W10-12 and W10-48 passed within the tested scope. Real frozen deployment,
 exact native host admission, aggregate compute approval, official screens
 and F07/F12 owner sign-off remain open. [Executed W10 matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
 
+**Final mandate, local no-push checkpoint.** The local candidate adds
+report custody and legacy accounting plus synthetic cutoff and retained
+ordering witnesses. W10 remains open pending complete acceptance,
+qualified native supervision, independent audit, F07/F12 sign-offs and
+official programme results. [Local verification](evidence/p1d_nopush_acceptance_9c5cf53.md)
+
 **2026-12-31 PR #27 follow-up.**
 Registered synthetic fitting, joined funding and coverage, and authorized process-level
 report recovery have local evidence. W10, F07/F12 sign-off and prospective/economic

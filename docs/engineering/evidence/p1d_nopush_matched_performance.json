@@ -1,0 +1,212 @@
+{
+  "host_processor": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
+  "logical_processors": 16,
+  "thread_environment": {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1"
+  },
+  "archive_sha256": {
+    "376819de2b0a46c05878242b37e9683f902f7242": "60f4446a6a437655c6aed85e8ab755be70f13acbbf9e90b1d76bbd2e6a92fd8f",
+    "38bb11958c3ee505d7d993e4e021a990c39843d1": "57e5ff935327ebc6d61695ff6bef545b390ac590ae4ebf05b8e3fefc587c6c8f"
+  },
+  "matched_inference_objects": 9,
+  "matched_index_commitments": 27,
+  "matched_detection_results": 9,
+  "matched_paired_returns": 9,
+  "seed_domain": "pilot-synthetic-controls-0 only",
+  "official_replications": 0,
+  "records": [
+    {
+      "revision": "376819de2b0a46c05878242b37e9683f902f7242",
+      "matrix_seconds": 18.89869849997922,
+      "outer_seconds": 16.125,
+      "internal_seconds": 14.13214760000119,
+      "outside_internal_seconds": 1.9928523999988101,
+      "registry_ms": 113.44000001554377,
+      "terminal_validation_ms": 2307.3520000034478,
+      "generation_ms": 103.76259993063286,
+      "dataset_ms": 701.821899972856,
+      "inference_ms": 8094.733500038274,
+      "artifact_transaction_ms": 122.62550002196804,
+      "admission_ms": 92.40819999831729,
+      "seal_ms": 1288.0598000483587,
+      "fit_ms": 1.2642999936360866,
+      "replay_ms": 696.686499810312,
+      "official_replications": 0,
+      "scenario_seeds": {
+        "random-entry": "5933f64c428b5463acee922c844ce8b216ae79226fc8a64cd9125b2cab6f2b8c",
+        "permuted-label": "3e1b0c60823a3505443c98af8fdf0968f445a23e8ae3cb32f00a39e8ef79ea23",
+        "synthetic-null": "3ec55421d7d38ba57399094644cdd3a45ddeba6bfddfc6e513c16ed0198a680f",
+        "cash-base": "56f2afccd31c8e1f695196f025458fd496ffd367e843a875775b2d4446779db5",
+        "ema-base": "ab280b2dc5813ea22581027fc9d9c761972fb853a509f980c846296924394bbc",
+        "take-all-base": "c4b8b1387285b6683c52b58101cc968db9c6446dbcd80a316d51525bc164b170",
+        "cash-stress": "deed4435472a8fab6da7421093618ede75f999dc55850ee31cd77a01aed92a2b",
+        "ema-stress": "7ecb96a40b01538e702d62c0a4eba00ad61eb5912856344c4e2a9933420add76",
+        "take-all-stress": "271275f89fb0a9a05b137d54d79b9cb80b9ea90d4f68121a533d99abf338035f"
+      },
+      "max_rss_bytes": 96563200,
+      "max_worker_private_commit_bytes": 69931008,
+      "environment": {
+        "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+        "platform": "Windows-10-10.0.26300-SP0"
+      }
+    },
+    {
+      "revision": "38bb11958c3ee505d7d993e4e021a990c39843d1",
+      "matrix_seconds": 19.04431550001027,
+      "outer_seconds": 16.687000000005355,
+      "internal_seconds": 14.606667099986225,
+      "outside_internal_seconds": 2.0803329000191297,
+      "registry_ms": 126.52259998139925,
+      "terminal_validation_ms": 2324.415200011572,
+      "generation_ms": 100.14289990067482,
+      "dataset_ms": 736.4946000161581,
+      "inference_ms": 8458.764200011501,
+      "artifact_transaction_ms": 114.29289996158332,
+      "admission_ms": 94.77749999496154,
+      "seal_ms": 1302.1991001151036,
+      "fit_ms": 1.4242999604903162,
+      "replay_ms": 704.7334997914732,
+      "official_replications": 0,
+      "scenario_seeds": {
+        "random-entry": "5933f64c428b5463acee922c844ce8b216ae79226fc8a64cd9125b2cab6f2b8c",
+        "permuted-label": "3e1b0c60823a3505443c98af8fdf0968f445a23e8ae3cb32f00a39e8ef79ea23",
+        "synthetic-null": "3ec55421d7d38ba57399094644cdd3a45ddeba6bfddfc6e513c16ed0198a680f",
+        "cash-base": "56f2afccd31c8e1f695196f025458fd496ffd367e843a875775b2d4446779db5",
+        "ema-base": "ab280b2dc5813ea22581027fc9d9c761972fb853a509f980c846296924394bbc",
+        "take-all-base": "c4b8b1387285b6683c52b58101cc968db9c6446dbcd80a316d51525bc164b170",
+        "cash-stress": "deed4435472a8fab6da7421093618ede75f999dc55850ee31cd77a01aed92a2b",
+        "ema-stress": "7ecb96a40b01538e702d62c0a4eba00ad61eb5912856344c4e2a9933420add76",
+        "take-all-stress": "271275f89fb0a9a05b137d54d79b9cb80b9ea90d4f68121a533d99abf338035f"
+      },
+      "max_rss_bytes": 97660928,
+      "max_worker_private_commit_bytes": 70578176,
+      "environment": {
+        "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+        "platform": "Windows-10-10.0.26300-SP0"
+      }
+    },
+    {
+      "revision": "38bb11958c3ee505d7d993e4e021a990c39843d1",
+      "matrix_seconds": 18.755956000008155,
+      "outer_seconds": 16.187000000005355,
+      "internal_seconds": 14.071867799997563,
+      "outside_internal_seconds": 2.1151322000077926,
+      "registry_ms": 101.90519999014214,
+      "terminal_validation_ms": 2320.9510000015143,
+      "generation_ms": 91.07789996778592,
+      "dataset_ms": 695.8134000014979,
+      "inference_ms": 8139.306500001112,
+      "artifact_transaction_ms": 116.02909996872768,
+      "admission_ms": 100.59089996502735,
+      "seal_ms": 1174.6577001176775,
+      "fit_ms": 1.2267999991308898,
+      "replay_ms": 697.0189000421669,
+      "official_replications": 0,
+      "scenario_seeds": {
+        "random-entry": "5933f64c428b5463acee922c844ce8b216ae79226fc8a64cd9125b2cab6f2b8c",
+        "permuted-label": "3e1b0c60823a3505443c98af8fdf0968f445a23e8ae3cb32f00a39e8ef79ea23",
+        "synthetic-null": "3ec55421d7d38ba57399094644cdd3a45ddeba6bfddfc6e513c16ed0198a680f",
+        "cash-base": "56f2afccd31c8e1f695196f025458fd496ffd367e843a875775b2d4446779db5",
+        "ema-base": "ab280b2dc5813ea22581027fc9d9c761972fb853a509f980c846296924394bbc",
+        "take-all-base": "c4b8b1387285b6683c52b58101cc968db9c6446dbcd80a316d51525bc164b170",
+        "cash-stress": "deed4435472a8fab6da7421093618ede75f999dc55850ee31cd77a01aed92a2b",
+        "ema-stress": "7ecb96a40b01538e702d62c0a4eba00ad61eb5912856344c4e2a9933420add76",
+        "take-all-stress": "271275f89fb0a9a05b137d54d79b9cb80b9ea90d4f68121a533d99abf338035f"
+      },
+      "max_rss_bytes": 96387072,
+      "max_worker_private_commit_bytes": 69165056,
+      "environment": {
+        "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+        "platform": "Windows-10-10.0.26300-SP0"
+      }
+    },
+    {
+      "revision": "376819de2b0a46c05878242b37e9683f902f7242",
+      "matrix_seconds": 18.45459040001151,
+      "outer_seconds": 16.14100000000326,
+      "internal_seconds": 14.137620699999388,
+      "outside_internal_seconds": 2.0033793000038713,
+      "registry_ms": 111.75050004385412,
+      "terminal_validation_ms": 2376.6743000014685,
+      "generation_ms": 98.05680002318695,
+      "dataset_ms": 708.4671999618877,
+      "inference_ms": 8116.769699990982,
+      "artifact_transaction_ms": 120.6302999635227,
+      "admission_ms": 89.38699998543598,
+      "seal_ms": 1211.606400058372,
+      "fit_ms": 1.1560000129975379,
+      "replay_ms": 673.5675997624639,
+      "official_replications": 0,
+      "scenario_seeds": {
+        "random-entry": "5933f64c428b5463acee922c844ce8b216ae79226fc8a64cd9125b2cab6f2b8c",
+        "permuted-label": "3e1b0c60823a3505443c98af8fdf0968f445a23e8ae3cb32f00a39e8ef79ea23",
+        "synthetic-null": "3ec55421d7d38ba57399094644cdd3a45ddeba6bfddfc6e513c16ed0198a680f",
+        "cash-base": "56f2afccd31c8e1f695196f025458fd496ffd367e843a875775b2d4446779db5",
+        "ema-base": "ab280b2dc5813ea22581027fc9d9c761972fb853a509f980c846296924394bbc",
+        "take-all-base": "c4b8b1387285b6683c52b58101cc968db9c6446dbcd80a316d51525bc164b170",
+        "cash-stress": "deed4435472a8fab6da7421093618ede75f999dc55850ee31cd77a01aed92a2b",
+        "ema-stress": "7ecb96a40b01538e702d62c0a4eba00ad61eb5912856344c4e2a9933420add76",
+        "take-all-stress": "271275f89fb0a9a05b137d54d79b9cb80b9ea90d4f68121a533d99abf338035f"
+      },
+      "max_rss_bytes": 97447936,
+      "max_worker_private_commit_bytes": 70467584,
+      "environment": {
+        "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+        "platform": "Windows-10-10.0.26300-SP0"
+      }
+    }
+  ],
+  "medians": {
+    "376819de2b0a46c05878242b37e9683f902f7242": {
+      "matrix_seconds": 18.676644449995365,
+      "outer_seconds": 16.13300000000163,
+      "internal_seconds": 14.134884150000289,
+      "outside_internal_seconds": 1.9981158500013407,
+      "registry_ms": 112.59525002969895,
+      "terminal_validation_ms": 2342.013150002458,
+      "generation_ms": 100.9096999769099,
+      "dataset_ms": 705.1445499673719,
+      "inference_ms": 8105.751600014628,
+      "artifact_transaction_ms": 121.62789999274537,
+      "admission_ms": 90.89759999187663,
+      "seal_ms": 1249.8331000533653,
+      "fit_ms": 1.2101500033168122,
+      "replay_ms": 685.1270497863879
+    },
+    "38bb11958c3ee505d7d993e4e021a990c39843d1": {
+      "matrix_seconds": 18.900135750009213,
+      "outer_seconds": 16.437000000005355,
+      "internal_seconds": 14.339267449991894,
+      "outside_internal_seconds": 2.097732550013461,
+      "registry_ms": 114.2138999857707,
+      "terminal_validation_ms": 2322.683100006543,
+      "generation_ms": 95.61039993423037,
+      "dataset_ms": 716.154000008828,
+      "inference_ms": 8299.035350006307,
+      "artifact_transaction_ms": 115.1609999651555,
+      "admission_ms": 97.68419997999445,
+      "seal_ms": 1238.4284001163905,
+      "fit_ms": 1.325549979810603,
+      "replay_ms": 700.87619991682
+    }
+  },
+  "candidate_delta_percent": {
+    "matrix_seconds": 1.1966351911459228,
+    "outer_seconds": 1.8843364532554085,
+    "internal_seconds": 1.4459495940870593,
+    "outside_internal_seconds": 4.985531745421756,
+    "registry_ms": 1.437582807129778,
+    "terminal_validation_ms": -0.8253604381296853,
+    "generation_ms": -5.2515269036496175,
+    "dataset_ms": 1.5613039967430131,
+    "inference_ms": 2.3845259456424683,
+    "artifact_transaction_ms": -5.316954438887455,
+    "admission_ms": 7.466203715746422,
+    "seal_ms": -0.9124978316295107,
+    "fit_ms": 9.536005964343207,
+    "replay_ms": 2.2987196513905683
+  }
+}

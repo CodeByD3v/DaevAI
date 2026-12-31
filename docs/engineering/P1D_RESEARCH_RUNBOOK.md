@@ -118,8 +118,8 @@ disposition, trial charges and consumed-grant state. Verification
 requires a committed release. The logical quota reserves report bytes
 and workspace before an attempt opens inputs. It retains the charge
 until owned work is removed or a committed release is verified.
-A substitute, inaccessible directory or directory created before
-ownership was bound is left in place with the charge retained. Legacy
+A substitute, inaccessible directory or unbound nonempty path is
+left in place with the charge retained. Legacy
 unjournaled output requires separate operator reconciliation. This
 ledger covers new attempt payloads. Native quota enforcement is a
 separate qualification step.
@@ -136,6 +136,25 @@ The guide runs a synthetic feasibility preflight. Official execution
 also requires native hard-limit qualification, independent preflight
 and separate owner compute authorization.
 
+
+For legacy reports registered before publication journaling, an authorized
+coordinator can check the exact manifest and bytes and add an immutable
+local quota entry. Use the original registration, run, bound storage root
+and current authorized principal. Verify both output and receipt before
+enrolling further quota-bearing work.
+
+```powershell
+python -B -m research.runner account-legacy-report --registration '<registered-study-id>' --run '<legacy-released-run-id>'
+```
+
+Repeat accounting verifies the same bytes and charge. Unpinned or changed
+material requires an authorized investigation. Newly registered releases
+require the prepared publication journal and exact live verification.
+Process death before inode binding leaves an empty placeholder intact.
+Recovery records the observed identity, retires the consumed attempt,
+and frees the reserved payload capacity. Nonempty, inaccessible or
+substituted paths remain subject to trusted inspection.
+[Local verification](evidence/p1d_nopush_acceptance_9c5cf53.md)
 
 ## Run a bounded engineering control pilot
 
