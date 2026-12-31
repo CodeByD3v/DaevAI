@@ -1,6 +1,8 @@
 """Opt-in extraction checks against an explicit disposable PostgreSQL URL."""
 
+import json
 import os
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -13,6 +15,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from docs.engineering.evidence.p1d_postgres_coverage_probe import CREATE, bind
 from research.access import authorize
 from research.contracts import (
     BAR_MS,
@@ -28,7 +31,10 @@ from research.contracts import (
     SourceIdentity,
     Span,
 )
+from research.manifest import canonical_json
 from research.postgres import PostgresSource, relation_commitment
+from research.registry import Registry
+from research.runner import Coordinator
 
 W = BAR_MS
 
@@ -268,4 +274,82 @@ async def test_repair_between_family_queries_is_one_read_only_view() -> None:
         async with engine.begin() as connection:
             await connection.execute(text("DROP TABLE IF EXISTS research_evidence_v1"))
             await connection.execute(text("DROP SCHEMA IF EXISTS w10_alternate CASCADE"))
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_equal_prefix_rows_retain_canonical_bytes_in_a_disposable_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if os.getenv("DAEVAI_RUN_DB_TESTS") != "1":
+        pytest.skip("opt-in disposable PostgreSQL canonical ordering test")
+    url = make_url(os.environ["DATABASE_URL"])
+    if (url.host != "127.0.0.1" or url.port is None or url.username is None
+            or url.database is None or not url.database.startswith("daevai_p1d_")):
+        pytest.skip("requires a disposable loopback database explicitly named for P1-D")
+    monkeypatch.setattr("research.postgres._PAGE", 2)
+    engine = create_async_engine(url)
+    insert = (
+        "INSERT INTO research_evidence_v1 VALUES (:family, 'AAA', 0, :kind, 'same-id', "
+        "'synthetic', 'testnet', 'prefix-test', :observed, :received, :available, "
+        "NULL, :reference, CAST(:payload AS jsonb))"
+    )
+    meta = ["synthetic", "generation-a", "enrolled", None, None]
+    candle = [100, 103, 99, 101, 2, 200, None, None, 1, "COMPLETE", 1, 1, "fixture", False, None, None]
+    cases = (
+        ("metadata", (9, 9, "clock", meta), (10, 10, "clock", meta)),
+        ("metadata", (2, 9, "clock", meta), (2, 10, "clock", meta)),
+        ("metadata", (9, 9, '"clock', meta), (9, 9, "0clock", meta)),
+        ("trade", (W, W, "clock", [*candle[:4], 1.e-7, *candle[5:]]),
+         (W, W, "clock", [*candle[:4], .9, *candle[5:]])),
+    )
+    try:
+        async with engine.begin() as writer:
+            await writer.execute(CREATE)
+            pin = await relation_commitment(writer, "public", "research_evidence_v1")
+        relation = PostgresRelation(schema_name="public", relation_name="research_evidence_v1",
+                                    principal=url.username, descriptor_sha256=pin)
+        identity = SourceIdentity(name="prefix-test", venue="synthetic", network="testnet", retained_root="coverage-root",
+                                  database=EnrolledDatabaseIdentity(database=url.database, host=url.host,
+                                                                   port=url.port, relation=relation))
+        lease = bind(identity, "snapshot")
+        grant = lease.grant
+        policy = ActivePolicy(requester=grant.requester, grants=(grant,), protected=())
+        provider = PostgresSource(engine, identity, source_revision="prefix-fixture")
+        ledger = Registry(tmp_path / "registry.sqlite", clock=lambda: 20 * W)
+        coordinator = Coordinator(ledger, tmp_path, "coverage-root", lambda: policy, quota_bytes=32 << 20,
+                                  clock=lambda: 20 * W, sources={identity: provider})
+        for index, (family, a, b) in enumerate(cases):
+            identities = []
+            for order, choices in enumerate(((a, b, a), (b, a, a))):
+                async with engine.begin() as writer:
+                    await writer.execute(text("TRUNCATE research_evidence_v1"))
+                    await writer.execute(text(insert), [
+                        {"family": family, "kind": "candle" if family == "trade" else "instrument",
+                         "observed": observed, "received": received, "available": 2 * W,
+                         "reference": reference, "payload": json.dumps(payload)}
+                        for observed, received, reference, payload in choices
+                    ])
+                destination = tmp_path / f"case-{index}-{order}"
+                retained = await coordinator.snapshot(grant.grant_id, destination)
+                identities.append(retained.content_id)
+                bundle = destination / retained.acquisition_id
+                shard, = bundle.glob("shard-*.jsonl")
+                records = shard.read_bytes().splitlines()
+                assert len(records) == 2
+                # The exact records include both contradictory versions. Sort keys are the v1 payload
+                # and complete canonical line, never SQL's text, float, or timestamp ordering.
+                expected = []
+                for observed, received, reference, payload in (a, b):
+                    expected.append((canonical_json(payload), canonical_json(
+                        {"v": [0, 0, 0, "same-id", observed, received, 2 * W, reference, *payload]},
+                    )))
+                assert records == [line for _, line in sorted(expected)]
+                counts = ledger.acquisition_input_accounting(retained.acquisition_id).families[family]
+                assert (counts.received_records, counts.validated_records, counts.duplicate_records,
+                        counts.retained_records) == (3, 3, 1, 2)
+            assert identities[0] == identities[1]
+    finally:
+        async with engine.begin() as writer:
+            await writer.execute(text("DROP TABLE IF EXISTS research_evidence_v1"))
         await engine.dispose()

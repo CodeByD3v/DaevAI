@@ -68,7 +68,7 @@ SELECT family, symbol, event_ms,
                                 AND availability_ref <> ''))
    AND (family <> 'funding' OR attestation_ms >= :evidence_start AND attestation_ms < :evidence_end)
  ORDER BY event_ms, symbol COLLATE "C", kind COLLATE "C", available_ms NULLS FIRST,
-          record_id COLLATE "C", payload::text COLLATE "C", observed_ms, received_ms, availability_ref COLLATE "C"
+          record_id COLLATE "C"
 """
 
 
@@ -86,6 +86,9 @@ def _qualified_relation(connection: AsyncConnection, relation: PostgresRelation)
 
 
 class PostgresRead:
+    # The snapshot writer canonicalizes equal indexed prefixes after source accounting.
+    prefix_order_only = True
+
     def __init__(self, connection: AsyncConnection, lease: ReadLease, query: TextClause) -> None:
         self._connection = connection
         self._lease = lease

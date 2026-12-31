@@ -113,8 +113,9 @@ class _CandleCoverage:
 class CoverageBuilder:
     """Consume source rows in canonical window order without retaining history."""
 
-    def __init__(self, markets: tuple[str, ...]) -> None:
+    def __init__(self, markets: tuple[str, ...], *, closed_through_ms: int | None = None) -> None:
         self.markets = markets
+        self.closed_through_ms = closed_through_ms
         self.lifetimes: dict[str, dict[str, dict[str, RevisionChain]]] = {}
         self.reports: list[dict[str, object]] = []
         self.seen: Counter[Family] = Counter()
@@ -223,7 +224,8 @@ class _FundingCoverage:
         elif not expected:
             state = "unknown_schedule"
         elif rate is None or rate.payload[0] is None or rate.payload[3] != "regular_settlement":
-            state = "missing_exact_rate"
+            watermark = self.audit.closed_through_ms
+            state = "pending_settlement" if watermark is not None and due > watermark else "missing_exact_rate"
         else:
             state = "exact_rate"
         price = None if rate is None else rate.payload[2]

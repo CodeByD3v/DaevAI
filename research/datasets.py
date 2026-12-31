@@ -408,6 +408,48 @@ class _ShardWriter:
         counts = self.tracker.families.setdefault(window.family, InputCounters())
         ordering = _Ordering()
         bucket = part = 0
+        prefix_order_only = getattr(source, "prefix_order_only", False)
+        group_prefix: tuple[int, bytes, str, int, bytes] | None = None
+        ties: dict[bytes, SourceRow] = {}
+
+        def retain(row: SourceRow, line: bytes) -> None:
+            nonlocal bucket, part
+            if not ordering.offer(row, line, "source_order"):
+                counts.duplicate_records += 1
+                return
+            next_bucket = row.event_ms // _BUCKET_MS
+            if (self.file is None or bucket != next_bucket or self._size + len(line) > MAX_SHARD_BYTES
+                    or self._rows == MAX_SHARD_RECORDS):
+                self.finish(segment, bucket, part, window)
+                part = part + 1 if self._rows and bucket == next_bucket else 0
+                bucket = next_bucket
+                self.file = (self.directory / f"shard-{len(self.shards):06d}.jsonl").open("xb")
+                self._rows, self._size, self._first = 0, 0, row.event_ms
+                self._hash = hashlib.sha256()
+            self.total_rows += 1
+            self.total_bytes += len(line)
+            if self.total_rows > MAX_RECORDS or self.total_bytes > self.limit:
+                raise ResearchError("snapshot_size_limit")
+            self._hash.update(line)
+            self.file.write(line)
+            counts.retained_records += 1
+            counts.retained_bytes += len(line)
+            self._rows += 1
+            self._size += len(line)
+            self._last = row.event_ms
+            if coverage is not None:
+                coverage.consume(row)
+
+        def flush_ties() -> None:
+            if len(ties) > 1:
+                # SQL's JSONB/number ordering does not define canonical byte order.
+                for line, row in sorted(ties.items(), key=lambda item: (canonical_json(item[1].payload), item[0])):
+                    retain(row, line)
+            elif ties:
+                line, row = next(iter(ties.items()))
+                retain(row, line)
+            ties.clear()
+
         try:
             rows = aiter(source.rows(window))
             while True:
@@ -454,31 +496,20 @@ class _ShardWriter:
                 except ResearchError:
                     counts.rejected_records += 1
                     raise
-                if not ordering.offer(row, line, "source_order"):
-                    counts.duplicate_records += 1
+                if not prefix_order_only:
+                    retain(row, line)
                     continue
-                next_bucket = row.event_ms // _BUCKET_MS
-                if (self.file is None or bucket != next_bucket or self._size + len(line) > MAX_SHARD_BYTES
-                        or self._rows == MAX_SHARD_RECORDS):
-                    self.finish(segment, bucket, part, window)
-                    part = part + 1 if self._rows and bucket == next_bucket else 0
-                    bucket = next_bucket
-                    self.file = (self.directory / f"shard-{len(self.shards):06d}.jsonl").open("xb")
-                    self._rows, self._size, self._first = 0, 0, row.event_ms
-                    self._hash = hashlib.sha256()
-                self.total_rows += 1
-                self.total_bytes += len(line)
-                if self.total_rows > MAX_RECORDS or self.total_bytes > self.limit:
-                    raise ResearchError("snapshot_size_limit")
-                self._hash.update(line)
-                self.file.write(line)
-                counts.retained_records += 1
-                counts.retained_bytes += len(line)
-                self._rows += 1
-                self._size += len(line)
-                self._last = row.event_ms
-                if coverage is not None:
-                    coverage.consume(row)
+                prefix = row.sort_prefix()
+                if group_prefix != prefix:
+                    if group_prefix is not None and prefix < group_prefix:
+                        raise ResearchError("source_order")
+                    flush_ties()
+                    group_prefix = prefix
+                if line in ties:
+                    counts.duplicate_records += 1
+                else:
+                    ties[line] = row
+            flush_ties()
             self.finish(segment, bucket, part, window)
             if coverage is not None:
                 coverage.finish()
@@ -690,7 +721,7 @@ class DatasetStore:
         ids = {market: index for index, market in enumerate(markets)}
         deadline = monotonic() + _EXPORT_SECONDS
         writer = _ShardWriter(staging, limit, deadline, tracker, checkpoint=checkpoint)
-        audit = CoverageBuilder(markets)
+        audit = CoverageBuilder(markets, closed_through_ms=lease.grant.closed_through_ms)
         lease.require_payload()
         try:
             async with asyncio.timeout(_EXPORT_SECONDS), source.open(lease) as session:
@@ -778,7 +809,7 @@ class DatasetStore:
             guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
             guard.check()
             manifest = snapshot.manifest
-            audit = CoverageBuilder(manifest.markets)
+            audit = CoverageBuilder(manifest.markets, closed_through_ms=manifest.closed_through_ms)
             shards = enumerate(manifest.shards)
             next_shard = next(shards, None)
             for start, end, window in _window_groups(manifest.windows):

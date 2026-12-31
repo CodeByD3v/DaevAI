@@ -62,7 +62,7 @@ def historical_coverage(
     }
     if mark:
         event["mark"] = execution.window
-    audit = CoverageBuilder(markets)
+    audit = CoverageBuilder(markets, closed_through_ms=min(manifest.closed_through_ms, cutoff))
     views: dict[Family, WindowCoverage] = {}
     requested = frozenset(markets)
     with closing(snapshot.rows()) as rows:
