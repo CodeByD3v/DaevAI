@@ -355,7 +355,7 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
     None, "worker_timeout", "worker_rss_limit", "inference_work_limit", "binding-sensitivity", "funding_coverage",
     "funding-ledger-integrity", "prior-coverage-ineligible", "terminal-journal",
     "multi-missing-mark", "multi-revision-conflict", "hard-release-crash",
-    "optional-diagnostics", "optional-aggregation",
+    "optional-diagnostics", "optional-aggregation", "publication-revocation",
 ))
 async def test_synthetic_lifecycle_reproduces_without_source_fallback(
     tmp_path: Path, monkeypatch, inference_fault,
@@ -606,6 +606,35 @@ coordinator.recover_trial("fixture", "trial0")
         assert [event.state for event in registry.trials("fixture")] == ["STARTED", "EXPOSED", "INTERRUPTED"]
         with pytest.raises(ResearchError, match="trial_already_registered"):
             coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "unspent")
+        return
+    if inference_fault == "publication-revocation":
+        from research.runner import verify as verify_report
+
+        out = tmp_path / "run0"
+        revocations = []
+
+        def revoke_after_verify(path, **kwargs):
+            verified = verify_report(path, **kwargs)
+            assert path == out
+            active[0] = ActivePolicy(requester=grant.requester, grants=(grant,), protected=())
+            revocations.append(path)
+            return verified
+
+        with monkeypatch.context() as patch:
+            patch.setattr("research.runner.verify", revoke_after_verify)
+            with pytest.raises(ResearchError, match="scope_denied"):
+                coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, out)
+        assert revocations == [out]
+        events = registry.trials("fixture")
+        assert [(item.state, item.reason) for item in events] == [
+            ("STARTED", None), ("EXPOSED", None), ("ERROR", "scope_denied"),
+        ]
+        active[0] = original_policy
+        with pytest.raises(ResearchError, match="scope_denied"):
+            coordinator.verify("fixture", events[-1].attempt_id)
+        assert out.is_dir()
+        assert coordinator.recover_trial("fixture", "trial0") == (events[-1].attempt_id, "ERROR")
+        assert not out.exists()
         return
     if inference_fault == "terminal-journal":
         with sqlite3.connect(registry.path) as db:

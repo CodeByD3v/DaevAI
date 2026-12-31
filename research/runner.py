@@ -539,6 +539,9 @@ class Coordinator:
             raise ResearchError("report_integrity")
         verify(out, max_bytes=state.reserved_bytes, expected_projection=str(manifest["projection_sha256"]),
                expected_manifest=digest(canonical_json(manifest)))
+        if report_identity(out) != bound:
+            raise ResearchError("report_integrity")
+        lease.recheck()
         return manifest
 
     def run_development(self, registration_id: str, trial_id: str, acquisition_id: str, out: Path) -> RunRef:
