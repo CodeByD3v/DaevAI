@@ -9,6 +9,7 @@ import mmap
 import os
 import re
 import sys
+from hashlib import file_digest
 from pathlib import Path, PurePosixPath
 
 _WORKING_SET = 128 << 20
@@ -19,9 +20,12 @@ _SYSTEMD_UNIT = "daevai-w10-synthetic-preflight.service"
 
 def service_unit(checkout: str, python: str, volume: str) -> str:
     paths = (checkout, python, volume)
-    if any(not _SAFE_PATH.fullmatch(value) or ".." in PurePosixPath(value).parts or value == "/" for value in paths):
-        raise ValueError("use absolute guest paths without spaces, specifiers, or parent traversal")
-    if any(value.startswith(("/home/", "/root/", "/run/user/")) for value in paths):
+    if any(not _SAFE_PATH.fullmatch(value) or str(PurePosixPath(value)) != value
+           or PurePosixPath(value).anchor != "/" or ".." in PurePosixPath(value).parts or value == "/"
+           for value in paths):
+        raise ValueError("use canonical absolute guest paths without spaces, specifiers, or parent traversal")
+    if any(value == hidden or value.startswith(hidden + "/")
+           for value in paths for hidden in ("/home", "/root", "/run/user")):
         raise ValueError("choose paths outside home directories for the protected service")
     return f"""[Unit]
 Description=DaevAI W10 synthetic resource preflight
@@ -68,7 +72,7 @@ def parse_context(status: str, cgroup: str) -> tuple[int, int, int, str]:
     path = groups[0]
     if not _SAFE_PATH.fullmatch(path) or ".." in PurePosixPath(path).parts:
         raise ValueError("invalid cgroup path")
-    if PurePosixPath(path).name != _SYSTEMD_UNIT:
+    if path != f"/system.slice/{_SYSTEMD_UNIT}":
         raise ValueError("run inside the enrolled synthetic preflight service")
     return threads, int(vm_size_kib) << 10, int(fields["Pid"]), path
 
@@ -76,10 +80,11 @@ def parse_context(status: str, cgroup: str) -> tuple[int, int, int, str]:
 def check() -> dict[str, object]:
     if sys.platform != "linux":
         raise ValueError("Linux kernel supervisor required")
+    import pwd
     import resource
 
-    if os.getuid() == 0 or os.geteuid() != os.getuid():
-        raise ValueError("use the unprivileged worker identity")
+    if os.getuid() == 0 or os.geteuid() != os.getuid() or os.getuid() != pwd.getpwnam("w10-worker").pw_uid:
+        raise ValueError("use the enrolled unprivileged worker identity")
     threads, address_space, pid, cgroup = parse_context(
         Path("/proc/self/status").read_text(), Path("/proc/self/cgroup").read_text(),
     )
@@ -100,8 +105,11 @@ def check() -> dict[str, object]:
     # Running imports under the limit is a cold feasibility test, not qualification.
     from research.runner import runtime_identity
 
-    return {"address_space_cap_bytes": _WORKING_SET, "tasks": 1, "oversize_mapping": "ENOMEM",
-            "runtime_sha256": runtime_identity(), "official_admission": False, "official_seeds": 0}
+    with Path(sys.executable).open("rb") as executable, Path(__file__).open("rb") as supervisor:
+        return {"address_space_cap_bytes": _WORKING_SET, "tasks": 1, "oversize_mapping": "ENOMEM",
+                "runtime_sha256": runtime_identity(), "executable_sha256": file_digest(executable, "sha256").hexdigest(),
+                "supervisor_sha256": file_digest(supervisor, "sha256").hexdigest(),
+                "official_admission": False, "official_seeds": 0}
 
 
 def main(argv: list[str] | None = None) -> int:
