@@ -185,6 +185,8 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F07 — Historical gap inventory is process-local (data recovery)
 
+**2026-12-31 synthetic follow-up.** The joined registered study inventories two markets before and after repair and independently reconciles coverage, generations, funding and 36 replay arms. F07 and real venue qualification remain open. [Evidence](evidence/p1d_mandatory_acceptance_38bb119.md)
+
 **Later 2026-12-30 checkpoint.** Exact application `376819d` adds
 verified synthetic coverage and bound coordinator evidence. F07
 closure, deployment and actual data qualification remain open.
@@ -250,6 +252,8 @@ reproducible coverage-audit option for authorized research scope. [P1-C merge](P
 **Tests:** never-filled, partial entry, reduce-only/expiry pending, duplicate restart, crash around fill/commit, unknown remote state (testnet later), reserved capacity release. **Expected outcome:** every order has an auditable terminal or recoverable state; restored exposure remains protected and no duplicate fills occur. Pending paper order restoration itself is not mandatory if durable cancellation is chosen.
 
 ### F12 — Fingerprints are not immutable input snapshots (P1-D)
+
+**2026-12-31 synthetic follow-up.** Durable custody binds new report and workspace files to the attempt. Recovery denies unowned or substituted paths. F12 sign-off and restricted physical-path combinations remain open. [Evidence](evidence/p1d_mandatory_acceptance_38bb119.md)
 
 **Later 2026-12-30 checkpoint.** Exact application `376819d` adds
 verified synthetic coverage and bound coordinator evidence. F12

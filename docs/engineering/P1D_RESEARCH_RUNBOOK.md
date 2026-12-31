@@ -101,19 +101,40 @@ request has zero reads. An interrupted iterator can report observed counts
 with incomplete status. An absent final journal has unknown counters.
 Possible contamination or incomplete clean accounting prevents release.
 
-An authorized operator can retire an interrupted development run or consumed
-freeze after the worker exits. The coordinator takes the same exclusive replay
-lock used by the live worker. It changes only scoped registry metadata.
+An authorized operator can recover an interrupted development run or
+consumed freeze after its worker exits. The coordinator takes the live
+replay lock, checks the enrolled registration and verifies the physical
+identity of journaled staging, scratch and any prepared report before
+removing owned bytes. A recovered unregistered report never becomes an
+authorized release.
 
 ```powershell
-python -B -m research.runner recover-report --registration '<registered-study-id>' --run '<attempt-or-freeze-id>'
+python -B -m research.runner recover-report --registration '<registered-study-id>' --trial '<interrupted-development-trial-id>'
+python -B -m research.runner recover-report --registration '<registered-study-id>' --run '<interrupted-run-or-freeze-id>'
 ```
 
-Repeat recovery returns the same terminal disposition. Verification requires
-a committed release. An interrupted attempt can leave private staging or an
-unregistered complete directory for audit if the worker died before ledger
-commit. Recovery leaves those files intact and cannot refund budget or reopen
-a consumed grant.
+Supply exactly one selector. Repeat recovery preserves the terminal
+disposition, trial charges and consumed-grant state. Verification
+requires a committed release. The logical quota reserves report bytes
+and workspace before an attempt opens inputs. It retains the charge
+until owned work is removed or a committed release is verified.
+A substitute, inaccessible directory or directory created before
+ownership was bound is left in place with the charge retained. Legacy
+unjournaled output requires separate operator reconciliation. This
+ledger covers new attempt payloads. Native quota enforcement is a
+separate qualification step.
+
+Registered synthetic development can request optional diagnostics
+through `StudyDesign.trade_diagnostics`. An optional error is
+recorded as `partial` or `unavailable`. Required reports retain
+the booked financial results when the process can finish publication.
+A killed worker leaves no eligible release.
+
+For a local Linux qualification candidate, use the
+[Ubuntu VM supervisor setup](P1D_UBUNTU_SUPERVISOR_SETUP.md).
+The guide runs a synthetic feasibility preflight. Official execution
+also requires native hard-limit qualification, independent preflight
+and separate owner compute authorization.
 
 
 ## Run a bounded engineering control pilot

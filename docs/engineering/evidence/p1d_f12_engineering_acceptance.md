@@ -1,5 +1,7 @@
 # F12 engineering acceptance record
 
+**2026-12-31 · `38bb119`.** Report and replay scratch are journaled under exact attempt ownership. Hard-death, revocation, and cross-registration recovery witnesses preserve release and source scope. Unbound mkdir and legacy accounting, restricted reparse substitutions and owner sign-off remain open. [Consolidated evidence](p1d_mandatory_acceptance_38bb119.md)
+
 At `376819d`, an actual bound restricted CLI and disposable SCRAM
 role verified a one-shot frozen synthetic release. The same candidate
 passed the retained corruption oracle and process-level report recovery

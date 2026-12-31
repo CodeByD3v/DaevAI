@@ -60,6 +60,16 @@ was found in that column. Existing evidence references are scoped to their
 named row and prior revision in the [published results](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md#requirement-results).
 Current implementation references describe the pinned baseline source.
 
+## 2026-12-31 closure status
+
+The table preserves the baseline findings. Synthetic fitting and the joined
+funding-price/cost comparison now close W10-17 and W10-26 in their tested
+scope. The broad-audit and registered admission comparison closes W10-44.
+Cohort inventory, availability and report custody narrow the
+remaining requirements. The [executed matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
+lists the current outstanding assertions. Official admission remains closed.
+[Exact follow-up](evidence/p1d_mandatory_acceptance_38bb119.md)
+
 ## Requirement-level reconciliation
 
 | Requirement and baseline status | Specification | Implementation | Existing evidence | Implementation gap | Verification gap | External dependency | Corrective action and acceptance |

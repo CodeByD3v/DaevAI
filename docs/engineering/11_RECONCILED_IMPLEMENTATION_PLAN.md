@@ -163,6 +163,12 @@ W10-12 and W10-48 passed within the tested scope. Real frozen deployment,
 exact native host admission, aggregate compute approval, official screens
 and F07/F12 owner sign-off remain open. [Executed W10 matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
 
+**2026-12-31 PR #27 follow-up.**
+Registered synthetic fitting, joined funding and coverage, and authorized process-level
+report recovery have local evidence. W10, F07/F12 sign-off and prospective/economic
+qualification remain open. The official programme requires a qualified supervisor,
+independent preflight and separate owner authorization. [Evidence](evidence/p1d_mandatory_acceptance_38bb119.md)
+
 **Later 2026-12-30 closure checkpoint.** Exact application `376819d`
 adds the owner-bound registry and restricted SCRAM CLI, records interrupted
 reports without reopening data, and preserves precise fold exclusions.

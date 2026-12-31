@@ -1,0 +1,1421 @@
+{
+  "application": "38bb11958c3ee505d7d993e4e021a990c39843d1",
+  "exact": {
+    "fit_revision_oracle": {
+      "application": "38bb11958c3ee505d7d993e4e021a990c39843d1",
+      "backward": {
+        "original": "z-original",
+        "correction": "a-amendment",
+        "retained_order": [
+          "z-original",
+          "a-amendment"
+        ],
+        "early_admitted": [
+          "z-original"
+        ],
+        "later_admitted": [
+          "a-amendment"
+        ]
+      },
+      "forward": {
+        "original": "a-original",
+        "correction": "z-amendment",
+        "retained_order": [
+          "a-original",
+          "z-amendment"
+        ],
+        "early_admitted": [
+          "a-original"
+        ],
+        "later_admitted": [
+          "z-amendment"
+        ]
+      }
+    },
+    "availability_independent": {
+      "same_snapshot_prefix": 28,
+      "unknown_receipt_ms": 129600000,
+      "unproved_visibility": null,
+      "observed_previous_close": 103.0,
+      "valid_candle_return": 0.001972386587771091,
+      "optional_abstains": false,
+      "required_abstains": true,
+      "retained_late_amendment_available": 547200000
+    },
+    "cohort_independent": {
+      "statuses": [
+        "INSUFFICIENT",
+        "RECORDED",
+        "RECORDED"
+      ],
+      "old_audit": "22b55f504ca14914ac0cc3e67b2ce1f4",
+      "child_audit": "681f377d4c9f430484aa387d30e595ee",
+      "old_fold_exclusions": {
+        "BBB": [
+          "execution_conflict",
+          "funding_coverage",
+          "lifetime_or_generation_boundary",
+          "trade_projection_mismatch",
+          "mark_projection_mismatch",
+          "trade_coverage",
+          "mark_coverage",
+          "funding_rate_unproved",
+          "funding_projection_mismatch"
+        ]
+      },
+      "cohorts": 36,
+      "repriced_arms": 18,
+      "reconciled_trades": 38,
+      "missing_price_rule": "estimated_funding_price_sensitivity_unregistered",
+      "qualification_gates": {
+        "approval_sha256": null,
+        "controls": false,
+        "coverage": true,
+        "frozen": false,
+        "power": false,
+        "risk_veto": true,
+        "sensitivity": false,
+        "synthetic": true
+      },
+      "official_seeds": 0,
+      "independent_coverage": {
+        "candle_periods_checked": 280,
+        "due_records_checked": 108,
+        "known_generation_spans": 5
+      },
+      "independent_costs": {
+        "verified_trade_cash_ledgers": {
+          "1.0": 19,
+          "1.5": 19,
+          "2.0": 19
+        },
+        "size_divergence_cohorts": 19,
+        "terminal_equity_arms": 36
+      }
+    },
+    "cohort_mark_grid": {
+      "event_ms": 14400001,
+      "reason": "source_outside_read_window",
+      "source_opens": 1,
+      "manifest_released": false
+    },
+    "liquidation_oracle": {
+      "statuses": [
+        "INSUFFICIENT",
+        "RECORDED",
+        "RECORDED"
+      ],
+      "old_audit": "1378c7ee7daf4a54837d601676604384",
+      "child_audit": "d10e012b7625421fa3f5c1db1b41230c",
+      "old_fold_exclusions": {
+        "BBB": [
+          "execution_conflict",
+          "funding_coverage",
+          "lifetime_or_generation_boundary",
+          "trade_projection_mismatch",
+          "mark_projection_mismatch",
+          "trade_coverage",
+          "mark_coverage",
+          "funding_rate_unproved",
+          "funding_projection_mismatch"
+        ]
+      },
+      "cohorts": 36,
+      "repriced_arms": 18,
+      "reconciled_trades": 40,
+      "missing_price_rule": "estimated_funding_price_sensitivity_unregistered",
+      "qualification_gates": {
+        "approval_sha256": null,
+        "controls": false,
+        "coverage": true,
+        "frozen": false,
+        "power": false,
+        "risk_veto": true,
+        "sensitivity": false,
+        "synthetic": true
+      },
+      "official_seeds": 0,
+      "independent_stress_counts": {
+        "1.0-END": 8,
+        "1.0-EXPIRED": 6,
+        "1.0-LIQUIDATED": 2,
+        "1.0-STOP": 2,
+        "1.0-TARGET": 2,
+        "1.5-END": 8,
+        "1.5-EXPIRED": 6,
+        "1.5-LIQUIDATED": 2,
+        "1.5-STOP": 2,
+        "1.5-TARGET": 2,
+        "2.0-END": 8,
+        "2.0-EXPIRED": 6,
+        "2.0-LIQUIDATED": 2,
+        "2.0-STOP": 2,
+        "2.0-TARGET": 2,
+        "capped_liquidations_with_estimates": 6
+      }
+    },
+    "publication_revocation_probe": {
+      "result": {
+        "rejected": "scope_denied"
+      },
+      "policy_mutations": [
+        "grant_revoked_before_verification_return"
+      ],
+      "released_rows": 0,
+      "journal": "PREPARED",
+      "states": [
+        "STARTED",
+        "EXPOSED",
+        "ERROR"
+      ],
+      "retained_database_reads": 0,
+      "real_inputs": 0,
+      "official_seeds": 0
+    },
+    "workspace_accounting_probe": {
+      "orphan_files": 11,
+      "orphan_bytes": 34818,
+      "total_durable_charge": 1073741824,
+      "workspace_component": 1073737728,
+      "workspace_bytes_fully_reserved": true,
+      "successful_control_report_bytes": 1174,
+      "verified_release_charge": 1174,
+      "recovery_removed_orphan": true,
+      "tcp_connections": 0,
+      "real_inputs": 0
+    },
+    "report_diagnostic_death_probe": {
+      "subprocess_exit": 93,
+      "unregistered_partial_diagnostic_bytes": 20,
+      "stage_had_required_financial_artifact": true,
+      "manifest_before_death": false,
+      "released": false,
+      "workspace_reclaimed": true,
+      "recovery_input_reads": 0,
+      "charge_before_recovery": 1073721102,
+      "workspace_component": 1065332494,
+      "charge_after_recovery": 0,
+      "trial_states": [
+        "STARTED",
+        "EXPOSED",
+        "INTERRUPTED"
+      ],
+      "retry_denied": true,
+      "tcp_connections": 0,
+      "real_inputs": 0
+    },
+    "cross_registration_probe": {
+      "cross_registration_denials": [
+        "scope_denied",
+        "scope_denied",
+        "scope_denied"
+      ],
+      "unauthorized_payload_callbacks": 0,
+      "original_registration_recovery": "ERROR",
+      "public_orphan_removed": true,
+      "official_seeds": 0,
+      "real_inputs": 0
+    },
+    "prebind_death": [
+      {
+        "boundary": "work",
+        "exit": 94,
+        "directory_empty": true,
+        "released_rows": 0,
+        "recovery_denials": [
+          "report_integrity",
+          "report_integrity"
+        ],
+        "states": [
+          "STARTED",
+          "INTERRUPTED"
+        ],
+        "charge_retained": 1073721102,
+        "official_seeds": 0,
+        "real_inputs": 0
+      },
+      {
+        "boundary": "stage",
+        "exit": 94,
+        "directory_empty": true,
+        "released_rows": 0,
+        "recovery_denials": [
+          "report_integrity",
+          "report_integrity"
+        ],
+        "states": [
+          "STARTED",
+          "EXPOSED",
+          "INTERRUPTED"
+        ],
+        "charge_retained": 1073721102,
+        "official_seeds": 0,
+        "real_inputs": 0
+      }
+    ],
+    "replay": {
+      "baseline": "d076cceb6ab38268f739bb61ca225272976d398e",
+      "candidate": "38bb11958c3ee505d7d993e4e021a990c39843d1",
+      "cases": {
+        "trade-False": {
+          "schema_version": 3,
+          "artifacts": {
+            "coverage.json": {
+              "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+              "size_bytes": 723
+            },
+            "equity.csv": {
+              "sha256": "6b6dbc43028b1f8accc09e505aeb63ad998584fcbbe99fd59029208cd0de3229",
+              "size_bytes": 155
+            },
+            "metrics.json": {
+              "sha256": "93e5734e48dccbe6f34db194a07ea552663a1196b78d52923a89755800a63e1e",
+              "size_bytes": 3513
+            },
+            "trades.csv": {
+              "sha256": "e3491a0dc45c091188f074db28124822a37ba843bf851617d50f4ceaa1bf6e72",
+              "size_bytes": 712
+            }
+          },
+          "inputs_sha256": "f7fd9ac6db643797d4202c7f19c2b37c159b38d3b9c4ea6e5a8284a103c0ffec",
+          "configuration_sha256": "a89daa301ebbf6a561c0f7fea3afa10ccebd8abf3daad30264045cce73f42f7f",
+          "research_scope_sha256": "e6aadae5eb1025f600111f846eb334cb207e022d6b8a37083bd060941d9f925f"
+        },
+        "trade-True": {
+          "schema_version": 3,
+          "artifacts": {
+            "coverage.json": {
+              "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+              "size_bytes": 723
+            },
+            "diagnostics.json": {
+              "sha256": "74d88f75f69a6ad6e7c98c99dbac0f2a5b702cfe631820037c23c783ee88963d",
+              "size_bytes": 9942
+            },
+            "equity.csv": {
+              "sha256": "6b6dbc43028b1f8accc09e505aeb63ad998584fcbbe99fd59029208cd0de3229",
+              "size_bytes": 155
+            },
+            "metrics.json": {
+              "sha256": "93e5734e48dccbe6f34db194a07ea552663a1196b78d52923a89755800a63e1e",
+              "size_bytes": 3513
+            },
+            "trade_diagnostics.csv": {
+              "sha256": "c59eab7e4f1f633c14baa146d79ac079dd7979cbb09ae55a7619e9fb8b457d26",
+              "size_bytes": 2580
+            },
+            "trades.csv": {
+              "sha256": "e3491a0dc45c091188f074db28124822a37ba843bf851617d50f4ceaa1bf6e72",
+              "size_bytes": 712
+            }
+          },
+          "inputs_sha256": "f7fd9ac6db643797d4202c7f19c2b37c159b38d3b9c4ea6e5a8284a103c0ffec",
+          "configuration_sha256": "a89daa301ebbf6a561c0f7fea3afa10ccebd8abf3daad30264045cce73f42f7f",
+          "research_scope_sha256": "e6aadae5eb1025f600111f846eb334cb207e022d6b8a37083bd060941d9f925f"
+        },
+        "mark-False": {
+          "schema_version": 3,
+          "artifacts": {
+            "coverage.json": {
+              "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+              "size_bytes": 723
+            },
+            "equity.csv": {
+              "sha256": "2d12f46cdd9f6e46933fe0960c96b3bc448d920780c08529cd459087a8c16da4",
+              "size_bytes": 155
+            },
+            "metrics.json": {
+              "sha256": "b7c697e7476c60cd1ec9bbffc51702f3e88ddadd0109523339548a227147b51d",
+              "size_bytes": 3545
+            },
+            "trades.csv": {
+              "sha256": "f6e5de91a79f01c36b65c9edccedb4f44a812866058fa056a3e2178d44631505",
+              "size_bytes": 846
+            }
+          },
+          "inputs_sha256": "28200fd13cb42eabb94a77326d6508df749118fe51d27a135484b66ee9fe20c8",
+          "configuration_sha256": "99d12c1ef00ae08f0c67b48ffbc505cf08aa1ac401181156618a259336183e57",
+          "research_scope_sha256": "ff868155d4355174bb0d847fa3a4af61d29ea1568f732a756120355440de3827"
+        },
+        "mark-True": {
+          "schema_version": 3,
+          "artifacts": {
+            "coverage.json": {
+              "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+              "size_bytes": 723
+            },
+            "diagnostics.json": {
+              "sha256": "87b9d1d6ba6cd6ae256cf784fd1724e9810c4717ce76c2f9617fbf2b253581e3",
+              "size_bytes": 9881
+            },
+            "equity.csv": {
+              "sha256": "2d12f46cdd9f6e46933fe0960c96b3bc448d920780c08529cd459087a8c16da4",
+              "size_bytes": 155
+            },
+            "metrics.json": {
+              "sha256": "b7c697e7476c60cd1ec9bbffc51702f3e88ddadd0109523339548a227147b51d",
+              "size_bytes": 3545
+            },
+            "trade_diagnostics.csv": {
+              "sha256": "30a904451fd54d2527c1e76d80a5b2fa50107322ad03beb0c3c6453b353693b1",
+              "size_bytes": 2576
+            },
+            "trades.csv": {
+              "sha256": "f6e5de91a79f01c36b65c9edccedb4f44a812866058fa056a3e2178d44631505",
+              "size_bytes": 846
+            }
+          },
+          "inputs_sha256": "28200fd13cb42eabb94a77326d6508df749118fe51d27a135484b66ee9fe20c8",
+          "configuration_sha256": "99d12c1ef00ae08f0c67b48ffbc505cf08aa1ac401181156618a259336183e57",
+          "research_scope_sha256": "ff868155d4355174bb0d847fa3a4af61d29ea1568f732a756120355440de3827"
+        }
+      },
+      "artifact_count": 20,
+      "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]"
+    },
+    "oracles": {
+      "application_revision": "38bb11958c3ee505d7d993e4e021a990c39843d1",
+      "numerical": {
+        "paired_returns": [
+          0.030000000000000027,
+          0.0,
+          -0.01951637471439449
+        ],
+        "rejected_alignment_cases": 9,
+        "flat_returns": 240,
+        "flat_sharpe": null,
+        "power": {
+          "comparisons": [
+            [
+              "cash",
+              1,
+              {
+                "effective_periods": 288,
+                "mde": 0.0007325846813027784,
+                "required_periods": 155,
+                "gamma0": 2.5e-05,
+                "variance": 2.5e-05
+              }
+            ],
+            [
+              "cash",
+              4,
+              {
+                "effective_periods": 185.55704697986573,
+                "mde": 0.0009126733110337897,
+                "required_periods": 240,
+                "gamma0": 2.5e-05,
+                "variance": 3.880208333333334e-05
+              }
+            ]
+          ],
+          "required_periods": 240,
+          "earliest_end_ms": 10080000000,
+          "meets_deadline": false
+        },
+        "screen_oracles": [
+          [
+            "null",
+            30,
+            {
+              "accepted": true,
+              "detections": 30,
+              "count": 600,
+              "lower": 0.03621602525507869,
+              "upper": 0.06720973469662236,
+              "systematic_evidence": false
+            }
+          ],
+          [
+            "null",
+            45,
+            {
+              "accepted": false,
+              "detections": 45,
+              "count": 600,
+              "lower": 0.0580697601169782,
+              "upper": 0.09512950449178212,
+              "systematic_evidence": false
+            }
+          ],
+          [
+            "null",
+            120,
+            {
+              "accepted": false,
+              "detections": 120,
+              "count": 600,
+              "lower": 0.17344562308865244,
+              "upper": 0.22877037033494516,
+              "systematic_evidence": true
+            }
+          ],
+          [
+            "alternative",
+            480,
+            {
+              "accepted": true,
+              "detections": 480,
+              "count": 600,
+              "lower": 0.7712296296650554,
+              "upper": 0.8265543769113468,
+              "systematic_evidence": false
+            }
+          ],
+          [
+            "alternative",
+            453,
+            {
+              "accepted": false,
+              "detections": 453,
+              "count": 600,
+              "lower": 0.7243853034310948,
+              "upper": 0.7837359890190081,
+              "systematic_evidence": false
+            }
+          ],
+          [
+            "alternative",
+            300,
+            {
+              "accepted": false,
+              "detections": 300,
+              "count": 600,
+              "lower": 0.4656460002741656,
+              "upper": 0.5343539997258344,
+              "systematic_evidence": true
+            }
+          ]
+        ],
+        "normal_power_grid": [
+          [
+            0.008333333333333304,
+            0.0004290603331968401
+          ],
+          [
+            0.6074530345062338,
+            0.25249253754692297
+          ],
+          [
+            0.7999999999999743,
+            0.46107243333967846
+          ],
+          [
+            0.8262253691898906,
+            0.5
+          ],
+          [
+            0.9884774716785267,
+            0.9087887802741321
+          ]
+        ]
+      },
+      "offline": {
+        "hash_seeds": [
+          17,
+          999
+        ],
+        "runs": [
+          {
+            "semantic": "d3ea7a1809f61ec7d91639004bcac1974dfd451792b95283cad84a3f8ab24272",
+            "operation": "e6c01105391ddd7f9aa46ff3cdc32e03558aa3a0183fb6d399fff39ce8ce89c8",
+            "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+            "inputs": "591ea6a36fa21ba66074a723a5aa509f556d5ed0a477824fb95836c7da8e0063",
+            "artifacts": "c5da3abac03628a6aeeb8f0dd52ebc6fe29dece07ea22f954e0227ded44dd184"
+          },
+          {
+            "semantic": "d3ea7a1809f61ec7d91639004bcac1974dfd451792b95283cad84a3f8ab24272",
+            "operation": "d752fdc6b398fa8feca8c7ab144c32782233a190cf6002ec13798fd022aa3304",
+            "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+            "inputs": "591ea6a36fa21ba66074a723a5aa509f556d5ed0a477824fb95836c7da8e0063",
+            "artifacts": "c5da3abac03628a6aeeb8f0dd52ebc6fe29dece07ea22f954e0227ded44dd184"
+          }
+        ],
+        "raw_source_attempts": 0
+      },
+      "lag_queue": [
+        {
+          "outcome_variant": "TARGET",
+          "lag_ms": 0,
+          "opening_cutoff": 28800000,
+          "opening_release": 28800000,
+          "opening_reason": "fold_start_warmup_only",
+          "fills": [
+            [
+              72000000,
+              "END"
+            ]
+          ]
+        },
+        {
+          "outcome_variant": "TARGET",
+          "lag_ms": 1,
+          "opening_cutoff": 28800001,
+          "opening_release": 43200000,
+          "opening_reason": null,
+          "fills": [
+            [
+              43200000,
+              "TARGET"
+            ]
+          ]
+        },
+        {
+          "outcome_variant": "STOP",
+          "lag_ms": 0,
+          "opening_cutoff": 28800000,
+          "opening_release": 28800000,
+          "opening_reason": "fold_start_warmup_only",
+          "fills": [
+            [
+              72000000,
+              "END"
+            ]
+          ]
+        },
+        {
+          "outcome_variant": "STOP",
+          "lag_ms": 1,
+          "opening_cutoff": 28800001,
+          "opening_release": 43200000,
+          "opening_reason": null,
+          "fills": [
+            [
+              43200000,
+              "STOP"
+            ]
+          ]
+        }
+      ],
+      "funding_price": [
+        {
+          "factor": 1.0,
+          "price_basis": "SETTLEMENT_MARK",
+          "fixed_net": 18.34004,
+          "sized_trade": {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 14400000,
+            "exit_time_ms": 86400000,
+            "entry_price": 100.1,
+            "exit_price": 109.89,
+            "quantity": 19.607843137254925,
+            "gross_pnl": 191.96078431372584,
+            "fees": 8.234901960784324,
+            "funding": 4.3137254901960835,
+            "net_pnl": 179.41215686274543,
+            "risk_amount": 100.0,
+            "r_multiple": 1.7941215686274543,
+            "bars_held": 5,
+            "exit_reason": "END",
+            "rationale": "",
+            "liquidation_source": "mark",
+            "trigger_source": "trade",
+            "trigger_kind": "bar_close",
+            "trigger_price": 110.0,
+            "execution_reference": 110.0,
+            "execution_convention": "trade_close",
+            "exit_boundary_ms": 86400000,
+            "exit_interval_start_ms": null,
+            "exit_interval_end_ms": null,
+            "competing_exits": [],
+            "confirming_mark_extreme": null,
+            "mark_to_trade_delta": null,
+            "mark_to_trade_bps": null,
+            "proxy_price_pnl": null,
+            "positive_proxy_price_pnl": null,
+            "positive_simulated_liquidation_net": null,
+            "stress_price": null,
+            "stress_price_only_net": null,
+            "stress_cost_only_net": null,
+            "stress_joint_net": null
+          },
+          "price_counts": {
+            "SETTLEMENT_MARK": 3,
+            "ESTIMATED_BAR_CLOSE": 0
+          },
+          "price_amounts": {
+            "SETTLEMENT_MARK": 4.3137254901960835,
+            "ESTIMATED_BAR_CLOSE": 0.0
+          }
+        },
+        {
+          "factor": 1.0,
+          "price_basis": "ESTIMATED_BAR_CLOSE",
+          "fixed_net": 18.34004,
+          "sized_trade": {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 14400000,
+            "exit_time_ms": 86400000,
+            "entry_price": 100.1,
+            "exit_price": 109.89,
+            "quantity": 19.607843137254925,
+            "gross_pnl": 191.96078431372584,
+            "fees": 8.234901960784324,
+            "funding": 3.921568627450985,
+            "net_pnl": 179.80431372549052,
+            "risk_amount": 100.0,
+            "r_multiple": 1.798043137254905,
+            "bars_held": 5,
+            "exit_reason": "END",
+            "rationale": "",
+            "liquidation_source": "mark",
+            "trigger_source": "trade",
+            "trigger_kind": "bar_close",
+            "trigger_price": 110.0,
+            "execution_reference": 110.0,
+            "execution_convention": "trade_close",
+            "exit_boundary_ms": 86400000,
+            "exit_interval_start_ms": null,
+            "exit_interval_end_ms": null,
+            "competing_exits": [],
+            "confirming_mark_extreme": null,
+            "mark_to_trade_delta": null,
+            "mark_to_trade_bps": null,
+            "proxy_price_pnl": null,
+            "positive_proxy_price_pnl": null,
+            "positive_simulated_liquidation_net": null,
+            "stress_price": null,
+            "stress_price_only_net": null,
+            "stress_cost_only_net": null,
+            "stress_joint_net": null
+          },
+          "price_counts": {
+            "SETTLEMENT_MARK": 2,
+            "ESTIMATED_BAR_CLOSE": 1
+          },
+          "price_amounts": {
+            "SETTLEMENT_MARK": 0.0,
+            "ESTIMATED_BAR_CLOSE": 3.921568627450985
+          }
+        },
+        {
+          "factor": 1.5,
+          "price_basis": "SETTLEMENT_MARK",
+          "fixed_net": 17.71009,
+          "sized_trade": {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 14400000,
+            "exit_time_ms": 86400000,
+            "entry_price": 100.15,
+            "exit_price": 109.83500000000001,
+            "quantity": 19.417475728155317,
+            "gross_pnl": 188.0582524271843,
+            "fees": 12.232135922330084,
+            "funding": 4.27184466019417,
+            "net_pnl": 171.55427184466004,
+            "risk_amount": 100.0,
+            "r_multiple": 1.7155427184466003,
+            "bars_held": 5,
+            "exit_reason": "END",
+            "rationale": "",
+            "liquidation_source": "mark",
+            "trigger_source": "trade",
+            "trigger_kind": "bar_close",
+            "trigger_price": 110.0,
+            "execution_reference": 110.0,
+            "execution_convention": "trade_close",
+            "exit_boundary_ms": 86400000,
+            "exit_interval_start_ms": null,
+            "exit_interval_end_ms": null,
+            "competing_exits": [],
+            "confirming_mark_extreme": null,
+            "mark_to_trade_delta": null,
+            "mark_to_trade_bps": null,
+            "proxy_price_pnl": null,
+            "positive_proxy_price_pnl": null,
+            "positive_simulated_liquidation_net": null,
+            "stress_price": null,
+            "stress_price_only_net": null,
+            "stress_cost_only_net": null,
+            "stress_joint_net": null
+          },
+          "price_counts": {
+            "SETTLEMENT_MARK": 3,
+            "ESTIMATED_BAR_CLOSE": 0
+          },
+          "price_amounts": {
+            "SETTLEMENT_MARK": 4.27184466019417,
+            "ESTIMATED_BAR_CLOSE": 0.0
+          }
+        },
+        {
+          "factor": 1.5,
+          "price_basis": "ESTIMATED_BAR_CLOSE",
+          "fixed_net": 17.71009,
+          "sized_trade": {
+            "symbol": "A",
+            "direction": "LONG",
+            "entry_time_ms": 14400000,
+            "exit_time_ms": 86400000,
+            "entry_price": 100.15,
+            "exit_price": 109.83500000000001,
+            "quantity": 19.417475728155317,
+            "gross_pnl": 188.0582524271843,
+            "fees": 12.232135922330084,
+            "funding": 3.8834951456310636,
+            "net_pnl": 171.94262135922315,
+            "risk_amount": 100.0,
+            "r_multiple": 1.7194262135922316,
+            "bars_held": 5,
+            "exit_reason": "END",
+            "rationale": "",
+            "liquidation_source": "mark",
+            "trigger_source": "trade",
+            "trigger_kind": "bar_close",
+            "trigger_price": 110.0,
+            "execution_reference": 110.0,
+            "execution_convention": "trade_close",
+            "exit_boundary_ms": 86400000,
+            "exit_interval_start_ms": null,
+            "exit_interval_end_ms": null,
+            "competing_exits": [],
+            "confirming_mark_extreme": null,
+            "mark_to_trade_delta": null,
+            "mark_to_trade_bps": null,
+            "proxy_price_pnl": null,
+            "positive_proxy_price_pnl": null,
+            "positive_simulated_liquidation_net": null,
+            "stress_price": null,
+            "stress_price_only_net": null,
+            "stress_cost_only_net": null,
+            "stress_joint_net": null
+          },
+          "price_counts": {
+            "SETTLEMENT_MARK": 2,
+            "ESTIMATED_BAR_CLOSE": 1
+          },
+          "price_amounts": {
+            "SETTLEMENT_MARK": 0.0,
+            "ESTIMATED_BAR_CLOSE": 3.8834951456310636
+          }
+        }
+      ]
+    },
+    "cohort": {
+      "statuses": [
+        "INSUFFICIENT",
+        "RECORDED",
+        "RECORDED"
+      ],
+      "old_audit": "9eb229f3076345b9a6bab09ef4bf855e",
+      "child_audit": "ba15fcb2433842e8a4f0e2bf803ccc29",
+      "old_fold_exclusions": {
+        "BBB": [
+          "execution_conflict",
+          "funding_coverage",
+          "lifetime_or_generation_boundary",
+          "trade_projection_mismatch",
+          "mark_projection_mismatch",
+          "trade_coverage",
+          "mark_coverage",
+          "funding_rate_unproved",
+          "funding_projection_mismatch"
+        ]
+      },
+      "cohorts": 36,
+      "repriced_arms": 18,
+      "reconciled_trades": 38,
+      "missing_price_rule": "estimated_funding_price_sensitivity_unregistered",
+      "qualification_gates": {
+        "approval_sha256": null,
+        "controls": false,
+        "coverage": true,
+        "frozen": false,
+        "power": false,
+        "risk_veto": true,
+        "sensitivity": false,
+        "synthetic": true
+      },
+      "official_seeds": 0
+    },
+    "registered_capacity": [
+      {
+        "case": "joint-57",
+        "independent_candle_count": 249660,
+        "status": "ADMITTED",
+        "payload_calls": 0
+      },
+      {
+        "case": "joint-57-warmup",
+        "independent_candle_count": 249888,
+        "status": "ADMITTED",
+        "payload_calls": 0
+      },
+      {
+        "case": "joint-57-balanced",
+        "independent_candle_count": 249888,
+        "status": "ADMITTED",
+        "payload_calls": 0
+      },
+      {
+        "case": "joint-57-overflow",
+        "independent_candle_count": 250002,
+        "status": "replay_candle_limit",
+        "payload_calls": 0
+      },
+      {
+        "case": "joint-51-long-warmup",
+        "independent_candle_count": 249492,
+        "status": "ADMITTED",
+        "payload_calls": 0
+      },
+      {
+        "case": "joint-52-overflow",
+        "independent_candle_count": 254384,
+        "status": "replay_candle_limit",
+        "payload_calls": 0
+      },
+      {
+        "case": "full-240",
+        "independent_candle_count": 249120,
+        "status": "ADMITTED",
+        "payload_calls": 0
+      },
+      {
+        "case": "full-241",
+        "independent_candle_count": 250158,
+        "status": "replay_candle_limit",
+        "payload_calls": 0
+      },
+      {
+        "case": "padded-funding",
+        "independent_candle_count": 249888,
+        "status": "ADMITTED",
+        "payload_calls": 0
+      },
+      {
+        "case": "asymmetric-left",
+        "independent_candle_count": 249888,
+        "status": "scope_denied",
+        "payload_calls": 0
+      },
+      {
+        "case": "asymmetric-right",
+        "independent_candle_count": 249888,
+        "status": "scope_denied",
+        "payload_calls": 0
+      }
+    ],
+    "postgres_coverage": {
+      "database": "daevai_p1d_coverage_probe",
+      "old": {
+        "acquisition_id": "39214778efce4195b64312e6d933bb08",
+        "content_id": "69343b89985f34099c432ede164ecff49df0f235755d84693ebd57bc913b6264",
+        "manifest_sha256": "e5db8254e00c86e2c42a39216c1082ab66b1e5a52512b683cbb0dae34f813395"
+      },
+      "repaired": {
+        "acquisition_id": "3e385521ea9546f391c93b0045e77279",
+        "content_id": "84a1d31b1e385f3cf50e98a2652d2a2f1402f7595a9ddbd22fc68166682fa8a2",
+        "manifest_sha256": "91885ffb7da03eac1a746db19c19bdc51f12fc20b85b3c5a9f481862f7c638c7"
+      },
+      "reordered": {
+        "acquisition_id": "42b8c51248bf494992ccd7c4b5d7a9e6",
+        "content_id": "84a1d31b1e385f3cf50e98a2652d2a2f1402f7595a9ddbd22fc68166682fa8a2",
+        "manifest_sha256": "b93bd02ac11ec4cf0c7e91c025ca250c8b7903312c0d1af4c5ff1506150f4d2f"
+      },
+      "old_coverage": {
+        "expected": 4,
+        "intervals": [
+          {
+            "count": 1,
+            "end_ms": 14400000,
+            "proof": "7f7476604b7c5d6d68f0739e847fd263a926e1e20851c346d1a87d0d79372ae4",
+            "start_ms": 0,
+            "state": "verified_complete"
+          },
+          {
+            "count": 1,
+            "end_ms": 28800000,
+            "proof": "",
+            "start_ms": 14400000,
+            "state": "missing"
+          },
+          {
+            "count": 1,
+            "end_ms": 43200000,
+            "proof": "e8fee0d0a3c6f0f182f33cb504617c9b2e2e751f61916144d12b41e198f29079",
+            "start_ms": 28800000,
+            "state": "unknown_quality"
+          },
+          {
+            "count": 1,
+            "end_ms": 57600000,
+            "proof": "708c2d70ecf65852e3601e3d1369782397c25ba8d02fb35e3c12e40f5742a942",
+            "start_ms": 43200000,
+            "state": "verified_complete"
+          }
+        ],
+        "market": "AAA",
+        "totals": {
+          "missing": 1,
+          "unknown_quality": 1,
+          "verified_complete": 2
+        },
+        "window": {
+          "event": {
+            "end": 57600000,
+            "start": 0
+          },
+          "evidence": {
+            "end": 115200000,
+            "start": 0
+          },
+          "family": "trade"
+        }
+      },
+      "new_coverage": {
+        "expected": 4,
+        "intervals": [
+          {
+            "count": 2,
+            "end_ms": 28800000,
+            "proof": "e55b40c8ffebc94abefbe35fdbd8c1f2c1b29347ac6f6e0821f4b647421bf010",
+            "start_ms": 0,
+            "state": "verified_complete"
+          },
+          {
+            "count": 1,
+            "end_ms": 43200000,
+            "proof": "e8fee0d0a3c6f0f182f33cb504617c9b2e2e751f61916144d12b41e198f29079",
+            "start_ms": 28800000,
+            "state": "unknown_quality"
+          },
+          {
+            "count": 1,
+            "end_ms": 57600000,
+            "proof": "708c2d70ecf65852e3601e3d1369782397c25ba8d02fb35e3c12e40f5742a942",
+            "start_ms": 43200000,
+            "state": "verified_complete"
+          }
+        ],
+        "market": "AAA",
+        "totals": {
+          "unknown_quality": 1,
+          "verified_complete": 3
+        },
+        "window": {
+          "event": {
+            "end": 57600000,
+            "start": 0
+          },
+          "evidence": {
+            "end": 115200000,
+            "start": 0
+          },
+          "family": "trade"
+        }
+      },
+      "unknown_lifetime": {
+        "expected": null,
+        "intervals": [
+          {
+            "count": 4,
+            "end_ms": 57600000,
+            "proof": "4940ab502e5b399c14030eaa73b2c2730574502149e45c3f30877aef68c1b20a",
+            "start_ms": 0,
+            "state": "unknown_boundary"
+          }
+        ],
+        "market": "BBB",
+        "totals": {
+          "unknown_boundary": 4
+        },
+        "window": {
+          "event": {
+            "end": 57600000,
+            "start": 0
+          },
+          "evidence": {
+            "end": 115200000,
+            "start": 0
+          },
+          "family": "trade"
+        }
+      },
+      "incomplete": {
+        "expected": 4,
+        "intervals": [
+          {
+            "count": 2,
+            "end_ms": 28800000,
+            "proof": "",
+            "start_ms": 0,
+            "state": "missing"
+          },
+          {
+            "count": 1,
+            "end_ms": 43200000,
+            "proof": "9bc95b55780e557644af9e6c2d57f2143830165b5903f939f9768bd8c22f31bb",
+            "start_ms": 28800000,
+            "state": "incomplete"
+          },
+          {
+            "count": 1,
+            "end_ms": 57600000,
+            "proof": "",
+            "start_ms": 43200000,
+            "state": "missing"
+          }
+        ],
+        "market": "CCC",
+        "totals": {
+          "incomplete": 1,
+          "missing": 3
+        },
+        "window": {
+          "event": {
+            "end": 57600000,
+            "start": 0
+          },
+          "evidence": {
+            "end": 115200000,
+            "start": 0
+          },
+          "family": "trade"
+        }
+      },
+      "funding": {
+        "estimated_price": 1,
+        "regular": 2,
+        "reported_price": 1
+      },
+      "original_coverage_sha256": "3c9168eda544d9aece4f5183d3c0f6413c80b13378fcdf158a433c8a50f301bd",
+      "old_rows_by_family": {
+        "funding": 2,
+        "labels": 1,
+        "lifetime": 2,
+        "mark": 4,
+        "metadata": 1,
+        "quality": 1,
+        "trade": 5
+      },
+      "new_rows_by_family": {
+        "funding": 2,
+        "labels": 1,
+        "lifetime": 2,
+        "mark": 4,
+        "metadata": 1,
+        "quality": 1,
+        "trade": 6
+      }
+    },
+    "postgres_restricted": {
+      "exit": 0,
+      "principal": "restricted low-integrity process",
+      "blockedPaths": [
+        "vault/synthetic-raw.txt",
+        "vault-link/synthetic-raw.txt",
+        "synthetic-alias.txt"
+      ],
+      "coordinator": {
+        "release": "RECORDED",
+        "files": [
+          "decision.json",
+          "run-manifest.json"
+        ],
+        "registered_policy_write": "denied",
+        "projected_report_verified": true,
+        "consumed_retry": "denied_before_source",
+        "bound_cli": true,
+        "shadow_registry": "denied_before_access",
+        "changed_scope_pin": "denied_before_access",
+        "incorrect_database": "denied_before_access",
+        "wrong_tcp_endpoint": "denied_before_access",
+        "unix_socket": "denied_before_access",
+        "invalid_source_revision": "denied_before_access",
+        "concurrent_workers": 2,
+        "registered_releases": 1,
+        "losing_worker": "replay_worker_busy",
+        "official_seeds": 0,
+        "real_protected_inputs": 0,
+        "restricted_database": "enrolled_read_and_other_relation_denied"
+      }
+    }
+  },
+  "independent_history": {
+    "p1d-c7dc79c-report-recovery-baseline.json": {
+      "revision": "c7dc79ccc4aba7e6ba2dd0dada393e76f8b69945",
+      "source": "fresh git archive",
+      "arguments": [
+        "-B",
+        "p1d-c7dc79c-report-recovery-baseline.py"
+      ],
+      "code": 0,
+      "observed": {
+        "frozen_before_promotion": {
+          "private_stage_files_after_two_recoveries": [
+            "bundle/decision.json",
+            "bundle/run-manifest.json"
+          ],
+          "public_output_exists": false
+        },
+        "development_inside_release_transaction": {
+          "unregistered_files_after_two_recoveries": [
+            "coverage.json",
+            "decision.json",
+            "decisions.json",
+            "financial.json",
+            "folds.json",
+            "inference.json",
+            "labels.json",
+            "paired-returns.json",
+            "power.json",
+            "qualification.json",
+            "run-manifest.json",
+            "sensitivity.json"
+          ],
+          "unregistered_output_exists": true
+        },
+        "real_inputs": 0,
+        "tcp_connections": 0
+      },
+      "stdout": "{\n  \"frozen_before_promotion\": {\n    \"private_stage_files_after_two_recoveries\": [\n      \"bundle/decision.json\",\n      \"bundle/run-manifest.json\"\n    ],\n    \"public_output_exists\": false\n  },\n  \"development_inside_release_transaction\": {\n    \"unregistered_files_after_two_recoveries\": [\n      \"coverage.json\",\n      \"decision.json\",\n      \"decisions.json\",\n      \"financial.json\",\n      \"folds.json\",\n      \"inference.json\",\n      \"labels.json\",\n      \"paired-returns.json\",\n      \"power.json\",\n      \"qualification.json\",\n      \"run-manifest.json\",\n      \"sensitivity.json\"\n    ],\n    \"unregistered_output_exists\": true\n  },\n  \"real_inputs\": 0,\n  \"tcp_connections\": 0\n}\n",
+      "stderr": ""
+    },
+    "p1d-e316ad1-report-recovery-independent.json": {
+      "revision": "e316ad1d0c4db0286292949349b89188d8ae965b",
+      "source": "fresh git archive",
+      "arguments": [
+        "-B",
+        "p1d-e316ad1-report-recovery-independent.py"
+      ],
+      "code": 0,
+      "stdout": "{\n  \"before_promotion_private_report_removed\": true,\n  \"release_transaction_orphan_removed_after_interrupted_cleanup\": true,\n  \"after_report_generation_hard_death_and_two_recoveries\": {\n    \"frozen_scratch_files\": 11,\n    \"report_quota_charge\": 0\n  },\n  \"unbound_empty_directory_removed\": true,\n  \"owned_inaccessible_directory_misreported_absent_by_reclaim_stage\": true,\n  \"aggregation_failure_alone\": {\n    \"status_in_report_manifest\": \"recorded\",\n    \"unavailable_arms\": 27,\n    \"booked_results_byte_identical\": true\n  },\n  \"real_inputs\": 0,\n  \"tcp_connections\": 0\n}\n",
+      "stderr": "",
+      "observed": {
+        "before_promotion_private_report_removed": true,
+        "release_transaction_orphan_removed_after_interrupted_cleanup": true,
+        "after_report_generation_hard_death_and_two_recoveries": {
+          "frozen_scratch_files": 11,
+          "report_quota_charge": 0
+        },
+        "unbound_empty_directory_removed": true,
+        "owned_inaccessible_directory_misreported_absent_by_reclaim_stage": true,
+        "aggregation_failure_alone": {
+          "status_in_report_manifest": "recorded",
+          "unavailable_arms": 27,
+          "booked_results_byte_identical": true
+        },
+        "real_inputs": 0,
+        "tcp_connections": 0
+      }
+    },
+    "p1d-459bf09-report-workspace-accounting.json": {
+      "revision": "459bf09e107a7e6aa0416f83e7077c63a049e246",
+      "source": "fresh git archive",
+      "arguments": [
+        "-B",
+        "p1d-459bf09-report-workspace-accounting.py"
+      ],
+      "code": 0,
+      "stdout": "{\n  \"orphan_files\": 11,\n  \"orphan_bytes\": 34818,\n  \"journal_report_charge\": 4096,\n  \"orphan_bytes_uncharged\": 30722,\n  \"successful_control_report_bytes\": 1174,\n  \"recovery_removed_orphan\": true,\n  \"tcp_connections\": 0,\n  \"real_inputs\": 0\n}\n",
+      "stderr": "",
+      "observed": {
+        "orphan_files": 11,
+        "orphan_bytes": 34818,
+        "journal_report_charge": 4096,
+        "orphan_bytes_uncharged": 30722,
+        "successful_control_report_bytes": 1174,
+        "recovery_removed_orphan": true,
+        "tcp_connections": 0,
+        "real_inputs": 0
+      }
+    },
+    "p1d-a5b40d7-legacy-report-accounting.json": {
+      "create": {
+        "revision": "c7dc79ccc4aba7e6ba2dd0dada393e76f8b69945",
+        "source": "fresh git archive",
+        "arguments": [
+          "-B",
+          "p1d-a5b40d7-legacy-report-accounting.py",
+          "create",
+          "<synthetic-retained-root>"
+        ],
+        "code": 0,
+        "stdout": "",
+        "stderr": ""
+      },
+      "measure": {
+        "revision": "a5b40d72f594e401acc92758cfb2992e165aff9d",
+        "source": "fresh git archive",
+        "arguments": [
+          "-B",
+          "p1d-a5b40d7-legacy-report-accounting.py",
+          "measure",
+          "<synthetic-retained-root>"
+        ],
+        "code": 0,
+        "stdout": "{\n  \"verified_legacy_release_bytes\": 1174,\n  \"current_report_quota_charge\": 0,\n  \"managed_releases\": 0,\n  \"legacy_release_remains_verifiable\": true,\n  \"real_inputs\": 0,\n  \"tcp_connections\": 0\n}\n",
+        "stderr": ""
+      },
+      "observed": {
+        "verified_legacy_release_bytes": 1174,
+        "current_report_quota_charge": 0,
+        "managed_releases": 0,
+        "legacy_release_remains_verifiable": true,
+        "real_inputs": 0,
+        "tcp_connections": 0
+      }
+    },
+    "p1d-e0680b1-recovery-final-audit/postverify-revocation-e0680b1.json": {
+      "result": {
+        "returned_release": true
+      },
+      "policy_mutations": [
+        "grant_revoked_before_verification_return"
+      ],
+      "released_rows": 1,
+      "journal": "RELEASED",
+      "states": [
+        "STARTED",
+        "EXPOSED",
+        "RECORDED"
+      ],
+      "retained_database_reads": 0,
+      "real_inputs": 0,
+      "official_seeds": 0
+    },
+    "p1d-e0680b1-recovery-final-audit/38bb119-report-recovery-independent.json": {
+      "generation_before_cleanup": {
+        "files": 11,
+        "bytes": 34818,
+        "report_charge": 1073741824
+      },
+      "inaccessible_workspace": {
+        "charge_retained": 1073741824,
+        "workspace_retained": true
+      },
+      "generation": "passed",
+      "source_fault_charge_before_recovery": 1073741824,
+      "contamination": "passed",
+      "pre-promotion": "passed",
+      "dev-orphan": "passed",
+      "aggregation": "passed",
+      "optional-write": "passed",
+      "path_checks": {
+        "missing_ok": true,
+        "unbound_preserved": true,
+        "wrong_inode_preserved": true
+      },
+      "real_inputs": 0,
+      "tcp_connections": 0
+    },
+    "p1d-c7dc79c-fit-label-review/label_revision_a5b40d7.json": {
+      "application": "a5b40d72f594e401acc92758cfb2992e165aff9d",
+      "backward": {
+        "original": "z-original",
+        "correction": "a-amendment",
+        "retained_order": [
+          "z-original",
+          "a-amendment"
+        ],
+        "early_admitted": [
+          "z-original"
+        ],
+        "later_admitted": [
+          "a-amendment"
+        ]
+      },
+      "forward": {
+        "original": "a-original",
+        "correction": "z-amendment",
+        "retained_order": [
+          "a-original",
+          "z-amendment"
+        ],
+        "early_admitted": [
+          "a-original"
+        ],
+        "later_admitted": [
+          "z-amendment"
+        ]
+      }
+    },
+    "p1d_host_working_set_boundary.jsonl": [
+      {
+        "cap_bytes": 33554432,
+        "first_sample": [
+          15376384,
+          15376384
+        ],
+        "max_peak": 33562624,
+        "max_current": 33554432,
+        "sample_count": 49,
+        "job_peak_commit": 211316736
+      },
+      {
+        "cap_bytes": 134217728,
+        "first_sample": [
+          15220736,
+          15220736
+        ],
+        "max_peak": 134225920,
+        "max_current": 134217728,
+        "sample_count": 49,
+        "job_peak_commit": 211124224
+      },
+      {
+        "cap_bytes": 134217728,
+        "first_sample": [
+          15417344,
+          15417344
+        ],
+        "max_peak": 134225920,
+        "max_current": 134217728,
+        "sample_count": 49,
+        "job_peak_commit": 211410944
+      },
+      {
+        "cap_bytes": 134217728,
+        "first_sample": [
+          15413248,
+          15413248
+        ],
+        "max_peak": 134225920,
+        "max_current": 134217728,
+        "sample_count": 49,
+        "job_peak_commit": 211337216
+      }
+    ],
+    "p1d-e0680b1-recovery-final-audit/prebind-hard-death-e0680b1.jsonl": [
+      {
+        "boundary": "work",
+        "exit": 94,
+        "directory_empty": true,
+        "released_rows": 0,
+        "recovery_denials": [
+          "report_integrity",
+          "report_integrity"
+        ],
+        "states": [
+          "STARTED",
+          "INTERRUPTED"
+        ],
+        "charge_retained": 1073721102,
+        "official_seeds": 0,
+        "real_inputs": 0
+      },
+      {
+        "boundary": "stage",
+        "exit": 94,
+        "directory_empty": true,
+        "released_rows": 0,
+        "recovery_denials": [
+          "report_integrity",
+          "report_integrity"
+        ],
+        "states": [
+          "STARTED",
+          "EXPOSED",
+          "INTERRUPTED"
+        ],
+        "charge_retained": 1073721102,
+        "official_seeds": 0,
+        "real_inputs": 0
+      }
+    ]
+  }
+}

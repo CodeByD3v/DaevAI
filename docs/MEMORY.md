@@ -52,6 +52,13 @@ realized-sample power, coverage and runtime evidence admission, and a
 durable funding-ledger error. The official host, protected deployment,
 integrated acceptance and F07/F12 sign-offs remain open. [Exact candidate evidence](engineering/evidence/p1d_readiness_candidate.md)
 
+**2026-12-31 PR #27 follow-up.**
+Six registered synthetic fit/calibration units, joined cohort and funding verification,
+and scoped report/workspace recovery ran locally. The Ubuntu VM guide prepares
+a synthetic preflight. No host is qualified. Official execution is at 0 of 5,400,
+and F07/F12 and real prospective/economic qualification remain open.
+[Evidence](engineering/evidence/p1d_mandatory_acceptance_38bb119.md)
+
 **2026-12-30 PR #27 closure checkpoint.** At application `376819d` the
 restricted SCRAM CLI can attest owner enrollment and admit one synthetic
 worker. Report promotion is atomic, and interrupted reports can be retired

@@ -6,6 +6,17 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### 2026-12-31 · Mandatory closure follow-up
+
+Application `38bb119` adds a registered fit and calibration fixture and
+independent cost/funding and crash-recovery evidence. The matrix records
+23 passed, 23 partial, 2 blocked and 1 downstream. Official execution
+remains at 0 of 5,400 replications. Native host qualification, F07/F12
+sign-off, deployment-bound prospective release and final merge review
+remain open.
+[Consolidated acceptance evidence](evidence/p1d_mandatory_acceptance_38bb119.md) ·
+[Ubuntu VM preflight](P1D_UBUNTU_SUPERVISOR_SETUP.md)
+
 ### 2026-12-30 · Closure checkpoint
 
 Application `376819de2b0a46c05878242b37e9683f902f7242` passed
