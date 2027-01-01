@@ -359,7 +359,7 @@ def _segment_rows(
 
 def _merged_rows(
     directory: Path, shards: Sequence[Shard], markets: tuple[str, ...], lease: ReadLease,
-) -> Iterator[SourceRow]:
+) -> Generator[SourceRow, None, None]:
     groups = tuple(tuple(group) for _, group in groupby(shards, key=lambda shard: shard.segment))
     if len(groups) <= 1:
         yield from _segment_rows(directory, shards, markets, lease)
@@ -774,11 +774,11 @@ class DatasetStore:
                                              audit.window(original) if end == start + 1 else None)
                     if end > start + 1:
                         combined = audit.window(window, windows[start:end])
-                        rows = _merged_rows(staging, writer.shards[first_shard:], markets, lease)
-                        for count, row in enumerate(rows):
-                            if count % 4096 == 0 and monotonic() > deadline:
-                                raise ResearchError("snapshot_timeout")
-                            combined.consume(row)
+                        with closing(_merged_rows(staging, writer.shards[first_shard:], markets, lease)) as rows:
+                            for count, row in enumerate(rows):
+                                if count % 4096 == 0 and monotonic() > deadline:
+                                    raise ResearchError("snapshot_timeout")
+                                combined.consume(row)
                         combined.finish()
                     if monotonic() > deadline:
                         raise ResearchError("snapshot_timeout")
@@ -862,11 +862,11 @@ class DatasetStore:
                     while next_shard is not None and start <= next_shard[1].segment < end:
                         group.append(next_shard[1])
                         next_shard = next(shards, None)
-                    rows = _merged_rows(Path(snapshot._scratch.name), group, manifest.markets, lease)
-                    for count, row in enumerate(rows):
-                        if count % 4096 == 0:
-                            guard.check()
-                        coverage.consume(row)
+                    with closing(_merged_rows(Path(snapshot._scratch.name), group, manifest.markets, lease)) as rows:
+                        for count, row in enumerate(rows):
+                            if count % 4096 == 0:
+                                guard.check()
+                            coverage.consume(row)
                     coverage.finish()
                 if next_shard is not None:
                     raise ResearchError("snapshot_integrity")

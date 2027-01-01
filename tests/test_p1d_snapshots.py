@@ -190,10 +190,10 @@ async def test_revocation_stops_reads_already_open_in_same_shard(tmp_path: Path)
     replay = authorize(replay.plan, lambda: active[0], "run-development", clock=lambda: 3 * W)
     with (store.open_snapshot(replay, reference) as snapshot, AvailabilityIndex(snapshot, tmp_path) as index,
           closing(snapshot.rows()) as rows, closing(snapshot.references(frozenset(("trade",)))) as references):
-        window = FeatureWindow(StreamKey(MarketKey("AAA", "4h"), "candle"), W, 2 * W + 1)
+        window = FeatureWindow(StreamKey(MarketKey("AAA", "4h"), "candle"), 0, 2 * W)
         with closing(index.rows(window, "a" * 64)) as indexed:
             assert next(rows).event_ms == next(references)[2].event_ms == 0
-            assert next(indexed).bar.open_time_ms == W
+            assert next(indexed).bar.open_time_ms == 0
             active[0] = original.model_copy(update={"revoked": (replay.grant.grant_id,)})
             for iterator in (rows, references, indexed):
                 with pytest.raises(ResearchError, match="scope_denied"):
