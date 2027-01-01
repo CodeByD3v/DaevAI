@@ -24,14 +24,17 @@ def service_unit(checkout: str, python: str, volume: str) -> str:
     return _service_unit(checkout, python, volume, programme=None)
 
 
-def official_service_unit(checkout: str, python: str, volume: str, programme: str, pin: str) -> str:
-    if not _PROGRAMME.fullmatch(programme) or programme.startswith("pilot-") or not _SHA256.fullmatch(pin):
+def official_service_unit(
+    checkout: str, python: str, volume: str, programme: str, pin: str, deployment_sha256: str,
+) -> str:
+    if (not _PROGRAMME.fullmatch(programme) or programme.startswith("pilot-")
+            or not _SHA256.fullmatch(pin) or not _SHA256.fullmatch(deployment_sha256)):
         raise ValueError("use an exact official programme identifier and SHA-256")
-    return _service_unit(checkout, python, volume, programme=(programme, pin))
+    return _service_unit(checkout, python, volume, programme=(programme, pin, deployment_sha256))
 
 
 def _service_unit(
-    checkout: str, python: str, volume: str, *, programme: tuple[str, str] | None,
+    checkout: str, python: str, volume: str, *, programme: tuple[str, str, str] | None,
 ) -> str:
     paths = (checkout, python, volume)
     if any(not _SAFE_PATH.fullmatch(value) or str(PurePosixPath(value)) != value
@@ -47,9 +50,10 @@ def _service_unit(
         writable = volume
     else:
         description = "pinned official controls"
-        key, pin = programme
+        key, pin, deployment_sha256 = programme
         entrypoint = (f"tools.p1d_official_controls run --registry {volume}/ledger/official.sqlite "
-                      f"--programme {key} --programme-sha256 {pin}")
+                      f"--programme {key} --programme-sha256 {pin} "
+                      f"--deployment /etc/daevai/w10-deployment.json --deployment-sha256 {deployment_sha256}")
         writable = f"{volume}/ledger {volume}/scratch"
         checkout_root = PurePosixPath(checkout)
         write_root = PurePosixPath(volume)
@@ -156,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     official.add_argument("--volume", required=True)
     official.add_argument("--programme", required=True)
     official.add_argument("--programme-sha256", required=True)
+    official.add_argument("--deployment-sha256", required=True)
     actions.add_parser("check")
     args = parser.parse_args(argv)
     try:
@@ -163,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             print(service_unit(args.checkout, args.python, args.volume), end="")
         elif args.action == "render-official":
             print(official_service_unit(args.checkout, args.python, args.volume,
-                                        args.programme, args.programme_sha256), end="")
+                                        args.programme, args.programme_sha256, args.deployment_sha256), end="")
         else:
             print(json.dumps(check(), sort_keys=True))
     except (OSError, ImportError, MemoryError, ValueError, KeyError) as error:

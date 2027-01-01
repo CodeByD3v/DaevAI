@@ -685,6 +685,7 @@ def test_direct_official_reservation_denies_unqualified_host(tmp_path: Path, mon
 
 def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, monkeypatch, capsys) -> None:
     """Exercise the authorized write transaction without opening the official seed schedule."""
+    from research.deployment import deployment_record
     from tools.p1d_official_controls import main
     registry = Registry(tmp_path / "isolated-reservation.sqlite", max_bytes=3 << 30)
     policy, _ = programme()
@@ -705,7 +706,11 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
     registry.activate_control_policy(policy)
     registry.approve_control_budget(approval)
     registry.register_control_host(host)
-    arguments = ["--registry", str(registry.path), "--programme", plan.programme_id,
+    enrollment = tmp_path / "deployment.json"
+    record = deployment_record(registry.path, registry.path.parent, "official-controls", 3 << 30)
+    enrollment.write_bytes(record)
+    arguments = ["--registry", str(registry.path), "--deployment", str(enrollment),
+                 "--deployment-sha256", sha256(record).hexdigest(), "--programme", plan.programme_id,
                  "--programme-sha256", plan.sha256]
 
     def forbidden(*args, **kwargs):
@@ -763,8 +768,15 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
         # disposable copy. There are still no attempts or result records.
         copied.execute("INSERT INTO control_terminals_v1 VALUES (?, 'COMPLETED', 0, NULL)", (plan.programme_id,))
         copied.commit()
-    assert stale.verified_control_screens(plan.programme_id, plan.sha256, "f" * 64) is None
+    assert stale.verified_control_screens(plan.programme_id, plan.sha256, host.runtime_sha256) is None
+    with closing(sqlite3.connect(stale.path)) as copied:
+        copied.execute("INSERT INTO control_terminal_proofs_v1 VALUES (?, ?)", (plan.programme_id, "0" * 64))
+        copied.commit()
+    with pytest.raises(ResearchError, match="control_artifact_integrity"):
+        stale.verified_control_screens(plan.programme_id, plan.sha256, host.runtime_sha256)
     with registry.control_worker():
+        with pytest.raises(ResearchError, match="control_worker_busy"):
+            Registry(registry.path).interrupt_controls(plan.programme_id)
         assert main(["recover", *arguments]) == 1
         assert "control_worker_busy" in capsys.readouterr().err
         assert registry.control_progress(plan.programme_id)["state"] == "RESERVED"
@@ -775,17 +787,26 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
 
 
 def test_official_launcher_cannot_create_or_rebind_ledger(tmp_path: Path) -> None:
+    from shutil import copyfile
+
+    from research.deployment import deployment_record
     from tools.p1d_official_controls import existing_registry
 
     path = tmp_path / "ledger.sqlite"
-    with pytest.raises(ResearchError, match="control_registry_binding"):
-        existing_registry(path)
+    enrollment = tmp_path / "deployment.json"
+    with pytest.raises(ResearchError, match="deployment_identity_mismatch"):
+        existing_registry(path, enrollment, "0" * 64)
     assert not path.exists()
     Registry(path)
-    launcher = existing_registry(path)
-    path.rename(path.with_suffix(".old"))
-    Registry(path)
-    with pytest.raises(ResearchError, match="control_registry_binding"):
+    record = deployment_record(path, path.parent, "official-controls", 3 << 30)
+    enrollment.write_bytes(record)
+    pin = sha256(record).hexdigest()
+    launcher = existing_registry(path, enrollment, pin)
+    original = path.rename(path.with_suffix(".old"))
+    copyfile(original, path)
+    with pytest.raises(ResearchError, match="deployment_identity_mismatch"):
+        existing_registry(path, enrollment, pin)
+    with pytest.raises(ResearchError, match="deployment_identity_mismatch"):
         launcher.control_progress("unopened")
 
 

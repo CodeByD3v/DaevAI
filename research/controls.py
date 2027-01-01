@@ -336,7 +336,7 @@ def _run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tupl
             registry.finish_controls(key, reason=error.reason)
         raise
     except BaseException:
-        registry.interrupt_controls(key)
+        registry._interrupt_controls_locked(key)
         raise
     return tuple((scenario.scenario_id, screen(scenario, records, activated=True)) for scenario, records in completed)
 

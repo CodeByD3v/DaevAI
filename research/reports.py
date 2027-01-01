@@ -14,7 +14,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from research.contracts import MAX_MANIFEST_BYTES, Outcome, ResearchError
-from research.datasets import _flush_directory, _promote, _safe_stat, _write
+from research.datasets import (
+    _flush_directory,
+    _open_checked,
+    _promote,
+    _safe_stat,
+    _write,
+)
 from research.manifest import canonical_json, digest
 from research.report_storage import identity
 from research.robustness import BootstrapSpec, Inference
@@ -184,10 +190,11 @@ def verify(
     try:
         _safe_stat(out, directory=True)
         manifest = out / _MANIFEST
-        length = _safe_stat(manifest).st_size
+        info = _safe_stat(manifest)
+        length = info.st_size
         if length > min(max_bytes, MAX_MANIFEST_BYTES) or max_bytes <= 0:
             raise ResearchError("report_integrity")
-        with manifest.open("rb") as stream:
+        with _open_checked(manifest, info) as stream:
             raw = stream.read(length + 1)
         if len(raw) != length or (expected_manifest is not None and digest(raw) != expected_manifest):
             raise ResearchError("report_integrity")
@@ -209,9 +216,10 @@ def verify(
                 raise ResearchError("report_integrity")
             size = entry["size"]
             file = out / name
-            if type(size) is not int or not 0 <= size <= remaining or _safe_stat(file).st_size != size:
+            info = _safe_stat(file)
+            if type(size) is not int or not 0 <= size <= remaining or info.st_size != size:
                 raise ResearchError("report_integrity")
-            with file.open("rb") as stream:
+            with _open_checked(file, info) as stream:
                 sha = hashlib.sha256()
                 seen = 0
                 while content := stream.read(1 << 20):
@@ -248,10 +256,11 @@ def read_verified_artifact(
         item = inventory[name]
         size = item["size"]
         path = out / name
+        info = _safe_stat(path)
         if (type(size) is not int or not 0 <= size <= max_bytes or item["sha256"] != expected_sha256
-                or _safe_stat(path).st_size != size):
+                or info.st_size != size):
             raise ResearchError("report_integrity")
-        with path.open("rb") as stream:
+        with _open_checked(path, info) as stream:
             raw = stream.read(size + 1)
         if len(raw) != size or digest(raw) != expected_sha256:
             raise ResearchError("report_integrity")

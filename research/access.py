@@ -131,11 +131,21 @@ class ReadLease:
     windows: tuple[ReadWindow, ...]
     _provider: Callable[[], ActivePolicy]
     _clock: Callable[[], int]
+    _issued_policy: ActivePolicy | None = None
     _frozen_read: _FrozenRead | None = None
 
     def recheck(self) -> None:
-        checked = authorize(self.plan, self._provider, self.operation, clock=self._clock)
-        if (checked.grant, checked.windows) != (self.grant, self.windows):
+        policy = self._provider()
+        now = self._clock()
+        # The authenticated policy and its nested contracts are frozen.
+        if (self._issued_policy is not None and policy is self._issued_policy
+                and self.grant.valid_from_ms <= now < self.grant.valid_until_ms):
+            return
+        try:
+            grant, windows = _scope(self.plan, ActivePolicy.model_validate(policy), self.operation, now)
+        except ValidationError:
+            raise ResearchError("scope_denied") from None
+        if (grant, windows) != (self.grant, self.windows):
             raise ResearchError("scope_denied")
 
     def require_payload(self) -> None:
@@ -176,8 +186,10 @@ def authorize(
     """Compute full authorized read windows using policy metadata only."""
     try:
         plan = ReadPlan.model_validate(request)
-        policy = ActivePolicy.model_validate(active_policy())
+        current = active_policy()
+        policy = ActivePolicy.model_validate(current)
         grant, windows = _scope(plan, policy, operation, clock())
     except ValidationError:
         raise ResearchError("scope_denied") from None
-    return ReadLease(plan, grant, operation, windows, active_policy, clock)
+    return ReadLease(plan, grant, operation, windows, active_policy, clock,
+                     current if isinstance(current, ActivePolicy) else None)

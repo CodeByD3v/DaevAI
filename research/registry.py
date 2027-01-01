@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -112,6 +113,11 @@ CREATE TABLE IF NOT EXISTS acquisition_events (
 CREATE INDEX IF NOT EXISTS acquisition_history ON acquisition_events(id, sequence);
 CREATE TABLE IF NOT EXISTS acquisition_input_accounting_v1 (
     id TEXT PRIMARY KEY REFERENCES acquisitions(id),
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS acquisition_coverage_failures_v1 (
+    id TEXT PRIMARY KEY REFERENCES acquisitions(id),
+    sha TEXT NOT NULL,
     body BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS acquisition_checkpoints_v1 (
@@ -233,6 +239,10 @@ CREATE TABLE IF NOT EXISTS control_result_artifacts_v1 (
     PRIMARY KEY(programme_id, scenario_id, replication),
     FOREIGN KEY(programme_id, scenario_id, replication)
         REFERENCES control_results(programme_id, scenario_id, replication)
+);
+CREATE TABLE IF NOT EXISTS control_terminal_proofs_v1 (
+    programme_id TEXT PRIMARY KEY REFERENCES control_programmes(id),
+    ledger_sha TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS control_artifact_rejections_v1 (
     programme_id TEXT NOT NULL,
@@ -1038,7 +1048,9 @@ class Registry:
                                (key, content, manifest, size, self._clock()))
             connection.execute("INSERT INTO acquisition_outcomes_v1 VALUES (?, 'snapshot_integrity', 0)", (key,))
 
-    def fail_acquisition(self, acquisition_id: str, *, accounting: InputAccounting | None = None) -> None:
+    def fail_acquisition(
+        self, acquisition_id: str, *, accounting: InputAccounting | None = None, coverage: bytes | None = None,
+    ) -> None:
         with self._write() as connection:
             if self._last_acquisition(connection, acquisition_id)[0] == "STARTED":
                 connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'ERROR', NULL, NULL, NULL, ?)",
@@ -1049,6 +1061,19 @@ class Registry:
                 if accounting is not None:
                     connection.execute("INSERT INTO acquisition_input_accounting_v1 VALUES (?, ?)",
                                        (acquisition_id, accounting.canonical_bytes))
+                if coverage is not None:
+                    connection.execute("INSERT INTO acquisition_coverage_failures_v1 VALUES (?, ?, ?)",
+                                       (acquisition_id, digest(coverage), coverage))
+
+    def _acquisition_coverage_failure(self, acquisition_id: str) -> bytes | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT sha, body FROM acquisition_coverage_failures_v1 WHERE id=?",
+                                     (acquisition_id,)).fetchone()
+        if row is None:
+            return None
+        if digest(row[1]) != row[0]:
+            raise ResearchError("registry_integrity")
+        return bytes(row[1])
 
     def acquisition_input_accounting(self, acquisition_id: str) -> InputAccounting:
         with self._connection() as connection:
@@ -1086,7 +1111,11 @@ class Registry:
             "SELECT COALESCE(SUM(length(c.body)), 0) FROM coverage_audits c"
             " JOIN acquisitions a ON a.id=c.acquisition_id WHERE a.root_id=?", (root_id,),
         ).fetchone()
-        return int(used)
+        failures, = connection.execute(
+            "SELECT COALESCE(SUM(length(f.body)), 0) FROM acquisition_coverage_failures_v1 f"
+            " JOIN acquisitions a ON a.id=f.id WHERE a.root_id=?", (root_id,),
+        ).fetchone()
+        return int(used) + int(failures)
 
     def retain_audit(
         self, lease: ReadLease, reference: SnapshotRef, root_id: str, audit_id: str, body: bytes, quota_bytes: int,
@@ -1422,6 +1451,20 @@ class Registry:
             " UNION ALL SELECT 1 FROM control_interruptions_v1 WHERE programme_id=?", (key, key),
         ).fetchone() is not None
 
+    @staticmethod
+    def _control_artifacts(
+        connection: sqlite3.Connection, programme_id: str, byte_limit: int,
+    ) -> sqlite3.Cursor:
+        return connection.execute(
+            "SELECT a.sha, CASE WHEN length(a.body)<=? THEN a.body END,"
+            " r.detected, r.scenario_id, r.replication, w.seed"
+            " FROM control_results r LEFT JOIN control_result_artifacts_v1 a"
+            " USING (programme_id, scenario_id, replication) LEFT JOIN control_attempts w"
+            " USING (programme_id, scenario_id, replication)"
+            " WHERE r.programme_id=? AND r.detected IS NOT NULL ORDER BY r.scenario_id, r.replication",
+            (byte_limit, programme_id),
+        )
+
     def finish_controls(
         self, programme_id: str, *, reason: str | None = None, resource_check: Callable[[], None] | None = None,
     ) -> None:
@@ -1440,22 +1483,15 @@ class Registry:
                 programme = decode(ControlProgramme, saved[0])
                 domain, repetitions = self._control_schedule(connection, programme, live=True)
                 scenarios = {item.scenario_id: item for item in programme.scenarios}
-                rows = connection.execute(
-                    "SELECT a.sha, CASE WHEN length(a.body)<=? THEN a.body END,"
-                    " r.detected, r.scenario_id, w.replication, w.seed"
-                    " FROM control_results r LEFT JOIN control_result_artifacts_v1 a"
-                    " USING (programme_id, scenario_id, replication) JOIN control_attempts w"
-                    " USING (programme_id, scenario_id, replication)"
-                    " WHERE r.programme_id=? AND r.detected IS NOT NULL",
-                    (ControlArtifact.byte_limit, programme_id),
-                )
+                rows = self._control_artifacts(connection, programme_id, ControlArtifact.byte_limit)
+                ledger = sha256(b"daevai.research.control-terminal.v1\n")
                 count = 0
                 try:
                     for sha, body, detected, scenario, index, seed in rows:
                         if resource_check is not None:
                             resource_check()
                         try:
-                            if (body is None or scenario not in scenarios or not 0 <= index < repetitions
+                            if (detected not in (0, 1) or body is None or scenario not in scenarios or not 0 <= index < repetitions
                                     or seed != f"{seed_for(programme.seed, f'{domain}-{scenario}', index):064x}"):
                                 raise ResearchError("control_artifact_integrity")
                             verify_control_artifact(body, sha, programme, scenarios[scenario], index, seed, bool(detected))
@@ -1463,11 +1499,17 @@ class Registry:
                             connection.execute("INSERT INTO control_artifact_rejections_v1 VALUES (?, ?, ?, ?)",
                                                (programme_id, scenario, index, error.reason))
                             raise
+                        if domain == "control":
+                            ledger.update(canonical_json((scenario, index, seed, detected, sha)) + b"\n")
                         count += 1
                     if resource_check is not None:
                         resource_check()
                     if count != CONTROL_SCENARIOS * repetitions:
                         raise ResearchError("control_incomplete")
+                    if domain == "control":
+                        self._control_schedule(connection, programme, live=True)
+                        connection.execute("INSERT INTO control_terminal_proofs_v1 VALUES (?, ?)",
+                                           (programme_id, ledger.hexdigest()))
                 except ResearchError as error:
                     failure, reason = error, error.reason
             state = "COMPLETED" if reason is None else "FAILED"
@@ -1510,6 +1552,7 @@ class Registry:
         self, programme_id: str, programme_sha256: str, runtime_sha256: str,
     ) -> tuple[tuple[str, Screen], ...] | None:
         """Read only a completed, semantically checked official ledger bound to a study pin."""
+        from research.control_artifacts import ControlArtifact
         from research.controls import (
             ControlProgramme,
             OfficialHostEnvelope,
@@ -1518,12 +1561,15 @@ class Registry:
             screen,
         )
 
-        with self._connection() as connection:
+        with self._connection() as connection, connection:
+            connection.execute("BEGIN")
             enrolled = connection.execute(
-                "SELECT p.body, h.body FROM control_programmes p"
+                "SELECT p.body, h.body, z.ledger_sha FROM control_programmes p"
                 " JOIN control_official_admissions_v1 a ON a.programme_id=p.id"
                 " JOIN control_host_envelopes_v1 h ON h.programme_id=p.id"
-                " JOIN control_terminals_v1 t ON t.programme_id=p.id WHERE p.id=? AND p.sha=? AND t.state='COMPLETED'",
+                " JOIN control_terminals_v1 t ON t.programme_id=p.id"
+                " JOIN control_terminal_proofs_v1 z ON z.programme_id=p.id"
+                " WHERE p.id=? AND p.sha=? AND t.state='COMPLETED'",
                 (programme_id, programme_sha256),
             ).fetchone()
             if enrolled is None:
@@ -1531,25 +1577,35 @@ class Registry:
             programme = decode(ControlProgramme, enrolled[0])
             if programme.sha256 != programme_sha256 or programme.programme_id != programme_id:
                 raise ResearchError("registry_integrity")
-            self._control_schedule(connection, programme)
+            domain, repetitions = self._control_schedule(connection, programme)
             host = decode(OfficialHostEnvelope, enrolled[1])
-            if host.runtime_sha256 != runtime_sha256:
+            if domain != "control" or host.runtime_sha256 != runtime_sha256:
                 return None
             if host.generator_proofs != tuple(item.proof_sha256 for item in programme.scenarios):
                 raise ResearchError("control_host_mismatch")
             _verify_generators(programme)
-            values = []
-            for scenario in programme.scenarios:
-                records = tuple(Replication(index, None if detected is None else bool(detected))
-                                for index, detected in connection.execute(
-                                    "SELECT replication, detected FROM control_results WHERE programme_id=? AND scenario_id=?"
-                                    " ORDER BY replication", (programme_id, scenario.scenario_id),
-                                ))
-                values.append((scenario.scenario_id, screen(scenario, records, activated=True)))
-            return tuple(values)
+            ledger = sha256(b"daevai.research.control-terminal.v1\n")
+            records: dict[str, list[Replication]] = {item.scenario_id: [] for item in programme.scenarios}
+            for sha, body, detected, name, index, seed in self._control_artifacts(
+                connection, programme_id, ControlArtifact.byte_limit,
+            ):
+                if (name not in records or index != len(records[name]) or index >= repetitions
+                        or seed is None or type(detected) is not int or detected not in (0, 1)
+                        or not isinstance(body, bytes) or digest(body) != sha):
+                    raise ResearchError("control_artifact_integrity")
+                ledger.update(canonical_json((name, index, seed, detected, sha)) + b"\n")
+                records[name].append(Replication(index, bool(detected)))
+            if ledger.hexdigest() != enrolled[2] or any(len(rows) != repetitions for rows in records.values()):
+                raise ResearchError("control_artifact_integrity")
+            return tuple((item.scenario_id, screen(item, records[item.scenario_id], activated=True))
+                         for item in programme.scenarios)
 
     def interrupt_controls(self, programme_id: str) -> None:
-        """Cancel one consumed programme without deleting attempted work or refunding it."""
+        """Cancel a consumed programme only after excluding a live official worker."""
+        with self.control_worker():
+            self._interrupt_controls_locked(programme_id)
+
+    def _interrupt_controls_locked(self, programme_id: str) -> None:
         with self._write() as connection:
             if self._control_terminal(connection, programme_id):
                 return

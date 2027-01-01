@@ -1,6 +1,8 @@
 """Coverage oracle uses exact, independently declared UTC slots."""
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -12,18 +14,19 @@ from research.contracts import (
     BAR_MS,
     ActivePolicy,
     ReadWindow,
+    ResearchError,
     ScopeGrant,
     SourceIdentity,
     Span,
 )
 from research.coverage import CoverageBuilder
-from research.datasets import SourceRow
+from research.datasets import CoverageAuditFailed, SourceRow
 from research.manifest import canonical_json
 from research.registry import Registry
 from research.replay import snapshot_decisions
 from research.runner import Coordinator
 from tests.test_p1d_runner import span
-from tests.test_p1d_snapshots import FixtureSource
+from tests.test_p1d_snapshots import FixtureSource, trade
 
 W = BAR_MS
 
@@ -205,3 +208,64 @@ async def test_later_acquisition_and_transport_do_not_change_causal_projection(t
                     assert canonical_json(view) == causal_bytes
     assert not old_prefix and old_provider.opens == late_provider.opens == 1
     assert (tmp_path / "early" / old.acquisition_id / "snapshot-manifest.json").read_bytes() == old_manifest
+
+
+@pytest.mark.asyncio
+async def test_interval_diagnostics_and_failed_audits_are_bounded(tmp_path: Path, monkeypatch) -> None:
+    stop = 44
+    identity = SourceIdentity(name="fixture", venue="synthetic", network="testnet", retained_root="coverage")
+    windows = (
+        ReadWindow(family="lifetime", event=span(0, 1), evidence=span(0, stop + 1)),
+        ReadWindow(family="trade", event=span(0, stop), evidence=span(0, stop + 1)),
+    )
+    grant = ScopeGrant(
+        grant_id="capture", requester="owner", purpose="synthetic", source=identity,
+        operations=("snapshot",), markets=("AAA",), evaluation=span(0, stop), windows=windows,
+        development_end_ms=(stop + 1) * W, closed_through_ms=stop * W, valid_until_ms=(stop + 8) * W,
+    )
+    listing = SourceRow("lifetime", "AAA", 0, "listing", "life", 0, 0, 0, "fixture",
+                        (0, stop * W, "gen", "fixture", None, None))
+    rows = (listing, *(trade(opened=slot * W) for slot in range(0, stop, 2)))
+    provider = FixtureSource(identity, rows)
+    clock = [(stop + 1) * W]
+    policy = [ActivePolicy(requester=grant.requester, grants=(grant,), protected=())]
+    registry = Registry(tmp_path / "ledger.sqlite", clock=lambda: clock[0])
+    coordinator = Coordinator(registry, tmp_path, "coverage", lambda: policy[0], quota_bytes=1 << 27,
+                              clock=lambda: clock[0], sources={identity: provider})
+    kept = await coordinator.snapshot("capture", tmp_path / "kept")
+    saved = tmp_path / "kept" / kept.acquisition_id / "coverage.json"
+    old_bytes = saved.read_bytes()
+    coverage = json.loads(old_bytes)
+    intervals = coverage["candle_coverage"][0]["intervals"]
+    assert len(intervals) == 44
+    assert [item["reason"] for item in intervals] == ["verified_complete", "missing"] * 22
+    assert {item["first_discovery_ms"] for item in intervals} == {clock[0]}
+    assert {item["last_verified_ms"] for item in intervals} == {clock[0]}
+    diagnostics = coverage["diagnostics"]
+    assert diagnostics["reason_totals"] == {"missing": 22, "verified_complete": 22}
+    expected_examples = [(slot * W, (slot + 1) * W) for slot in range(1, 41, 2)]
+    assert [(item["start_ms"], item["end_ms"]) for item in diagnostics["examples_by_reason"]["missing"]] == expected_examples
+
+    reader = grant.model_copy(update={"grant_id": "inspect", "snapshots": (kept,), "operations": ("run-development",)})
+    policy[0] = ActivePolicy(requester=grant.requester, grants=(grant, reader), protected=())
+    replay = coordinator._lease(reader, "run-development", kept)
+    clock[0] += W
+    repeated = coordinator.store.audit(replay, kept)["coverage"]
+    assert repeated["diagnostics"] == diagnostics
+    assert {item["last_verified_ms"] for item in repeated["candle_coverage"][0]["intervals"]} == {clock[0]}
+
+    monkeypatch.setattr("research.coverage.MAX_INTERVALS", 24)
+    with pytest.raises(CoverageAuditFailed, match="coverage_interval_limit") as denied:
+        coordinator.store.audit(replay, kept)
+    result = coordinator.store.read_audit(replay, kept, denied.value.audit_id)
+    assert result["verified_ms"] is None
+    incomplete = result["coverage"]["diagnostics"]
+    assert incomplete["complete"] is False and incomplete["terminal_reason"] == "coverage_interval_limit"
+    assert 0 < incomplete["reason_totals"]["missing"] < 22
+    assert len(incomplete["examples_by_reason"]["missing"]) <= 20
+    with pytest.raises(ResearchError, match="coverage_interval_limit"):
+        await coordinator.snapshot("capture", tmp_path / "over-budget")
+    with closing(sqlite3.connect(registry.path)) as connection:
+        failed, = connection.execute("SELECT id FROM acquisition_coverage_failures_v1").fetchone()
+    assert json.loads(registry._acquisition_coverage_failure(failed)) == incomplete
+    assert provider.opens == 2 and not (tmp_path / "over-budget").exists() and saved.read_bytes() == old_bytes

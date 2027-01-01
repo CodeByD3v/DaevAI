@@ -18,7 +18,9 @@ if TYPE_CHECKING:
     from research.datasets import SourceRow
 
 MAX_INTERVALS = 250_000
-COVERAGE_SCHEMA = "daevai.research.coverage.v2"
+LEGACY_COVERAGE_SCHEMA = "daevai.research.coverage.v2"
+COVERAGE_SCHEMA = "daevai.research.coverage.v3"
+_DIAGNOSTIC_EXAMPLES = 20
 
 
 @dataclass(slots=True)
@@ -133,6 +135,7 @@ class CoverageBuilder:
         self.funding: Counter[str] = Counter()
         self.funding_windows: list[dict[str, object]] = []
         self.interval_count = 0
+        self._open_windows: list[WindowCoverage] = []
 
     def add_lifetime(self, row: SourceRow) -> None:
         generation = row.payload[2]
@@ -193,13 +196,63 @@ class CoverageBuilder:
         view.finish()
 
     def window(self, window: ReadWindow, segments: tuple[ReadWindow, ...] = ()) -> WindowCoverage:
-        return WindowCoverage(self, window, segments)
+        view = WindowCoverage(self, window, segments)
+        self._open_windows.append(view)
+        return view
 
-    def report(self) -> dict[str, object]:
-        return {"schema_version": COVERAGE_SCHEMA, "candle_coverage": self.reports,
-                "records": dict(self.seen), "funding_evidence": dict(self.funding),
-                "funding_inventory": self.funding_windows,
-                "lifetime_history": {market: self.generation_history(market) for market in self.markets}}
+    def diagnostics(self, terminal_reason: str | None = None) -> dict[str, object]:
+        totals: Counter[str] = Counter()
+        examples: dict[str, list[dict[str, object]]] = {}
+
+        def add(reason: str, family: str, market: str, start: int, end: int | None, count: int) -> None:
+            totals[reason] += count
+            retained = examples.setdefault(reason, [])
+            if len(retained) < _DIAGNOSTIC_EXAMPLES:
+                retained.append({"family": family, "market": market, "start_ms": start, "end_ms": end})
+
+        def candles(market: str, family: str, intervals: list[dict[str, object]]) -> None:
+            for interval in intervals:
+                add(cast(str, interval["state"]), family, market, cast(int, interval["start_ms"]),
+                    cast(int, interval["end_ms"]), cast(int, interval["count"]))
+
+        def funding(market: str, due: list[dict[str, object]], gaps: list[tuple[int, int]]) -> None:
+            for item in due:
+                add(cast(str, item["state"]), "funding", market, cast(int, item["due_ms"]), None, 1)
+            for start, end in gaps:
+                add("unknown_schedule", "funding", market, start, end, 1)
+
+        for report in self.reports:
+            window = cast(dict[str, object], report["window"])
+            candles(cast(str, report["market"]), cast(str, window["family"]),
+                    cast(list[dict[str, object]], report["intervals"]))
+        for report in self.funding_windows:
+            funding(cast(str, report["market"]), cast(list[dict[str, object]], report["due_records"]),
+                    cast(list[tuple[int, int]], report["unknown_schedule_intervals"]))
+        for view in self._open_windows:
+            for market, tracker in view.trackers.items():
+                for interval in tracker.intervals:
+                    add(interval.state, view.window.family, market, interval.start_ms, interval.end_ms, interval.count)
+            for market, funding_tracker in view.funding_trackers.items():
+                funding(market, funding_tracker.due_records, funding_tracker.gaps)
+        return {"complete": terminal_reason is None, "terminal_reason": terminal_reason,
+                "reason_totals": dict(totals), "examples_by_reason": examples}
+
+    def report(self, *, discovered: int | None = None, verified: int | None = None) -> dict[str, object]:
+        body: dict[str, object] = {
+            "schema_version": COVERAGE_SCHEMA, "candle_coverage": self.reports,
+            "records": dict(self.seen), "funding_evidence": dict(self.funding),
+            "funding_inventory": self.funding_windows,
+            "lifetime_history": {market: self.generation_history(market) for market in self.markets},
+        }
+        if discovered is not None and verified is not None:
+            body["candle_coverage"] = [
+                {**report, "intervals": [{**interval, "reason": interval["state"], "first_discovery_ms": discovered,
+                                         "last_verified_ms": verified}
+                                        for interval in cast(list[dict[str, object]], report["intervals"])]}
+                for report in self.reports
+            ]
+            body["diagnostics"] = self.diagnostics()
+        return body
 
 
 class _FundingCoverage:
@@ -342,16 +395,21 @@ class WindowCoverage:
 
     def finish(self) -> None:
         self._flush_funding()
-        self.audit.funding_windows.extend(tracker.finish(market) for market, tracker in self.funding_trackers.items())
+        funding_reports = [tracker.finish(market) for market, tracker in self.funding_trackers.items()]
+        self.audit.funding_windows.extend(funding_reports)
         self._flush()
         if not self.trackers:
+            self.audit._open_windows.remove(self)
             return
         scope = self.window.model_dump(mode="json")
         footprint: dict[str, object] = {"window": scope}
         if self.segments:
             scope.pop("evidence")
             footprint["authorization_windows"] = [item.model_dump(mode="json") for item in self.segments]
+        reports = []
         for market, tracker in self.trackers.items():
             before = len(tracker.intervals)
-            self.audit.reports.append({"market": market, **footprint, **tracker.finish()})
+            reports.append({"market": market, **footprint, **tracker.finish()})
             self.audit.charge_intervals(len(tracker.intervals) - before)
+        self.audit.reports.extend(reports)
+        self.audit._open_windows.remove(self)

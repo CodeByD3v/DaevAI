@@ -10,7 +10,12 @@ from typing import cast
 
 from backtest.funding import RateSource
 from research.contracts import BAR_MS, Family, ReadWindow, ResearchError, Span
-from research.coverage import COVERAGE_SCHEMA, CoverageBuilder, WindowCoverage
+from research.coverage import (
+    COVERAGE_SCHEMA,
+    LEGACY_COVERAGE_SCHEMA,
+    CoverageBuilder,
+    WindowCoverage,
+)
 from research.datasets import VerifiedSnapshot
 from research.manifest import canonical_json, digest
 from research.replay import ExecutionProjection
@@ -38,7 +43,7 @@ def acquisition_coverage(snapshot: VerifiedSnapshot) -> dict[str, object]:
     """Bind the audited report to its independent manifest and content commitments."""
     audit = snapshot.coverage()
     manifest = snapshot.manifest
-    if (not isinstance(audit, dict) or audit.get("schema_version") != COVERAGE_SCHEMA
+    if (not isinstance(audit, dict) or audit.get("schema_version") not in (LEGACY_COVERAGE_SCHEMA, COVERAGE_SCHEMA)
             or (audit.get("acquisition_id"), audit.get("content_id"), audit.get("audit_id"))
             != (manifest.acquisition_id, manifest.content_id, manifest.audit_id)
             or digest(canonical_json(audit)) != manifest.coverage_sha256):

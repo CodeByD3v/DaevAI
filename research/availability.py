@@ -92,6 +92,7 @@ class AvailabilityIndex:
         return existing
 
     def rows(self, window: ReadWindow, scope_sha: str, *, funding_not_before: int | None = None) -> Iterator[Observation]:
+        self.snapshot.lease.require_payload()
         source = self.snapshot.manifest.source
         floor = funding_not_before if window.stream.family == "funding" else None
         start_ms = window.start_ms if floor is None else max(window.start_ms, floor)
@@ -110,6 +111,7 @@ class AvailabilityIndex:
                 shard = self.snapshot.manifest.shards[index]
                 if not 0 <= offset < shard.size:
                     raise ResearchError("invalid_availability_index")
+                self.snapshot.lease.require_payload()
                 stream = self._file(index)
                 stream.seek(offset)
                 row = self.snapshot.decode_reference(index, stream.readline(MAX_RECORD_BYTES + 1))

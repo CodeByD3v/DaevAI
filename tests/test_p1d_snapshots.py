@@ -1,7 +1,8 @@
 """Independent byte and permission assertions for retained synthetic data."""
 
 import asyncio
-from contextlib import asynccontextmanager
+import os
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -177,6 +178,53 @@ async def test_availability_index_rejects_offset_substitution(tmp_path: Path, of
 
 
 @pytest.mark.asyncio
+async def test_revocation_stops_reads_already_open_in_same_shard(tmp_path: Path) -> None:
+    approved = lease()
+    store = DatasetStore(Registry(tmp_path / "index.sqlite"), tmp_path, "research-root", quota_bytes=8 << 20)
+    reference = await store.extract(
+        approved, FixtureSource(approved.plan.source, (trade(), trade(opened=W))), tmp_path / "retained",
+    )
+    replay = lease("run-development", reference)
+    original = ActivePolicy(requester=replay.grant.requester, grants=(replay.grant,), protected=())
+    active = [original]
+    replay = authorize(replay.plan, lambda: active[0], "run-development", clock=lambda: 3 * W)
+    with (store.open_snapshot(replay, reference) as snapshot, AvailabilityIndex(snapshot, tmp_path) as index,
+          closing(snapshot.rows()) as rows, closing(snapshot.references(frozenset(("trade",)))) as references):
+        window = FeatureWindow(StreamKey(MarketKey("AAA", "4h"), "candle"), W, 2 * W + 1)
+        with closing(index.rows(window, "a" * 64)) as indexed:
+            assert next(rows).event_ms == next(references)[2].event_ms == 0
+            assert next(indexed).bar.open_time_ms == W
+            active[0] = original.model_copy(update={"revoked": (replay.grant.grant_id,)})
+            for iterator in (rows, references, indexed):
+                with pytest.raises(ResearchError, match="scope_denied"):
+                    next(iterator)
+
+
+@pytest.mark.asyncio
+async def test_checked_snapshot_rejects_same_byte_file_replaced_at_open(tmp_path: Path, monkeypatch) -> None:
+    approved = lease()
+    store = DatasetStore(Registry(tmp_path / "index.sqlite"), tmp_path, "research-root", quota_bytes=8 << 20)
+    reference = await store.extract(
+        approved, FixtureSource(approved.plan.source, (trade(),)), tmp_path / "retained",
+    )
+    acquisition = tmp_path / "retained" / reference.acquisition_id
+    shard, = acquisition.glob("*.jsonl")
+    equivalent = tmp_path / "same-bytes"
+    equivalent.write_bytes(shard.read_bytes())
+    original_open = os.open
+
+    def replacing_open(path, *args, **kwargs):
+        if path == shard:
+            shard.rename(tmp_path / "previous-shard")
+            equivalent.rename(shard)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", replacing_open)
+    with pytest.raises(ResearchError, match="snapshot_integrity"):
+        store.open_snapshot(lease("run-development", reference), reference)
+
+
+@pytest.mark.asyncio
 async def test_cross_segment_candle_has_one_execution_version_and_coherent_coverage(tmp_path: Path) -> None:
     events = Span(start=0, end=2 * W)
     windows = (ReadWindow(family="lifetime", event=Span(start=0, end=1), evidence=events),
@@ -196,7 +244,8 @@ async def test_cross_segment_candle_has_one_execution_version_and_coherent_cover
                         and window.evidence.start <= row.received_ms < window.evidence.end):
                     yield row
 
-    store = DatasetStore(Registry(tmp_path / "index.sqlite"), tmp_path, "research-root", quota_bytes=1 << 30)
+    store = DatasetStore(Registry(tmp_path / "index.sqlite"), tmp_path, "research-root", quota_bytes=1 << 30,
+                         clock=lambda: 3 * W)
     # The provider enumerates windows in canonical order regardless of input enumeration.
     reference = await store.extract(grant, SplitSource(grant.grant.source, (amended, following, proof, parent)),
                                     tmp_path / "merged")
@@ -250,7 +299,7 @@ async def test_same_content_retains_distinct_acquisitions_and_detects_corruption
 @pytest.mark.asyncio
 async def test_repeated_coverage_audits_bind_the_same_snapshot_after_restart(tmp_path: Path) -> None:
     location = tmp_path / "index.sqlite"
-    store = DatasetStore(Registry(location), tmp_path, "research-root", quota_bytes=1 << 31)
+    store = DatasetStore(Registry(location), tmp_path, "research-root", quota_bytes=1 << 31, clock=lambda: 3 * W)
     grant = lease()
     source = FixtureSource(grant.grant.source, (trade(),))
     first = await store.extract(grant, source, tmp_path / "first")
@@ -258,7 +307,7 @@ async def test_repeated_coverage_audits_bind_the_same_snapshot_after_restart(tmp
     with store.open_snapshot(replay, first) as verified:
         embedded = verified.coverage()
     before = store.audit(replay, first)
-    restarted = DatasetStore(Registry(location), tmp_path, "research-root", quota_bytes=1 << 31)
+    restarted = DatasetStore(Registry(location), tmp_path, "research-root", quota_bytes=1 << 31, clock=lambda: 3 * W)
     after = restarted.audit(replay, first)
     audit_id = before["audit_id"]
     coverage = before["coverage"]

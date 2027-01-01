@@ -13,42 +13,25 @@ from pydantic import TypeAdapter, ValidationError
 
 from research.contracts import Hash, Identifier, ResearchError
 from research.controls import run_controls
+from research.deployment import check_deployment
 from research.limits import OFFICIAL_REGISTRY_BYTES
 from research.registry import Registry
 
 
-def existing_registry(path: Path) -> Registry:
-    """Bind the portable launcher to an existing ledger and its directory."""
-    try:
-        if not path.is_absolute() or path.resolve(strict=True) != path:
-            raise ResearchError("control_registry_binding")
-        identity = path.lstat()
-        parent = path.parent.stat()
-    except OSError:
-        raise ResearchError("control_registry_binding") from None
-
-    def regular_file(file: Path, *, required: bool = True) -> tuple[int, int] | None:
-        try:
-            entry = file.lstat()
-        except FileNotFoundError:
-            if not required:
-                return None
-            raise
-        if (not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1
-                or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise ResearchError("control_registry_binding")
-        return entry.st_dev, entry.st_ino
-
+def existing_registry(path: Path, enrollment: Path, enrollment_sha256: str) -> Registry:
+    """Bind the launcher to an independently enrolled ledger and its directory."""
     def check_binding() -> None:
-        try:
-            directory = path.parent.stat()
-            if (path.resolve(strict=True) != path or regular_file(path) != (identity.st_dev, identity.st_ino)
-                    or (directory.st_dev, directory.st_ino) != (parent.st_dev, parent.st_ino)):
+        check_deployment(enrollment, enrollment_sha256, path, path.parent, "official-controls", OFFICIAL_REGISTRY_BYTES)
+        for suffix in ("-journal", "-wal", "-shm", ".control-lock"):
+            try:
+                entry = path.with_name(path.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise ResearchError("control_registry_binding") from None
+            if (not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1
+                    or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                 raise ResearchError("control_registry_binding")
-            for suffix in ("-journal", "-wal", "-shm", ".control-lock"):
-                regular_file(path.with_name(path.name + suffix), required=False)
-        except OSError:
-            raise ResearchError("control_registry_binding") from None
 
     return Registry(path, max_bytes=OFFICIAL_REGISTRY_BYTES, check_binding=check_binding)
 
@@ -57,13 +40,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("preflight", "run", "status", "recover", "adjudicate"))
     parser.add_argument("--registry", type=Path, required=True)
+    parser.add_argument("--deployment", type=Path, required=True)
+    parser.add_argument("--deployment-sha256", required=True)
     parser.add_argument("--programme", required=True)
     parser.add_argument("--programme-sha256", required=True)
     args = parser.parse_args(argv)
     try:
         key = TypeAdapter(Identifier).validate_python(args.programme)
         pin = TypeAdapter(Hash).validate_python(args.programme_sha256)
-        registry = existing_registry(args.registry)
+        enrollment_sha = TypeAdapter(Hash).validate_python(args.deployment_sha256)
+        registry = existing_registry(args.registry, args.deployment, enrollment_sha)
         plan = registry.enrolled_control_programme(key, pin)
         result: dict[str, object]
         if args.action == "preflight":
@@ -73,9 +59,8 @@ def main(argv: list[str] | None = None) -> int:
             run_controls(plan, registry)
             result = registry.control_progress(key)
         elif args.action == "recover":
-            with registry.control_worker():
-                registry.interrupt_controls(key)
-                result = registry.control_progress(key)
+            registry.interrupt_controls(key)
+            result = registry.control_progress(key)
         elif args.action == "adjudicate":
             from research.control_generator import runtime_identity
 

@@ -254,6 +254,23 @@ def _safe_stat(path: Path, *, directory: bool = False) -> os.stat_result:
     return info
 
 
+@contextmanager
+def _open_checked(path: Path, info: os.stat_result) -> Iterator[BinaryIO]:
+    """Open the checked object and confirm its identity before reading bytes."""
+    parent = _safe_stat(path.parent, directory=True)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as source:
+        opened = os.fstat(source.fileno())
+        current_parent = _safe_stat(path.parent, directory=True)
+        current = _safe_stat(path)
+        if (not opened.st_ino or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or not os.path.samestat(info, opened) or not os.path.samestat(info, current)
+                or not os.path.samestat(parent, current_parent)
+                or info.st_size != opened.st_size):
+            raise ResearchError("snapshot_integrity")
+        yield source
+
+
 def _write(path: Path, data: bytes) -> None:
     with path.open("xb") as out:
         out.write(data)
@@ -294,11 +311,18 @@ def _flush_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def _read_lines(path: Path, window: ReadWindow, markets: tuple[str, ...]) -> Iterator[SourceRow]:
+def _read_lines(
+    path: Path, window: ReadWindow, markets: tuple[str, ...], *, check: Callable[[], None] | None = None,
+) -> Iterator[SourceRow]:
     ids = {market: index for index, market in enumerate(markets)}
     ordering = _Ordering()
     with path.open("rb") as stream:
-        while raw := stream.readline(MAX_RECORD_BYTES + 1):
+        while True:
+            if check is not None:
+                check()
+            raw = stream.readline(MAX_RECORD_BYTES + 1)
+            if not raw:
+                return
             if len(raw) > MAX_RECORD_BYTES:
                 raise ResearchError("snapshot_integrity")
             row = _decode_row(raw, window, markets, ids)
@@ -330,7 +354,7 @@ def _segment_rows(
 ) -> Generator[SourceRow, None, None]:
     for shard in shards:
         lease.require_window(shard.window)
-        yield from _read_lines(directory / shard.name, shard.window, markets)
+        yield from _read_lines(directory / shard.name, shard.window, markets, check=lease.require_payload)
 
 
 def _merged_rows(
@@ -358,6 +382,7 @@ def _merged_rows(
         prior = None
         for key, row in merge(*streams, key=itemgetter(0)):
             if key != prior:
+                lease.require_payload()
                 yield row
                 prior = key
 
@@ -565,7 +590,11 @@ class VerifiedSnapshot:
             path = Path(self._scratch.name) / shard.name
             with path.open("rb") as source:
                 offset = 0
-                while line := source.readline(MAX_RECORD_BYTES + 1):
+                while True:
+                    self._lease.require_payload()
+                    line = source.readline(MAX_RECORD_BYTES + 1)
+                    if not line:
+                        break
                     yield index, offset, _decode_row(line, shard.window, self.manifest.markets, self._ids)
                     offset += len(line)
 
@@ -588,6 +617,14 @@ class VerifiedSnapshot:
 
     def close(self) -> None:
         self._scratch.cleanup()
+
+
+class CoverageAuditFailed(ResearchError):
+    """An authorized coverage audit failed and its bounded evidence was retained."""
+
+    def __init__(self, reason: str, audit_id: str) -> None:
+        super().__init__(reason)
+        self.audit_id = audit_id
 
 
 class DatasetStore:
@@ -624,10 +661,12 @@ class DatasetStore:
             staging = Path(private) / "input"
             staging.mkdir()
             tracker = InputTracker()
+            audit = CoverageBuilder(tuple(sorted(lease.plan.markets)), closed_through_ms=lease.grant.closed_through_ms)
             lease.track_source(tracker)
             try:
                 async with asyncio.timeout(_EXPORT_SECONDS):
-                    manifest = await self._build(lease, source, staging, uuid4().hex, limit, self.clock(), None, tracker)
+                    manifest = await self._build(lease, source, staging, uuid4().hex, limit, self.clock(), None,
+                                                 tracker, audit)
             except TimeoutError:
                 tracker.reason = "snapshot_timeout"
                 raise ResearchError("snapshot_timeout") from None
@@ -674,6 +713,7 @@ class DatasetStore:
         bundle = staging / key
         prepared = False
         tracker = InputTracker()
+        audit = CoverageBuilder(tuple(sorted(lease.plan.markets)), closed_through_ms=lease.grant.closed_through_ms)
         try:
             if shutil.disk_usage(self.root).free < limit:
                 raise ResearchError("snapshot_quota")
@@ -683,7 +723,7 @@ class DatasetStore:
             started = self.clock()
             async with asyncio.timeout(_EXPORT_SECONDS):
                 manifest = await self._build(
-                    lease, source, bundle, key, limit, started, parent, tracker,
+                    lease, source, bundle, key, limit, started, parent, tracker, audit,
                     checkpoint=lambda: self.registry.checkpoint_acquisition(key, tracker.summary()),
                 )
             for directory in (bundle, staging, self.root):
@@ -709,19 +749,20 @@ class DatasetStore:
             raise
         finally:
             if not prepared:
-                self.registry.fail_acquisition(key, accounting=tracker.summary())
+                reason = tracker.violation or tracker.reason or "snapshot_publication_error"
+                diagnostics = canonical_json(audit.diagnostics(reason))
+                self.registry.fail_acquisition(key, accounting=tracker.summary(), coverage=diagnostics)
                 self._cleanup_pending(lease)
 
     async def _build(
         self, lease: ReadLease, source: SnapshotSource, staging: Path, key: str, limit: int, started: int,
-        parent: SnapshotRef | None, tracker: InputTracker, *, checkpoint: Callable[[], None] | None = None,
+        parent: SnapshotRef | None, tracker: InputTracker, audit: CoverageBuilder, *, checkpoint: Callable[[], None] | None = None,
     ) -> SnapshotManifest:
         windows = tuple(sorted(lease.windows, key=_window_key))
         markets = tuple(sorted(lease.plan.markets))
         ids = {market: index for index, market in enumerate(markets)}
         deadline = monotonic() + _EXPORT_SECONDS
         writer = _ShardWriter(staging, limit, deadline, tracker, checkpoint=checkpoint)
-        audit = CoverageBuilder(markets, closed_through_ms=lease.grant.closed_through_ms)
         lease.require_payload()
         try:
             async with asyncio.timeout(_EXPORT_SECONDS), source.open(lease) as session:
@@ -766,7 +807,7 @@ class DatasetStore:
         content = manifest.computed_content_id()
         coverage = canonical_json({"audit_id": audit_id, "acquisition_id": key, "content_id": content,
                                    "first_discovery_ms": started, "last_verified_ms": manifest.finished_ms,
-                                   **audit.report()})
+                                   **audit.report(discovered=started, verified=manifest.finished_ms)})
         manifest = manifest.model_copy(update={
             "content_id": content, "coverage_sha256": digest(coverage), "coverage_bytes": len(coverage),
         })
@@ -805,36 +846,49 @@ class DatasetStore:
         if lease.operation != "run-development":
             raise ResearchError("scope_denied")
         started = self.clock()
-        with self.open_snapshot(lease, reference) as snapshot:
-            guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
-            guard.check()
-            manifest = snapshot.manifest
-            audit = CoverageBuilder(manifest.markets, closed_through_ms=manifest.closed_through_ms)
-            shards = enumerate(manifest.shards)
-            next_shard = next(shards, None)
-            for start, end, window in _window_groups(manifest.windows):
-                coverage = audit.window(window, manifest.windows[start:end] if end > start + 1 else ())
-                group = []
-                while next_shard is not None and start <= next_shard[1].segment < end:
-                    group.append(next_shard[1])
-                    next_shard = next(shards, None)
-                rows = _merged_rows(Path(snapshot._scratch.name), group, manifest.markets, lease)
-                for count, row in enumerate(rows):
-                    if count % 4096 == 0:
-                        guard.check()
-                    coverage.consume(row)
-                coverage.finish()
-            if next_shard is not None:
-                raise ResearchError("snapshot_integrity")
-            audit_id = uuid4().hex
+        audit_id = uuid4().hex
+        audit: CoverageBuilder | None = None
+        try:
+            with self.open_snapshot(lease, reference) as snapshot:
+                guard = WorkerGuard(REPLAY_SECONDS, REPLAY_RSS)
+                guard.check()
+                manifest = snapshot.manifest
+                audit = CoverageBuilder(manifest.markets, closed_through_ms=manifest.closed_through_ms)
+                shards = enumerate(manifest.shards)
+                next_shard = next(shards, None)
+                for start, end, window in _window_groups(manifest.windows):
+                    coverage = audit.window(window, manifest.windows[start:end] if end > start + 1 else ())
+                    group = []
+                    while next_shard is not None and start <= next_shard[1].segment < end:
+                        group.append(next_shard[1])
+                        next_shard = next(shards, None)
+                    rows = _merged_rows(Path(snapshot._scratch.name), group, manifest.markets, lease)
+                    for count, row in enumerate(rows):
+                        if count % 4096 == 0:
+                            guard.check()
+                        coverage.consume(row)
+                    coverage.finish()
+                if next_shard is not None:
+                    raise ResearchError("snapshot_integrity")
+                verified = self.clock()
+                result = {
+                    "audit_id": audit_id, "snapshot": reference.model_dump(mode="json"),
+                    "audit_policy": COVERAGE_SCHEMA, "started_ms": started, "verified_ms": verified,
+                    "coverage": audit.report(discovered=manifest.started_ms, verified=verified),
+                }
+        except ResearchError as error:
+            if error.reason in ("scope_denied", "protected_overlap"):
+                raise
             result = {
                 "audit_id": audit_id, "snapshot": reference.model_dump(mode="json"),
-                "audit_policy": COVERAGE_SCHEMA, "started_ms": started,
-                "verified_ms": self.clock(), "coverage": audit.report(),
+                "audit_policy": COVERAGE_SCHEMA, "started_ms": started, "verified_ms": None,
+                "coverage": {"schema_version": COVERAGE_SCHEMA, "diagnostics": (
+                    audit or CoverageBuilder(())).diagnostics(error.reason)},
             }
-            self.registry.retain_audit(lease, reference, self.root_id, audit_id,
-                                       canonical_json(result), self.quota_bytes)
-            return result
+            self.registry.retain_audit(lease, reference, self.root_id, audit_id, canonical_json(result), self.quota_bytes)
+            raise CoverageAuditFailed(error.reason, audit_id) from None
+        self.registry.retain_audit(lease, reference, self.root_id, audit_id, canonical_json(result), self.quota_bytes)
+        return result
 
     def read_audit(self, lease: ReadLease, reference: SnapshotRef, audit_id: str) -> dict[str, object]:
         if lease.operation != "run-development":
@@ -978,7 +1032,7 @@ class DatasetStore:
         info = _safe_stat(meta)
         if info.st_size > MAX_MANIFEST_BYTES:
             raise ResearchError("snapshot_integrity")
-        with meta.open("rb") as source:
+        with _open_checked(meta, info) as source:
             raw = source.read(MAX_MANIFEST_BYTES + 1)
         if digest(raw) != reference.manifest_sha256:
             raise ResearchError("snapshot_integrity")
@@ -1016,11 +1070,12 @@ class DatasetStore:
 
     @staticmethod
     def _checked_copy(path: Path, destination: Path, size: int, sha: str) -> None:
-        if _safe_stat(path).st_size != size:
+        info = _safe_stat(path)
+        if info.st_size != size:
             raise ResearchError("snapshot_integrity")
         checksum = hashlib.sha256()
         seen = 0
-        with path.open("rb") as source, destination.open("xb") as out:
+        with _open_checked(path, info) as source, destination.open("xb") as out:
             while block := source.read(min(1 << 20, size + 1 - seen)):
                 seen += len(block)
                 if seen > size:
