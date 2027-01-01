@@ -27,6 +27,8 @@ from research.contracts import (
 )
 from research.manifest import canonical_json, decode, digest
 
+_COVERAGE_FAILURE_BYTES = 64 << 10
+
 if TYPE_CHECKING:
     from research.controls import (
         ControlProgramme,
@@ -745,11 +747,12 @@ class Registry:
         return connection.execute(
             "SELECT e.state, COALESCE(e.actual_bytes,"
             " CASE WHEN e.state='STARTED' OR (o.cleanup_pending=1 AND COALESCE(s.payload_possible,1)=1)"
-            " THEN a.reserved_bytes ELSE 0 END)"
+            " THEN a.reserved_bytes-COALESCE(length(f.body),0) ELSE 0 END)"
             " FROM acquisitions a JOIN acquisition_events e ON"
             " e.sequence=(SELECT MAX(sequence) FROM acquisition_events WHERE id=a.id)"
             " LEFT JOIN acquisition_outcomes_v1 o ON o.id=a.id"
-            " LEFT JOIN acquisition_staging_v2 s ON s.id=a.id WHERE a.root_id=?",
+            " LEFT JOIN acquisition_staging_v2 s ON s.id=a.id"
+            " LEFT JOIN acquisition_coverage_failures_v1 f ON f.id=a.id WHERE a.root_id=?",
             (root_id,),
         ).fetchall()
 
@@ -878,8 +881,8 @@ class Registry:
                 raise ResearchError("acquisition_in_progress")
             retained = sum(size for _, size in current)
             retained += self._audit_bytes(connection, root_id) + self._report_usage(connection, root_id)
-            available = min(MAX_SNAPSHOT_BYTES, quota_bytes - retained)
-            if available <= 0:
+            available = min(MAX_SNAPSHOT_BYTES + _COVERAGE_FAILURE_BYTES, quota_bytes - retained)
+            if available <= _COVERAGE_FAILURE_BYTES:
                 raise ResearchError("snapshot_quota")
             if (connection.execute("SELECT 1 FROM acquisitions WHERE root_id=? AND destination=? COLLATE NOCASE",
                                    (root_id, destination)).fetchone()
@@ -897,7 +900,7 @@ class Registry:
             connection.execute("INSERT INTO acquisition_events VALUES (NULL, ?, 'STARTED', NULL, NULL, NULL, ?)",
                                (acquisition, self._clock()))
             connection.execute("INSERT INTO acquisition_staging_v2 VALUES (?, 0)", (acquisition,))
-        return acquisition, available
+        return acquisition, available - _COVERAGE_FAILURE_BYTES
 
     def begin_acquisition_payload(self, key: str) -> None:
         with self._write() as connection:
@@ -1062,6 +1065,8 @@ class Registry:
                     connection.execute("INSERT INTO acquisition_input_accounting_v1 VALUES (?, ?)",
                                        (acquisition_id, accounting.canonical_bytes))
                 if coverage is not None:
+                    if len(coverage) > _COVERAGE_FAILURE_BYTES:
+                        raise ResearchError("coverage_diagnostic_limit")
                     connection.execute("INSERT INTO acquisition_coverage_failures_v1 VALUES (?, ?, ?)",
                                        (acquisition_id, digest(coverage), coverage))
 

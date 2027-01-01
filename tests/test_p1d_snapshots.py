@@ -75,6 +75,17 @@ def lease(operation: Operation = "snapshot", reference: SnapshotRef | None = Non
 
 
 @pytest.mark.asyncio
+async def test_diagnostic_budget_failure_refuses_before_source_access(tmp_path: Path) -> None:
+    approved = lease()
+    source = FixtureSource(approved.plan.source, (trade(),))
+    registry = Registry(tmp_path / "index.sqlite")
+    store = DatasetStore(registry, tmp_path, "research-root", quota_bytes=1)
+    with pytest.raises(ResearchError, match="snapshot_quota"):
+        await store.extract(approved, source, tmp_path / "tiny")
+    assert source.opens == 0 and not (tmp_path / "tiny").exists()
+
+
+@pytest.mark.asyncio
 async def test_stalled_provider_is_cancelled_before_snapshot_publication(tmp_path: Path, monkeypatch) -> None:
     class Stalled(FixtureSource):
         closed = False
