@@ -1,0 +1,184 @@
+{
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "Python 3.11.9",
+  "cpu": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
+  "logical_cpus": "16",
+  "power_scheme": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+  "seed": 20261221,
+  "shape": "representative",
+  "method": "serial ABBA compute, BAAB encoded",
+  "samples": [
+    {
+      "role": "baseline",
+      "variant": "compute",
+      "revision": "e4c39afb41fead829a39d82d731c6df253eae58a",
+      "started_utc": "2026-12-27T17:31:41.9287149Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 11.6,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "seconds": 72.08876890002284,
+        "setup_seconds": 0.0031667000148445368,
+        "decisions_per_second": 15766.811076720162,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.23046875
+      },
+      "stderr": null
+    },
+    {
+      "role": "candidate",
+      "variant": "compute",
+      "revision": "537b14757d5ea89e191e6ac9a220be617a535e02",
+      "started_utc": "2026-12-27T17:32:56.0171135Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 4.1,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "seconds": 72.1934317999985,
+        "setup_seconds": 0.0028987000696361065,
+        "decisions_per_second": 15743.953039229582,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.265625
+      },
+      "stderr": null
+    },
+    {
+      "role": "candidate",
+      "variant": "compute",
+      "revision": "537b14757d5ea89e191e6ac9a220be617a535e02",
+      "started_utc": "2026-12-27T17:34:10.0959998Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 7.8,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "seconds": 77.26202180003747,
+        "setup_seconds": 0.0029506999999284744,
+        "decisions_per_second": 14711.108685994142,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.32421875
+      },
+      "stderr": null
+    },
+    {
+      "role": "baseline",
+      "variant": "compute",
+      "revision": "e4c39afb41fead829a39d82d731c6df253eae58a",
+      "started_utc": "2026-12-27T17:35:29.2606954Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 3.9,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "seconds": 77.49647870007902,
+        "setup_seconds": 0.005341099924407899,
+        "decisions_per_second": 14666.601877471383,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.265625
+      },
+      "stderr": null
+    },
+    {
+      "role": "candidate",
+      "variant": "encoded",
+      "revision": "537b14757d5ea89e191e6ac9a220be617a535e02",
+      "started_utc": "2026-12-27T17:36:48.7403502Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 2.5,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+        "seconds": 150.96216210001148,
+        "setup_seconds": 0.002959399949759245,
+        "decisions_per_second": 7529.105202183067,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.78125
+      },
+      "stderr": null
+    },
+    {
+      "role": "baseline",
+      "variant": "encoded",
+      "revision": "e4c39afb41fead829a39d82d731c6df253eae58a",
+      "started_utc": "2026-12-27T17:39:21.6754270Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 25.3,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+        "seconds": 148.92936990002636,
+        "setup_seconds": 0.003513999981805682,
+        "decisions_per_second": 7631.872751244339,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.62890625
+      },
+      "stderr": null
+    },
+    {
+      "role": "baseline",
+      "variant": "encoded",
+      "revision": "e4c39afb41fead829a39d82d731c6df253eae58a",
+      "started_utc": "2026-12-27T17:41:52.5136486Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 0.2,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+        "seconds": 146.51570270000957,
+        "setup_seconds": 0.0036605000495910645,
+        "decisions_per_second": 7757.598530767759,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.63671875
+      },
+      "stderr": null
+    },
+    {
+      "role": "candidate",
+      "variant": "encoded",
+      "revision": "537b14757d5ea89e191e6ac9a220be617a535e02",
+      "started_utc": "2026-12-27T17:44:20.8334979Z",
+      "condition": {
+        "cpu_mhz": 2018.0,
+        "cpu_pct": 8.5,
+        "on_ac": true
+      },
+      "exit_code": 0,
+      "sample": {
+        "decisions": 1136610,
+        "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+        "seconds": 147.36190419993363,
+        "setup_seconds": 0.002934299991466105,
+        "decisions_per_second": 7713.05179700923,
+        "records_read": 1220169,
+        "peak_rss_mib": 41.52734375
+      },
+      "stderr": null
+    }
+  ]
+}

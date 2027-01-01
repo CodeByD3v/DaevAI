@@ -1,0 +1,587 @@
+{
+  "reviewed_coverage": {
+    "revision": "2e6361ae379b790a0d9e0777daf58a4e1b3c5ac7",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "results": [
+      {
+        "case": "complete",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "decisions.json",
+          "financial.json",
+          "folds.json",
+          "inference.json",
+          "labels.json",
+          "paired-returns.json",
+          "power.json",
+          "qualification.json",
+          "run-manifest.json",
+          "sensitivity.json"
+        ],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "RECORDED",
+            null
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          }
+        ],
+        "fold_coverage": [
+          {
+            "id": "a",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "b",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "c",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ]
+      },
+      {
+        "case": "missing-native-mark",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "folds.json",
+          "power.json",
+          "run-manifest.json"
+        ],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "INSUFFICIENT",
+            "mark_coverage"
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "missing": 1,
+              "verified_complete": 33
+            }
+          }
+        ],
+        "fold_coverage": []
+      },
+      {
+        "case": "equal-time-conflict",
+        "error": "PermissionError",
+        "layout": [],
+        "leftover_verified_scratch": 1,
+        "publication_verified": false,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "ERROR",
+            "execution_error"
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "conflict": 1,
+              "verified_complete": 33
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          }
+        ],
+        "fold_coverage": []
+      }
+    ]
+  },
+  "remediated_coverage": {
+    "revision": "08007f70191634b7785339e034cf266b08c36d71",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "results": [
+      {
+        "case": "complete",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "decisions.json",
+          "financial.json",
+          "folds.json",
+          "inference.json",
+          "labels.json",
+          "paired-returns.json",
+          "power.json",
+          "qualification.json",
+          "run-manifest.json",
+          "sensitivity.json"
+        ],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "RECORDED",
+            null
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          }
+        ],
+        "fold_coverage": [
+          {
+            "id": "a",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "b",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "c",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ]
+      },
+      {
+        "case": "missing-native-mark",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "folds.json",
+          "power.json",
+          "qualification.json",
+          "run-manifest.json"
+        ],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "INSUFFICIENT",
+            "mark_coverage"
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "missing": 1,
+              "verified_complete": 33
+            }
+          }
+        ],
+        "fold_coverage": [
+          {
+            "id": "a",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "b",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA"
+            ],
+            "exclusions": {
+              "BBB": [
+                "mark_projection_mismatch",
+                "mark_coverage"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ]
+      },
+      {
+        "case": "equal-time-conflict",
+        "error": null,
+        "layout": [
+          "coverage.json",
+          "decision.json",
+          "folds.json",
+          "power.json",
+          "qualification.json",
+          "run-manifest.json"
+        ],
+        "leftover_verified_scratch": 0,
+        "publication_verified": true,
+        "ledger": [
+          [
+            "STARTED",
+            null
+          ],
+          [
+            "EXPOSED",
+            null
+          ],
+          [
+            "INSUFFICIENT",
+            "execution_conflict"
+          ]
+        ],
+        "raw_coverage_statuses": [
+          {
+            "family": "trade",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "trade",
+            "market": "BBB",
+            "totals": {
+              "conflict": 1,
+              "verified_complete": 33
+            }
+          },
+          {
+            "family": "mark",
+            "market": "AAA",
+            "totals": {
+              "verified_complete": 34
+            }
+          },
+          {
+            "family": "mark",
+            "market": "BBB",
+            "totals": {
+              "verified_complete": 34
+            }
+          }
+        ],
+        "fold_coverage": [
+          {
+            "id": "a",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          },
+          {
+            "id": "b",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA"
+            ],
+            "exclusions": {
+              "BBB": [
+                "execution_conflict",
+                "trade_projection_mismatch",
+                "trade_coverage"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "requested": [
+              "AAA",
+              "BBB"
+            ],
+            "eligible": [
+              "AAA",
+              "BBB"
+            ],
+            "exclusions": {}
+          }
+        ]
+      }
+    ]
+  },
+  "reviewed_power": {
+    "revision": "2e6361ae379b790a0d9e0777daf58a4e1b3c5ac7",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "outcome": "witness_source_open",
+    "attempted": [
+      "open"
+    ],
+    "required_periods": 84109363,
+    "planned_usable_periods": 24,
+    "release_exists": false,
+    "events": [
+      {
+        "state": "STARTED",
+        "utc_ms": 1108800000,
+        "reason": null,
+        "rows": null,
+        "byte_count": null
+      },
+      {
+        "state": "INTERRUPTED",
+        "utc_ms": 1108800000,
+        "reason": "witness_source_open",
+        "rows": null,
+        "byte_count": null
+      }
+    ]
+  },
+  "remediated_power": {
+    "revision": "08007f70191634b7785339e034cf266b08c36d71",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "outcome": "registered_folds_underpowered",
+    "attempted": [],
+    "required_periods": 84109363,
+    "planned_usable_periods": 24,
+    "release_exists": false,
+    "events": [
+      {
+        "state": "DENIED",
+        "utc_ms": 1108800000,
+        "reason": "registered_folds_underpowered",
+        "rows": 0,
+        "byte_count": 0
+      }
+    ]
+  },
+  "remediated_evidence_class_counterexample": {
+    "revision": "08007f70191634b7785339e034cf266b08c36d71",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "qualified_development_source": "synthetic",
+    "qualification_coverage": true,
+    "qualification_synthetic": true,
+    "consumer_source": "non-synthetic-admission-canary",
+    "planned_usable_periods": 24,
+    "required_periods": 20,
+    "variance_calculations": 6,
+    "source_callbacks": [],
+    "status": "AVAILABLE"
+  }
+}

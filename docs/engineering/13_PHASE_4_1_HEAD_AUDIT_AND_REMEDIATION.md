@@ -185,6 +185,21 @@ See [P0-D verification](P0D_PROVENANCE_AND_REPRODUCIBILITY.md#verification) and 
 
 ### F07 — Historical gap inventory is process-local (data recovery)
 
+**Local final mandate.** F07 remains open. New synthetic and disposable verification is retained. [Local evidence](evidence/p1d_nopush_acceptance_9c5cf53.md)
+
+**2026-12-31 synthetic follow-up.** The joined registered study inventories two markets before and after repair and independently reconciles coverage, generations, funding and 36 replay arms. F07 and real venue qualification remain open. [Evidence](evidence/p1d_mandatory_acceptance_38bb119.md)
+
+**Later 2026-12-30 checkpoint.** Exact application `376819d` adds
+verified synthetic coverage and bound coordinator evidence. F07
+closure, deployment and actual data qualification remain open.
+[F07 evidence](evidence/p1d_f07_engineering_acceptance.md)
+
+**2026-12-29 engineering checkpoint.** The P1-D coverage audit retains
+funding schedule evidence, price provenance and instrument generations
+in addition to immutable gap and repair history. Joined exclusion and
+availability acceptance and owner sign-off are open. Actual venue
+coverage remains separately qualified. [F07 engineering record](evidence/p1d_f07_engineering_acceptance.md)
+
 **2026-12-26 checkpoint.** P1-C merged at `803247334741b919ddedb011ec29e726bec4b1fa`.
 Feature-level gap handling and availability checks are locally verified. Historical coverage
 qualification and prospective availability evidence remain open. P1-D proposes the persisted,
@@ -239,6 +254,27 @@ reproducible coverage-audit option for authorized research scope. [P1-C merge](P
 **Tests:** never-filled, partial entry, reduce-only/expiry pending, duplicate restart, crash around fill/commit, unknown remote state (testnet later), reserved capacity release. **Expected outcome:** every order has an auditable terminal or recoverable state; restored exposure remains protected and no duplicate fills occur. Pending paper order restoration itself is not mandatory if durable cancellation is chosen.
 
 ### F12 — Fingerprints are not immutable input snapshots (P1-D)
+
+**Local final mandate.** F12 remains open. New synthetic and disposable verification is retained. [Local evidence](evidence/p1d_nopush_acceptance_9c5cf53.md)
+
+**2026-12-31 synthetic follow-up.** Durable custody binds new report and workspace files to the attempt. Recovery denies unowned or substituted paths. F12 sign-off and restricted physical-path combinations remain open. [Evidence](evidence/p1d_mandatory_acceptance_38bb119.md)
+
+**Later 2026-12-30 checkpoint.** Exact application `376819d` adds
+verified synthetic coverage and bound coordinator evidence. F12
+closure, deployment and actual data qualification remain open.
+[F12 evidence](evidence/p1d_f12_engineering_acceptance.md)
+
+**2026-12-30 engineering checkpoint.** Fresh-process recovery covers
+durable scoped cleanup and preservation of the exact published inputs.
+A restricted Windows process and ordinary SCRAM role completed the
+approved synthetic frozen release. Production or prospective authorization,
+remaining restricted fault combinations and F12 sign-off are open.
+[Recovery and release evidence](evidence/p1d_readiness_candidate.md)
+
+**2026-12-29 engineering checkpoint.** The retained-input path now
+verifies the enrolled PostgreSQL schema-qualified relation and principal
+before family payload reads. Full cross-family and restricted-worker
+fault acceptance and owner sign-off are open. [F12 engineering record](evidence/p1d_f12_engineering_acceptance.md)
 
 **2026-12-26 checkpoint.** P1-A verifies P0-D input fingerprints in bound mark intake and
 P1-C commits dependencies in individual feature snapshots. F12 remains open. P1-D proposes retaining

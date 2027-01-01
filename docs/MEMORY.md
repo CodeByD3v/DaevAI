@@ -1,6 +1,6 @@
 # DaevAI project memory
 
-Last updated **2026-12-26 (Asia/Kolkata)**. P0-A to P0-D and P1-A through P1-C are merged on main. The last documented server revision is owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. [Server evidence](engineering/evidence/2026-12-14_f05_server_operational_evidence.md)
+Last updated **2026-12-30 (Asia/Kolkata)**. P0-A to P0-D and P1-A through P1-C are merged on main. The last documented server revision is owner-reported `d20e82d84e3b85446ea87f8e49685213eb8c305b`, activated on 2026-12-11 at 16:05 UTC. [Server evidence](engineering/evidence/2026-12-14_f05_server_operational_evidence.md)
 
 This is the persistent project handoff: the purpose, development history, current
 implementation, operating workflow, decisions and remaining work. It summarizes
@@ -26,10 +26,103 @@ and holdout enforcement are proposed. Independent review and explicit owner appr
 implementation. Experiment and protected-data access require separate approval under protocol 12.
 [P1-D specification](engineering/P1D_WALK_FORWARD_ROBUSTNESS_SPECIFICATION.md) · [Proposed acceptance matrix](engineering/P1D_WALK_FORWARD_ROBUSTNESS_TRACEABILITY.md)
 
-**P1-D independent-review follow-up.** PR #26 stays draft. The proposed amendments separate
+**P1-D independent-review follow-up.** Draft PR #26 recorded amendments separating
 causal strategy inputs from adjudicated outcomes, and acquisition identity from retained content.
 The alternate placebo count gate awaits explicit approval of the protocol 12 §5A amendment.
 Whole-universe P1-E execution has an open joint-replay capacity prerequisite. [Control policy proposal](engineering/12_RESEARCH_PREREGISTRATION_PROTOCOL.md#proposed-p1-d-placebo-amendment-awaiting-owner-approval) · [W10 handoff](engineering/11_RECONCILED_IMPLEMENTATION_PLAN.md#full-universe-replay-prerequisite-for-p1-e)
+
+**P1-D implementation checkpoint.** PR #26 merged at `36cc63f08977904231fa20e8ab5689dd532b64f9`.
+The owner approved D1–D7 and the §5A count policy. Draft PR #27 tracks implementation and
+synthetic/disposable-database evidence. The fixed control programme awaits separate
+aggregate compute-budget approval. P1-E replay scalability is still open.
+[W10 acceptance](engineering/P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
+
+**PR #27 implementation review.** IR27 repaired complete run-manifest commitments,
+family-specific fold authorization, source-version scope and cross-segment revision
+reconciliation. The full frozen fixture now runs on private synthetic inputs, and
+the engineering control pilot accounts for actual work. The full stochastic control
+programme, OS isolation and independent implementation acceptance remain open.
+[IR27 evidence](engineering/P1D_IR27_REMEDIATION.md)
+
+**2026-12-30 PR #27 qualification checkpoint.** Application `f4cc8c4`
+passed 1,195 standard and 1,221 disposable SCRAM PostgreSQL tests.
+The actual restricted local worker completed a synthetic frozen release
+through an ordinary database role. Independent tests confirmed
+realized-sample power, coverage and runtime evidence admission, and a
+durable funding-ledger error. The official host, protected deployment,
+integrated acceptance and F07/F12 sign-offs remain open. [Exact candidate evidence](engineering/evidence/p1d_readiness_candidate.md)
+
+**Local final mandate.** PR #27 remains in draft under the no-push gate.
+The local branch carries focused report, coverage, canonical ordering and
+provenance corrections. Native qualification, independent final acceptance
+and official results remain open. [Local evidence](engineering/evidence/p1d_nopush_acceptance_9c5cf53.md)
+
+**2026-12-31 PR #27 follow-up.**
+Six registered synthetic fit/calibration units, joined cohort and funding verification,
+and scoped report/workspace recovery ran locally. The Ubuntu VM guide prepares
+a synthetic preflight. No host is qualified. Official execution is at 0 of 5,400,
+and F07/F12 and real prospective/economic qualification remain open.
+[Evidence](engineering/evidence/p1d_mandatory_acceptance_38bb119.md)
+
+**2026-12-30 PR #27 closure checkpoint.** At application `376819d` the
+restricted SCRAM CLI can attest owner enrollment and admit one synthetic
+worker. Report promotion is atomic, and interrupted reports can be retired
+without replay or refund. Unsupported fold evidence is retained and the
+prior development source class is enforced. Exact native hard admission,
+integrated acceptance, official screening and F07/F12 sign-offs remain open.
+[Closure evidence](engineering/evidence/p1d_closure_376819d.md)
+
+**PR #27 final engineering follow-up.** Local source accounting now distinguishes
+received, validated, rejected, duplicate and written records. Unauthorized returns
+consume the frozen grant and block release. Aggregate decoded-input work is
+bounded before duplicate elimination. The nine stochastic mechanisms use metered
+synthetic replay, fit and inference and a durable terminal ledger. The official
+5,400-replication programme requires separate approval. The restricted-process
+and database-login probes cover disposable local resources. Independent
+acceptance and deployment-bound isolation remain open.
+[Final remediation](engineering/P1D_IR27_FINAL_REMEDIATION.md)
+
+**PR #27 statistical follow-up.** IR27-08 replaces the invariant periodic
+score with a causal slope fit on permuted whole label blocks. IR27-09
+uses a separate availability seed and preserves the active opportunity law.
+Two bounded v2 pilots reproduced all nine artifacts. Official admission
+requires a qualified supervisor and separate compute approval. No official
+seed schedule has been opened. [Current budget proposal](engineering/P1D_CONTROL_COMPUTE_PROPOSAL.md)
+
+**2026-12-28 PR #27 walk-forward integrity follow-up.** The v3 synthetic
+generator uses one immutable dataset per replication, with typed
+semantic validation before durable publication. The registry blocks
+official reservations before opening seeds. Two bounded pilots matched
+all nine canonical artifacts. Exact host quotas and the 14,400-second
+budget remain open. The W10 matrix is 15 passed, 31 partial, two blocked
+and one downstream. F07 and F12 remain open.
+[Review evidence](engineering/P1D_IR27_FINAL_REMEDIATION.md)
+
+**2026-12-29 PR #27 implementation checkpoint.** Bounded synthetic
+pilots use one durable engineering enrollment. The exact official
+admission transaction was tested in isolation without opening a seed.
+Research power now reads a pinned prior development report. The
+coordinator separates hard errors from unsupported evidence and
+retains binding block sensitivity. PostgreSQL relation identity and
+funding/generation coverage were strengthened. Engineering acceptance,
+the selected host's hard limits, explicit compute approval and official
+statistical qualification remain open. [Current evidence](engineering/P1D_IR27_FINAL_REMEDIATION.md)
+
+**2026-12-29 PR #27 inference follow-up.** Application `5e5cdea`
+retains the approved draw schedule, exact index commitments and inference
+results. The median cold engineering pilot fell from 19.546 to 15.359 s.
+Hard host limits, official calibration, startup recovery, F07, F12 and
+independent acceptance remain open. [Inference evidence](engineering/evidence/p1d_inference_optimization.md) ·
+[Operational dependencies](engineering/evidence/p1d_operational_dependency_assessment.md)
+
+**PR #27 recovery and qualification follow-up.** The candidate replaces
+stranded acquisition reservations with scoped development recovery and
+separately charged incomplete staging. Historical qualification now
+reconciles actual audited coverage across arms. The fixed-path funding-price
+sensitivity accepts a preregistered source pin and retains each cost-arm
+accounting witness. Exact host enforcement, positive
+official admission and restricted release remain open.
+[Readiness evidence](engineering/evidence/p1d_readiness_candidate.md)
 
 **2026-12-18 P1-A closeout.** PR #22 merged on 2026-12-17 at 13:17 UTC as `7ff76f0b06ee9a71fb6ca880b85ca29a7ff90550`. P1-A and the tested F04 remediation are merged and locally verified. The owner reports 882 tests passed, zero skipped, Ruff clean and MyPy clean across 138 source files on the merge revision. The mark replay workflow uses independently reviewed dataset and scope pins on an authorized research database. [P1-A acceptance](engineering/P1A_MARK_PRICE_LIQUIDATION_ACCEPTANCE.md) · [Runbook](RUNBOOK.md#p1-a-historical-replay-on-a-research-database)
 

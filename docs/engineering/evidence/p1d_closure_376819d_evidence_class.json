@@ -1,0 +1,15 @@
+{
+  "application_commit": "376819de2b0a46c05878242b37e9683f902f7242",
+  "result": {
+    "revision": "376819de2b0a46c05878242b37e9683f902f7242",
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "qualified_development_source": "synthetic",
+    "qualification_coverage": true,
+    "qualification_synthetic": true,
+    "consumer_source": "non-synthetic-admission-canary",
+    "source_callbacks": [],
+    "status": "REJECTED",
+    "reason": "invalid_power_basis",
+    "prior_report_reads": 0
+  }
+}

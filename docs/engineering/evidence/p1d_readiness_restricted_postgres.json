@@ -1,0 +1,22 @@
+{
+  "exit": 0,
+  "principal": "restricted low-integrity process",
+  "blockedPaths": [
+    "vault/synthetic-raw.txt",
+    "vault-link/synthetic-raw.txt",
+    "synthetic-alias.txt"
+  ],
+  "coordinator": {
+    "release": "RECORDED",
+    "files": [
+      "decision.json",
+      "run-manifest.json"
+    ],
+    "registered_policy_write": "denied",
+    "projected_report_verified": true,
+    "consumed_retry": "denied_before_source",
+    "official_seeds": 0,
+    "real_protected_inputs": 0,
+    "restricted_database": "enrolled_read_and_other_relation_denied"
+  }
+}

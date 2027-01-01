@@ -1,0 +1,1104 @@
+{
+  "application": "9c5cf536d32827078aa68284b1171bf18bf6d467",
+  "compatibility": {
+    "baseline": "d076cceb6ab38268f739bb61ca225272976d398e",
+    "candidate": "9c5cf536d32827078aa68284b1171bf18bf6d467",
+    "cases": {
+      "trade-False": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "equity.csv": {
+            "sha256": "6b6dbc43028b1f8accc09e505aeb63ad998584fcbbe99fd59029208cd0de3229",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "93e5734e48dccbe6f34db194a07ea552663a1196b78d52923a89755800a63e1e",
+            "size_bytes": 3513
+          },
+          "trades.csv": {
+            "sha256": "e3491a0dc45c091188f074db28124822a37ba843bf851617d50f4ceaa1bf6e72",
+            "size_bytes": 712
+          }
+        },
+        "inputs_sha256": "f7fd9ac6db643797d4202c7f19c2b37c159b38d3b9c4ea6e5a8284a103c0ffec",
+        "configuration_sha256": "a89daa301ebbf6a561c0f7fea3afa10ccebd8abf3daad30264045cce73f42f7f",
+        "research_scope_sha256": "e6aadae5eb1025f600111f846eb334cb207e022d6b8a37083bd060941d9f925f"
+      },
+      "trade-True": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "diagnostics.json": {
+            "sha256": "74d88f75f69a6ad6e7c98c99dbac0f2a5b702cfe631820037c23c783ee88963d",
+            "size_bytes": 9942
+          },
+          "equity.csv": {
+            "sha256": "6b6dbc43028b1f8accc09e505aeb63ad998584fcbbe99fd59029208cd0de3229",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "93e5734e48dccbe6f34db194a07ea552663a1196b78d52923a89755800a63e1e",
+            "size_bytes": 3513
+          },
+          "trade_diagnostics.csv": {
+            "sha256": "c59eab7e4f1f633c14baa146d79ac079dd7979cbb09ae55a7619e9fb8b457d26",
+            "size_bytes": 2580
+          },
+          "trades.csv": {
+            "sha256": "e3491a0dc45c091188f074db28124822a37ba843bf851617d50f4ceaa1bf6e72",
+            "size_bytes": 712
+          }
+        },
+        "inputs_sha256": "f7fd9ac6db643797d4202c7f19c2b37c159b38d3b9c4ea6e5a8284a103c0ffec",
+        "configuration_sha256": "a89daa301ebbf6a561c0f7fea3afa10ccebd8abf3daad30264045cce73f42f7f",
+        "research_scope_sha256": "e6aadae5eb1025f600111f846eb334cb207e022d6b8a37083bd060941d9f925f"
+      },
+      "mark-False": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "equity.csv": {
+            "sha256": "2d12f46cdd9f6e46933fe0960c96b3bc448d920780c08529cd459087a8c16da4",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "b7c697e7476c60cd1ec9bbffc51702f3e88ddadd0109523339548a227147b51d",
+            "size_bytes": 3545
+          },
+          "trades.csv": {
+            "sha256": "f6e5de91a79f01c36b65c9edccedb4f44a812866058fa056a3e2178d44631505",
+            "size_bytes": 846
+          }
+        },
+        "inputs_sha256": "28200fd13cb42eabb94a77326d6508df749118fe51d27a135484b66ee9fe20c8",
+        "configuration_sha256": "99d12c1ef00ae08f0c67b48ffbc505cf08aa1ac401181156618a259336183e57",
+        "research_scope_sha256": "ff868155d4355174bb0d847fa3a4af61d29ea1568f732a756120355440de3827"
+      },
+      "mark-True": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "diagnostics.json": {
+            "sha256": "87b9d1d6ba6cd6ae256cf784fd1724e9810c4717ce76c2f9617fbf2b253581e3",
+            "size_bytes": 9881
+          },
+          "equity.csv": {
+            "sha256": "2d12f46cdd9f6e46933fe0960c96b3bc448d920780c08529cd459087a8c16da4",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "b7c697e7476c60cd1ec9bbffc51702f3e88ddadd0109523339548a227147b51d",
+            "size_bytes": 3545
+          },
+          "trade_diagnostics.csv": {
+            "sha256": "30a904451fd54d2527c1e76d80a5b2fa50107322ad03beb0c3c6453b353693b1",
+            "size_bytes": 2576
+          },
+          "trades.csv": {
+            "sha256": "f6e5de91a79f01c36b65c9edccedb4f44a812866058fa056a3e2178d44631505",
+            "size_bytes": 846
+          }
+        },
+        "inputs_sha256": "28200fd13cb42eabb94a77326d6508df749118fe51d27a135484b66ee9fe20c8",
+        "configuration_sha256": "99d12c1ef00ae08f0c67b48ffbc505cf08aa1ac401181156618a259336183e57",
+        "research_scope_sha256": "ff868155d4355174bb0d847fa3a4af61d29ea1568f732a756120355440de3827"
+      }
+    },
+    "artifact_count": 20,
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]"
+  },
+  "statistical_financial_oracles": {
+    "application_revision": "9c5cf536d32827078aa68284b1171bf18bf6d467",
+    "numerical": {
+      "paired_returns": [
+        0.030000000000000027,
+        0.0,
+        -0.01951637471439449
+      ],
+      "rejected_alignment_cases": 9,
+      "flat_returns": 240,
+      "flat_sharpe": null,
+      "power": {
+        "comparisons": [
+          [
+            "cash",
+            1,
+            {
+              "effective_periods": 288,
+              "mde": 0.0007325846813027784,
+              "required_periods": 155,
+              "gamma0": 2.5e-05,
+              "variance": 2.5e-05
+            }
+          ],
+          [
+            "cash",
+            4,
+            {
+              "effective_periods": 185.55704697986573,
+              "mde": 0.0009126733110337897,
+              "required_periods": 240,
+              "gamma0": 2.5e-05,
+              "variance": 3.880208333333334e-05
+            }
+          ]
+        ],
+        "required_periods": 240,
+        "earliest_end_ms": 10080000000,
+        "meets_deadline": false
+      },
+      "screen_oracles": [
+        [
+          "null",
+          30,
+          {
+            "accepted": true,
+            "detections": 30,
+            "count": 600,
+            "lower": 0.03621602525507869,
+            "upper": 0.06720973469662236,
+            "systematic_evidence": false
+          }
+        ],
+        [
+          "null",
+          45,
+          {
+            "accepted": false,
+            "detections": 45,
+            "count": 600,
+            "lower": 0.0580697601169782,
+            "upper": 0.09512950449178212,
+            "systematic_evidence": false
+          }
+        ],
+        [
+          "null",
+          120,
+          {
+            "accepted": false,
+            "detections": 120,
+            "count": 600,
+            "lower": 0.17344562308865244,
+            "upper": 0.22877037033494516,
+            "systematic_evidence": true
+          }
+        ],
+        [
+          "alternative",
+          480,
+          {
+            "accepted": true,
+            "detections": 480,
+            "count": 600,
+            "lower": 0.7712296296650554,
+            "upper": 0.8265543769113468,
+            "systematic_evidence": false
+          }
+        ],
+        [
+          "alternative",
+          453,
+          {
+            "accepted": false,
+            "detections": 453,
+            "count": 600,
+            "lower": 0.7243853034310948,
+            "upper": 0.7837359890190081,
+            "systematic_evidence": false
+          }
+        ],
+        [
+          "alternative",
+          300,
+          {
+            "accepted": false,
+            "detections": 300,
+            "count": 600,
+            "lower": 0.4656460002741656,
+            "upper": 0.5343539997258344,
+            "systematic_evidence": true
+          }
+        ]
+      ],
+      "normal_power_grid": [
+        [
+          0.008333333333333304,
+          0.0004290603331968401
+        ],
+        [
+          0.6074530345062338,
+          0.25249253754692297
+        ],
+        [
+          0.7999999999999743,
+          0.46107243333967846
+        ],
+        [
+          0.8262253691898906,
+          0.5
+        ],
+        [
+          0.9884774716785267,
+          0.9087887802741321
+        ]
+      ]
+    },
+    "offline": {
+      "hash_seeds": [
+        17,
+        999
+      ],
+      "runs": [
+        {
+          "semantic": "8afb22d6c9907ac8ab11439d6bfc745d0ab6801187d16863db2da43dd8719cbb",
+          "operation": "77e70a4ffcbd27100546a3537583c4a8786534f0777be11074c53263b550e3f0",
+          "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+          "inputs": "96cbdd3a861ed6e3a039e2888498a6466ace676d0994707e16a9668ee9decbb9",
+          "artifacts": "8c30e3dedaef8c55f19e6130ad18216d37b848a0138ada845fc8534ad312b718"
+        },
+        {
+          "semantic": "8afb22d6c9907ac8ab11439d6bfc745d0ab6801187d16863db2da43dd8719cbb",
+          "operation": "cbbfd66afadf3bc5efe7978e5f7f80b8b70afcb766e537beaeb03a71e1ad2e66",
+          "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+          "inputs": "96cbdd3a861ed6e3a039e2888498a6466ace676d0994707e16a9668ee9decbb9",
+          "artifacts": "8c30e3dedaef8c55f19e6130ad18216d37b848a0138ada845fc8534ad312b718"
+        }
+      ],
+      "raw_source_attempts": 0
+    },
+    "lag_queue": [
+      {
+        "outcome_variant": "TARGET",
+        "lag_ms": 0,
+        "opening_cutoff": 28800000,
+        "opening_release": 28800000,
+        "opening_reason": "fold_start_warmup_only",
+        "fills": [
+          [
+            72000000,
+            "END"
+          ]
+        ]
+      },
+      {
+        "outcome_variant": "TARGET",
+        "lag_ms": 1,
+        "opening_cutoff": 28800001,
+        "opening_release": 43200000,
+        "opening_reason": null,
+        "fills": [
+          [
+            43200000,
+            "TARGET"
+          ]
+        ]
+      },
+      {
+        "outcome_variant": "STOP",
+        "lag_ms": 0,
+        "opening_cutoff": 28800000,
+        "opening_release": 28800000,
+        "opening_reason": "fold_start_warmup_only",
+        "fills": [
+          [
+            72000000,
+            "END"
+          ]
+        ]
+      },
+      {
+        "outcome_variant": "STOP",
+        "lag_ms": 1,
+        "opening_cutoff": 28800001,
+        "opening_release": 43200000,
+        "opening_reason": null,
+        "fills": [
+          [
+            43200000,
+            "STOP"
+          ]
+        ]
+      }
+    ],
+    "funding_price": [
+      {
+        "factor": 1.0,
+        "price_basis": "SETTLEMENT_MARK",
+        "fixed_net": 18.34004,
+        "sized_trade": {
+          "symbol": "A",
+          "direction": "LONG",
+          "entry_time_ms": 14400000,
+          "exit_time_ms": 86400000,
+          "entry_price": 100.1,
+          "exit_price": 109.89,
+          "quantity": 19.607843137254925,
+          "gross_pnl": 191.96078431372584,
+          "fees": 8.234901960784324,
+          "funding": 4.3137254901960835,
+          "net_pnl": 179.41215686274543,
+          "risk_amount": 100.0,
+          "r_multiple": 1.7941215686274543,
+          "bars_held": 5,
+          "exit_reason": "END",
+          "rationale": "",
+          "liquidation_source": "mark",
+          "trigger_source": "trade",
+          "trigger_kind": "bar_close",
+          "trigger_price": 110.0,
+          "execution_reference": 110.0,
+          "execution_convention": "trade_close",
+          "exit_boundary_ms": 86400000,
+          "exit_interval_start_ms": null,
+          "exit_interval_end_ms": null,
+          "competing_exits": [],
+          "confirming_mark_extreme": null,
+          "mark_to_trade_delta": null,
+          "mark_to_trade_bps": null,
+          "proxy_price_pnl": null,
+          "positive_proxy_price_pnl": null,
+          "positive_simulated_liquidation_net": null,
+          "stress_price": null,
+          "stress_price_only_net": null,
+          "stress_cost_only_net": null,
+          "stress_joint_net": null
+        },
+        "price_counts": {
+          "SETTLEMENT_MARK": 3,
+          "ESTIMATED_BAR_CLOSE": 0
+        },
+        "price_amounts": {
+          "SETTLEMENT_MARK": 4.3137254901960835,
+          "ESTIMATED_BAR_CLOSE": 0.0
+        }
+      },
+      {
+        "factor": 1.0,
+        "price_basis": "ESTIMATED_BAR_CLOSE",
+        "fixed_net": 18.34004,
+        "sized_trade": {
+          "symbol": "A",
+          "direction": "LONG",
+          "entry_time_ms": 14400000,
+          "exit_time_ms": 86400000,
+          "entry_price": 100.1,
+          "exit_price": 109.89,
+          "quantity": 19.607843137254925,
+          "gross_pnl": 191.96078431372584,
+          "fees": 8.234901960784324,
+          "funding": 3.921568627450985,
+          "net_pnl": 179.80431372549052,
+          "risk_amount": 100.0,
+          "r_multiple": 1.798043137254905,
+          "bars_held": 5,
+          "exit_reason": "END",
+          "rationale": "",
+          "liquidation_source": "mark",
+          "trigger_source": "trade",
+          "trigger_kind": "bar_close",
+          "trigger_price": 110.0,
+          "execution_reference": 110.0,
+          "execution_convention": "trade_close",
+          "exit_boundary_ms": 86400000,
+          "exit_interval_start_ms": null,
+          "exit_interval_end_ms": null,
+          "competing_exits": [],
+          "confirming_mark_extreme": null,
+          "mark_to_trade_delta": null,
+          "mark_to_trade_bps": null,
+          "proxy_price_pnl": null,
+          "positive_proxy_price_pnl": null,
+          "positive_simulated_liquidation_net": null,
+          "stress_price": null,
+          "stress_price_only_net": null,
+          "stress_cost_only_net": null,
+          "stress_joint_net": null
+        },
+        "price_counts": {
+          "SETTLEMENT_MARK": 2,
+          "ESTIMATED_BAR_CLOSE": 1
+        },
+        "price_amounts": {
+          "SETTLEMENT_MARK": 0.0,
+          "ESTIMATED_BAR_CLOSE": 3.921568627450985
+        }
+      },
+      {
+        "factor": 1.5,
+        "price_basis": "SETTLEMENT_MARK",
+        "fixed_net": 17.71009,
+        "sized_trade": {
+          "symbol": "A",
+          "direction": "LONG",
+          "entry_time_ms": 14400000,
+          "exit_time_ms": 86400000,
+          "entry_price": 100.15,
+          "exit_price": 109.83500000000001,
+          "quantity": 19.417475728155317,
+          "gross_pnl": 188.0582524271843,
+          "fees": 12.232135922330084,
+          "funding": 4.27184466019417,
+          "net_pnl": 171.55427184466004,
+          "risk_amount": 100.0,
+          "r_multiple": 1.7155427184466003,
+          "bars_held": 5,
+          "exit_reason": "END",
+          "rationale": "",
+          "liquidation_source": "mark",
+          "trigger_source": "trade",
+          "trigger_kind": "bar_close",
+          "trigger_price": 110.0,
+          "execution_reference": 110.0,
+          "execution_convention": "trade_close",
+          "exit_boundary_ms": 86400000,
+          "exit_interval_start_ms": null,
+          "exit_interval_end_ms": null,
+          "competing_exits": [],
+          "confirming_mark_extreme": null,
+          "mark_to_trade_delta": null,
+          "mark_to_trade_bps": null,
+          "proxy_price_pnl": null,
+          "positive_proxy_price_pnl": null,
+          "positive_simulated_liquidation_net": null,
+          "stress_price": null,
+          "stress_price_only_net": null,
+          "stress_cost_only_net": null,
+          "stress_joint_net": null
+        },
+        "price_counts": {
+          "SETTLEMENT_MARK": 3,
+          "ESTIMATED_BAR_CLOSE": 0
+        },
+        "price_amounts": {
+          "SETTLEMENT_MARK": 4.27184466019417,
+          "ESTIMATED_BAR_CLOSE": 0.0
+        }
+      },
+      {
+        "factor": 1.5,
+        "price_basis": "ESTIMATED_BAR_CLOSE",
+        "fixed_net": 17.71009,
+        "sized_trade": {
+          "symbol": "A",
+          "direction": "LONG",
+          "entry_time_ms": 14400000,
+          "exit_time_ms": 86400000,
+          "entry_price": 100.15,
+          "exit_price": 109.83500000000001,
+          "quantity": 19.417475728155317,
+          "gross_pnl": 188.0582524271843,
+          "fees": 12.232135922330084,
+          "funding": 3.8834951456310636,
+          "net_pnl": 171.94262135922315,
+          "risk_amount": 100.0,
+          "r_multiple": 1.7194262135922316,
+          "bars_held": 5,
+          "exit_reason": "END",
+          "rationale": "",
+          "liquidation_source": "mark",
+          "trigger_source": "trade",
+          "trigger_kind": "bar_close",
+          "trigger_price": 110.0,
+          "execution_reference": 110.0,
+          "execution_convention": "trade_close",
+          "exit_boundary_ms": 86400000,
+          "exit_interval_start_ms": null,
+          "exit_interval_end_ms": null,
+          "competing_exits": [],
+          "confirming_mark_extreme": null,
+          "mark_to_trade_delta": null,
+          "mark_to_trade_bps": null,
+          "proxy_price_pnl": null,
+          "positive_proxy_price_pnl": null,
+          "positive_simulated_liquidation_net": null,
+          "stress_price": null,
+          "stress_price_only_net": null,
+          "stress_cost_only_net": null,
+          "stress_joint_net": null
+        },
+        "price_counts": {
+          "SETTLEMENT_MARK": 2,
+          "ESTIMATED_BAR_CLOSE": 1
+        },
+        "price_amounts": {
+          "SETTLEMENT_MARK": 0.0,
+          "ESTIMATED_BAR_CLOSE": 3.8834951456310636
+        }
+      }
+    ]
+  },
+  "recursive_ema": [
+    {
+      "lag_ms": 0,
+      "warmup_bars": 35,
+      "fold_intents": [
+        12,
+        16,
+        15
+      ],
+      "financial_arms": 36,
+      "ema_trades": 36,
+      "repaired_gap_close_ms": 1382400000
+    },
+    {
+      "lag_ms": 1,
+      "warmup_bars": 35,
+      "fold_intents": [
+        12,
+        15,
+        15
+      ],
+      "financial_arms": 36,
+      "ema_trades": 36,
+      "repaired_gap_close_ms": 1382400000
+    }
+  ],
+  "registered_scope_denials": {
+    "actual_coordinator": {
+      "expired": {
+        "plan": "scope_denied",
+        "snapshot": "scope_denied",
+        "run-development": "scope_denied",
+        "verify": "scope_denied"
+      },
+      "revoked": {
+        "plan": "scope_denied",
+        "snapshot": "scope_denied",
+        "run-development": "scope_denied",
+        "verify": "scope_denied"
+      },
+      "substituted": {
+        "plan": "scope_denied",
+        "snapshot": "scope_denied",
+        "run-development": "scope_denied",
+        "verify": "scope_denied"
+      },
+      "protected": {
+        "plan": "protected_overlap",
+        "snapshot": "protected_overlap",
+        "run-development": "protected_overlap",
+        "verify": "protected_overlap"
+      }
+    },
+    "payload_calls": 0,
+    "real_inputs": 0,
+    "substituted_snapshot_case": "unknown_grant_id"
+  },
+  "coverage_reconciliation": {
+    "database": "daevai_p1d_coverage_probe",
+    "old": {
+      "acquisition_id": "0ace84ad33ff4e75b2921ee8589511b7",
+      "content_id": "69343b89985f34099c432ede164ecff49df0f235755d84693ebd57bc913b6264",
+      "manifest_sha256": "e2c7baa3557324f52e6eb9f8c750f667b436768fce3acd707739e50ab45f893b"
+    },
+    "repaired": {
+      "acquisition_id": "f971a415aba4466da75c4b9cc9a0bd27",
+      "content_id": "84a1d31b1e385f3cf50e98a2652d2a2f1402f7595a9ddbd22fc68166682fa8a2",
+      "manifest_sha256": "7a60cbc419e4465e25f27090a684deffc38157d16b3d85df355d1070b0a082fb"
+    },
+    "reordered": {
+      "acquisition_id": "23580fc616af4b598245fb4ae7b8bcbf",
+      "content_id": "84a1d31b1e385f3cf50e98a2652d2a2f1402f7595a9ddbd22fc68166682fa8a2",
+      "manifest_sha256": "d704a6d2dc9667dbced44dec2429a692128a3dd4c1a3f0ab4d1596921a2b61e1"
+    },
+    "old_coverage": {
+      "expected": 4,
+      "intervals": [
+        {
+          "count": 1,
+          "end_ms": 14400000,
+          "proof": "7f7476604b7c5d6d68f0739e847fd263a926e1e20851c346d1a87d0d79372ae4",
+          "start_ms": 0,
+          "state": "verified_complete"
+        },
+        {
+          "count": 1,
+          "end_ms": 28800000,
+          "proof": "",
+          "start_ms": 14400000,
+          "state": "missing"
+        },
+        {
+          "count": 1,
+          "end_ms": 43200000,
+          "proof": "e8fee0d0a3c6f0f182f33cb504617c9b2e2e751f61916144d12b41e198f29079",
+          "start_ms": 28800000,
+          "state": "unknown_quality"
+        },
+        {
+          "count": 1,
+          "end_ms": 57600000,
+          "proof": "708c2d70ecf65852e3601e3d1369782397c25ba8d02fb35e3c12e40f5742a942",
+          "start_ms": 43200000,
+          "state": "verified_complete"
+        }
+      ],
+      "market": "AAA",
+      "totals": {
+        "missing": 1,
+        "unknown_quality": 1,
+        "verified_complete": 2
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "new_coverage": {
+      "expected": 4,
+      "intervals": [
+        {
+          "count": 2,
+          "end_ms": 28800000,
+          "proof": "e55b40c8ffebc94abefbe35fdbd8c1f2c1b29347ac6f6e0821f4b647421bf010",
+          "start_ms": 0,
+          "state": "verified_complete"
+        },
+        {
+          "count": 1,
+          "end_ms": 43200000,
+          "proof": "e8fee0d0a3c6f0f182f33cb504617c9b2e2e751f61916144d12b41e198f29079",
+          "start_ms": 28800000,
+          "state": "unknown_quality"
+        },
+        {
+          "count": 1,
+          "end_ms": 57600000,
+          "proof": "708c2d70ecf65852e3601e3d1369782397c25ba8d02fb35e3c12e40f5742a942",
+          "start_ms": 43200000,
+          "state": "verified_complete"
+        }
+      ],
+      "market": "AAA",
+      "totals": {
+        "unknown_quality": 1,
+        "verified_complete": 3
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "unknown_lifetime": {
+      "expected": null,
+      "intervals": [
+        {
+          "count": 4,
+          "end_ms": 57600000,
+          "proof": "4940ab502e5b399c14030eaa73b2c2730574502149e45c3f30877aef68c1b20a",
+          "start_ms": 0,
+          "state": "unknown_boundary"
+        }
+      ],
+      "market": "BBB",
+      "totals": {
+        "unknown_boundary": 4
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "incomplete": {
+      "expected": 4,
+      "intervals": [
+        {
+          "count": 2,
+          "end_ms": 28800000,
+          "proof": "",
+          "start_ms": 0,
+          "state": "missing"
+        },
+        {
+          "count": 1,
+          "end_ms": 43200000,
+          "proof": "9bc95b55780e557644af9e6c2d57f2143830165b5903f939f9768bd8c22f31bb",
+          "start_ms": 28800000,
+          "state": "incomplete"
+        },
+        {
+          "count": 1,
+          "end_ms": 57600000,
+          "proof": "",
+          "start_ms": 43200000,
+          "state": "missing"
+        }
+      ],
+      "market": "CCC",
+      "totals": {
+        "incomplete": 1,
+        "missing": 3
+      },
+      "window": {
+        "event": {
+          "end": 57600000,
+          "start": 0
+        },
+        "evidence": {
+          "end": 115200000,
+          "start": 0
+        },
+        "family": "trade"
+      }
+    },
+    "funding": {
+      "estimated_price": 1,
+      "regular": 2,
+      "reported_price": 1
+    },
+    "original_coverage_sha256": "0a8d37258f9d8571ed74eebcbde833f3ecd080d4072f5d6456bf7c852e7371c6",
+    "old_rows_by_family": {
+      "funding": 2,
+      "labels": 1,
+      "lifetime": 2,
+      "mark": 4,
+      "metadata": 1,
+      "quality": 1,
+      "trade": 5
+    },
+    "new_rows_by_family": {
+      "funding": 2,
+      "labels": 1,
+      "lifetime": 2,
+      "mark": 4,
+      "metadata": 1,
+      "quality": 1,
+      "trade": 6
+    }
+  },
+  "restricted_coordinator": {
+    "exit": 0,
+    "principal": "restricted low-integrity process",
+    "blockedPaths": [
+      "vault/synthetic-raw.txt",
+      "vault-link/synthetic-raw.txt",
+      "synthetic-alias.txt"
+    ],
+    "coordinator": {
+      "release": "RECORDED",
+      "files": [
+        "decision.json",
+        "run-manifest.json"
+      ],
+      "registered_policy_write": "denied",
+      "projected_report_verified": true,
+      "consumed_retry": "denied_before_source",
+      "bound_cli": true,
+      "shadow_registry": "denied_before_access",
+      "changed_scope_pin": "denied_before_access",
+      "incorrect_database": "denied_before_access",
+      "wrong_tcp_endpoint": "denied_before_access",
+      "unix_socket": "denied_before_access",
+      "invalid_source_revision": "denied_before_access",
+      "concurrent_workers": 2,
+      "registered_releases": 1,
+      "losing_worker": "replay_worker_busy",
+      "official_seeds": 0,
+      "real_protected_inputs": 0,
+      "restricted_database": "enrolled_read_and_other_relation_denied"
+    }
+  },
+  "baseline_failures": {
+    "p1d-nopush-journal-red.log": "F                                                                        [100%]\n================================== FAILURES ===================================\n________________ test_report_release_requires_prepared_journal ________________\n\ntmp_path = WindowsPath('C:/Users/LENOVO/AppData/Local/Temp/pytest-of-LENOVO/pytest-202/test_report_release_requires_p0')\n\n    def test_report_release_requires_prepared_journal(tmp_path: Path) -> None:\n        registry = Registry(tmp_path / \"registry.sqlite\")\n        registry.register(registration())\n>       with pytest.raises(ResearchError, match=\"report_integrity\"):\nE       Failed: DID NOT RAISE ResearchError\n\ntests\\test_p1d_registry.py:46: Failed\n=========================== short test summary info ===========================\nFAILED tests/test_p1d_registry.py::test_report_release_requires_prepared_journal\n1 failed, 4 deselected in 0.75s\n",
+    "p1d-nopush-pending-red2.log": "F                                                                        [100%]\n================================== FAILURES ===================================\n______ test_pending_funding_respects_closed_data_and_immutable_coverage _______\n\ntmp_path = WindowsPath('C:/Users/LENOVO/.codex/visualizations/2026/12/13/01a26fdb-6a6e-7e01-94e0-094b452cb5ab/p1d-nopush-pending-red2/test_pending_funding_respects_0')\n\n    @pytest.mark.asyncio\n    async def test_pending_funding_respects_closed_data_and_immutable_coverage(tmp_path: Path) -> None:\n        identity = SourceIdentity(name=\"clock-fixture\", venue=\"synthetic\", network=\"testnet\", retained_root=\"clocks\")\n        windows = (\n            ReadWindow(family=\"lifetime\", event=span(0, 1), evidence=span(0, 39)),\n            ReadWindow(family=\"trade\", event=span(0, 35), evidence=span(0, 39)),\n            ReadWindow(family=\"mark\", event=span(0, 35), evidence=span(0, 39)),\n            ReadWindow(family=\"funding\", event=span(0, 38), evidence=span(0, 39)),\n        )\n        original_grant = ScopeGrant(\n            grant_id=\"original\", requester=\"fixture-owner\", purpose=\"synthetic\", source=identity,\n            operations=(\"snapshot\",), markets=(\"AAA\", \"BBB\"), evaluation=span(0, 35), windows=windows,\n            development_end_ms=39 * W, closed_through_ms=35 * W, valid_until_ms=50 * W,\n        )\n        advance = original_grant.model_copy(update={\"grant_id\": \"advanced\", \"closed_through_ms\": 37 * W})\n        policy = [ActivePolicy(requester=advance.requester, grants=(original_grant, advance), protected=())]\n        rows = [row for row in await source_rows(original_grant, damage=False)\n                if not (row.family == \"funding\" and row.kind == \"regular\" and row.event_ms == 35 * W)]\n        for market in original_grant.markets:\n            rows.append(SourceRow(\"funding\", market, 36 * W, \"schedule\", \"expected\", 35 * W, 35 * W, 35 * W,\n                                  \"proved-schedule\", (None, None, None, \"proved_schedule\", 37 * W, 35 * W, None, None)))\n        provider = FixtureSource(identity, tuple(sorted(rows, key=SourceRow.sort_prefix)))\n        registry = Registry(tmp_path / \"registry.sqlite\", clock=lambda: 39 * W)\n        coordinator = Coordinator(registry, tmp_path, \"clocks\", lambda: policy[0],\n                                  quota_bytes=1 << 27, clock=lambda: 39 * W, sources={identity: provider})\n        first = await coordinator.snapshot(original_grant.grant_id, tmp_path / \"initial\")\n        original_audit = (tmp_path / \"initial\" / first.acquisition_id / \"coverage.json\").read_bytes()\n        advanced = await coordinator.snapshot(advance.grant_id, tmp_path / \"later\")\n        assert first.content_id != advanced.content_id and provider.opens == 2\n        for current, reference, state in ((original_grant, first, \"pending_settlement\"),\n                                           (advance, advanced, \"missing_exact_rate\")):\n            reader = current.model_copy(update={\"grant_id\": f\"read-{current.grant_id}\", \"snapshots\": (reference,),\n                                                \"operations\": (\"run-development\",)})\n            policy[0] = ActivePolicy(requester=advance.requester, grants=(original_grant, advance, reader), protected=())\n            lease = coordinator._lease(reader, \"run-development\", reference)\n            actual = json.loads(canonical_json(coordinator.store.audit(lease, reference)))[\"coverage\"][\"funding_inventory\"]\n            with coordinator.store.open_snapshot(lease, reference) as snapshot:\n                assert snapshot.manifest.closed_through_ms == current.closed_through_ms\n                assert actual == snapshot.coverage()[\"funding_inventory\"]\n            for entry in actual:\n                by_due = {item[\"due_ms\"]: item for item in entry[\"due_records\"]}\n                assert by_due[35 * W][\"state\"] == \"missing_exact_rate\"\n>               assert by_due[36 * W][\"state\"] == state\nE               AssertionError: assert 'missing_exact_rate' == 'pending_settlement'\nE                 \nE                 - pending_settlement\nE                 + missing_exact_rate\n\ntests\\test_p1d_coverage.py:129: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_p1d_coverage.py::test_pending_funding_respects_closed_data_and_immutable_coverage\n1 failed, 2 deselected in 2.88s\n",
+    "p1d-nopush-recursive-ema-red.log": "Traceback (most recent call last):\n  File \"<frozen runpy>\", line 198, in _run_module_as_main\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\docs\\engineering\\evidence\\p1d_nopush_recursive_ema.py\", line 182, in <module>\n    output.append(asyncio.run(run(case, lag)))\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\asyncio\\runners.py\", line 190, in run\n    return runner.run(main)\n           ^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\asyncio\\runners.py\", line 118, in run\n    return self._loop.run_until_complete(task)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\asyncio\\base_events.py\", line 654, in run_until_complete\n    return future.result()\n           ^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\docs\\engineering\\evidence\\p1d_nopush_recursive_ema.py\", line 154, in run\n    result = coord.run_development(\"recursive\", \"compute\", stored.acquisition_id, folder)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\runner.py\", line 564, in run_development\n    return self._run_development(record, trial, lease, reference, plan, spec, out)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\runner.py\", line 576, in _run_development\n    outputs = _study_outputs(snapshot, plan, spec, private, power=power, controls=self._controls(spec))\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\runner.py\", line 827, in _study_outputs\n    return _run_study(snapshot, plan, design, private, power=power, controls=controls, freeze=freeze)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\runner.py\", line 921, in _run_study\n    fitted = _fit_registered(design.candidate, snapshot, plan, fold, membership, profile, design, private)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\runner.py\", line 817, in _fit_registered\n    training = phase_fit(fold.train, \"train\")\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\runner.py\", line 815, in phase_fit\n    return fit_phase(stream, labels, span)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\study_fit.py\", line 59, in fit_phase\n    for index, decision in enumerate(seals):\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\replay.py\", line 105, in snapshot_decisions\n    yield from seal_decisions(scope, request, inputs, profile, parameters,\n  File \"<workspace-user>\\.codex\\visualizations\\2026\\12\\13\\01a26fdb-6a6e-7e01-94e0-094b452cb5ab\\p1d-nopush-checkpoint\\research\\replay.py\", line 77, in seal_decisions\n    raise ResearchError(error.reason) from None\nresearch.contracts.ResearchError: unauthorized_read_window\n"
+  },
+  "focused_postgres_canonical_order": ".                                                                        [100%]\n1 passed, 5 deselected in 3.22s\n",
+  "focused_funding_window": ".                                                                        [100%]\n1 passed, 14 deselected in 0.96s\n",
+  "independent_postgres_baseline": {
+    "application": "8a27ce7ce48cdd85a5dda7acfba5f59e19264958",
+    "database": "disposable loopback PostgreSQL SCRAM",
+    "real_data": 0,
+    "official_seeds": 0,
+    "cases": [
+      {
+        "case": "observed_decimal_width",
+        "insertion_order": "forward",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",10,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",10,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      },
+      {
+        "case": "observed_decimal_width",
+        "insertion_order": "reverse",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",10,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",10,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      },
+      {
+        "case": "received_decimal_width",
+        "insertion_order": "forward",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",2,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",2,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",2,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",2,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      },
+      {
+        "case": "received_decimal_width",
+        "insertion_order": "reverse",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",2,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",2,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",2,10,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",2,9,28800000,\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      },
+      {
+        "case": "escaped_availability_ref",
+        "insertion_order": "forward",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"\\\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"0clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"0clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"\\\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      },
+      {
+        "case": "escaped_availability_ref",
+        "insertion_order": "reverse",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"\\\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"0clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"0clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",9,9,28800000,\"\\\"clock\",\"synthetic\",\"generation-a\",\"enrolled\",null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      },
+      {
+        "case": "jsonb_expanded_number",
+        "insertion_order": "forward",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,1e-07,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,0.9,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,0.9,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,1e-07,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      },
+      {
+        "case": "jsonb_expanded_number",
+        "insertion_order": "reverse",
+        "postgres_order": [
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,1e-07,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,0.9,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}"
+        ],
+        "required_canonical_order": [
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,0.9,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}",
+          "{\"v\":[0,0,0,\"same-identity\",14400000,14400000,28800000,\"clock\",100,103,99,101,1e-07,200,null,null,1,\"COMPLETE\",1,1,\"synthetic\",false,null,null]}"
+        ],
+        "outcome": "source_order",
+        "manifest_released": false
+      }
+    ]
+  },
+  "independent_recursive_ema": {
+    "commit": "9c5cf536d32827078aa68284b1171bf18bf6d467",
+    "archive_sha256": "bf4d5b1c34791108f56fd4a595f0444a29786321d759d18d646a5eb2c10cde1f",
+    "evidence_module_sha256": "12896bee43b3ccb3ee87bfeb2969df0681d2800fb9a0a9caeef5c5b9dae721e3",
+    "independent_oracle_sha256": "3171028e98cec89e3b6bce142dbce943d90247553ddbc63479d6a1eca9bdcf8c",
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "returncode": 0,
+    "fixture": [
+      {
+        "lag_ms": 0,
+        "warmup_bars": 35,
+        "fold_intents": [
+          12,
+          16,
+          15
+        ],
+        "financial_arms": 36,
+        "ema_trades": 36,
+        "repaired_gap_close_ms": 1382400000
+      },
+      {
+        "lag_ms": 1,
+        "warmup_bars": 35,
+        "fold_intents": [
+          12,
+          15,
+          15
+        ],
+        "financial_arms": 36,
+        "ema_trades": 36,
+        "repaired_gap_close_ms": 1382400000
+      }
+    ],
+    "independent_rational_oracle": [
+      {
+        "lag_ms": 0,
+        "signals": 43,
+        "cohorts": [
+          {
+            "fold": "a",
+            "paired_decision_rows": 196,
+            "decision_gap_cutoffs_ms": [
+              1382400000
+            ],
+            "bbb_first_after_gap_open_and_warm_count": [
+              128,
+              33
+            ]
+          },
+          {
+            "fold": "b",
+            "paired_decision_rows": 196,
+            "decision_gap_cutoffs_ms": [],
+            "bbb_first_after_gap_open_and_warm_count": null
+          },
+          {
+            "fold": "c",
+            "paired_decision_rows": 196,
+            "decision_gap_cutoffs_ms": [],
+            "bbb_first_after_gap_open_and_warm_count": null
+          }
+        ],
+        "original_fixture": {
+          "lag_ms": 0,
+          "warmup_bars": 35,
+          "fold_intents": [
+            12,
+            16,
+            15
+          ],
+          "financial_arms": 36,
+          "ema_trades": 36,
+          "repaired_gap_close_ms": 1382400000
+        },
+        "ema_exit_reasons": {
+          "EXPIRED": 18,
+          "END": 18
+        },
+        "all_portfolios_selected_both_markets": true
+      },
+      {
+        "lag_ms": 1,
+        "signals": 42,
+        "cohorts": [
+          {
+            "fold": "a",
+            "paired_decision_rows": 196,
+            "decision_gap_cutoffs_ms": [
+              1382400001
+            ],
+            "bbb_first_after_gap_open_and_warm_count": [
+              128,
+              33
+            ]
+          },
+          {
+            "fold": "b",
+            "paired_decision_rows": 196,
+            "decision_gap_cutoffs_ms": [],
+            "bbb_first_after_gap_open_and_warm_count": null
+          },
+          {
+            "fold": "c",
+            "paired_decision_rows": 196,
+            "decision_gap_cutoffs_ms": [],
+            "bbb_first_after_gap_open_and_warm_count": null
+          }
+        ],
+        "original_fixture": {
+          "lag_ms": 1,
+          "warmup_bars": 35,
+          "fold_intents": [
+            12,
+            15,
+            15
+          ],
+          "financial_arms": 36,
+          "ema_trades": 36,
+          "repaired_gap_close_ms": 1382400000
+        },
+        "ema_exit_reasons": {
+          "EXPIRED": 18,
+          "END": 18
+        },
+        "all_portfolios_selected_both_markets": true
+      }
+    ]
+  },
+  "independent_recursive_ema_red": {
+    "commit": "f9eed6c8576eaa5249ec218306f0ce6148992440",
+    "archive_sha256": "c17c23a56cc2beec26445282bc01bacd133157750df706599d1f40a384689d44",
+    "evidence_module_sha256": "12896bee43b3ccb3ee87bfeb2969df0681d2800fb9a0a9caeef5c5b9dae721e3",
+    "returncode": 1,
+    "error": "unauthorized_read_window",
+    "traceback": "Traceback (most recent call last):\n  File \"<frozen runpy>\", line 198, in _run_module_as_main\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"<pre-fix-archive>\\docs\\engineering\\evidence\\p1d_nopush_recursive_ema.py\", line 187, in <module>\n    output.append(asyncio.run(run(case, lag)))\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\LENOVO\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\asyncio\\runners.py\", line 190, in run\n    return runner.run(main)\n           ^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\LENOVO\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\asyncio\\runners.py\", line 118, in run\n    return self._loop.run_until_complete(task)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\LENOVO\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\asyncio\\base_events.py\", line 654, in run_until_complete\n    return future.result()\n           ^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\docs\\engineering\\evidence\\p1d_nopush_recursive_ema.py\", line 158, in run\n    result = coord.run_development(\"recursive\", \"compute\", stored.acquisition_id, folder)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\research\\runner.py\", line 564, in run_development\n    return self._run_development(record, trial, lease, reference, plan, spec, out)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\research\\runner.py\", line 576, in _run_development\n    outputs = _study_outputs(snapshot, plan, spec, private, power=power, controls=self._controls(spec))\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\research\\runner.py\", line 827, in _study_outputs\n    return _run_study(snapshot, plan, design, private, power=power, controls=controls, freeze=freeze)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\research\\runner.py\", line 921, in _run_study\n    fitted = _fit_registered(design.candidate, snapshot, plan, fold, membership, profile, design, private)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\research\\runner.py\", line 817, in _fit_registered\n    training = phase_fit(fold.train, \"train\")\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\research\\runner.py\", line 815, in phase_fit\n    return fit_phase(stream, labels, span)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pre-fix-archive>\\research\\study_fit.py\", line 59, in fit_phase\n    for index, decision in enumerate(seals):\n  File \"<pre-fix-archive>\\research\\replay.py\", line 105, in snapshot_decisions\n    yield from seal_decisions(scope, request, inputs, profile, parameters,\n  File \"<pre-fix-archive>\\research\\replay.py\", line 77, in seal_decisions\n    raise ResearchError(error.reason) from None\nresearch.contracts.ResearchError: unauthorized_read_window\n"
+  },
+  "independent_recursive_ema_tests": ".....                                                                    [100%]\n5 passed in 4.24s\n",
+  "native_symbolic_link_permission": {
+    "available": false,
+    "winerror": 1314
+  }
+}

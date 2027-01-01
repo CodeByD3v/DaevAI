@@ -1,0 +1,362 @@
+{
+  "baseline": {
+    "revision": "4408e03f98400d8c80609277ceb92413e937333e",
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "standalone_inference_seconds": [
+      3.3439999999973224,
+      3.0160000000032596,
+      2.985000000000582
+    ],
+    "standalone_inference_compute_seconds": [
+      1.5409310999966692,
+      1.4884151000005659,
+      1.4800998999999138
+    ],
+    "standalone_inference_sha256": [
+      "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+      "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+      "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2"
+    ],
+    "pilot_engineering_seed": 20261229,
+    "pilot_total_seconds": [
+      19.73399999999674,
+      19.546000000002095,
+      19.515999999988708
+    ],
+    "pilot_inference_seconds": [
+      12.347833100022399,
+      12.358727800019551,
+      12.037478400001419
+    ],
+    "pilot_terminal_seconds": [
+      2.0544402999948943,
+      1.946004900004482,
+      2.1264643000031356
+    ],
+    "pilot_registry_bytes": [
+      3072000,
+      5828608,
+      8593408
+    ],
+    "pilot_usage": [
+      {
+        "artifact_bytes": 2744516,
+        "elapsed_ms": 17671,
+        "engine_calls": 162,
+        "fit_calls": 3,
+        "inference_calls": 9,
+        "peak_rss_bytes": 84676608
+      },
+      {
+        "artifact_bytes": 2744516,
+        "elapsed_ms": 17625,
+        "engine_calls": 162,
+        "fit_calls": 3,
+        "inference_calls": 9,
+        "peak_rss_bytes": 84815872
+      },
+      {
+        "artifact_bytes": 2744516,
+        "elapsed_ms": 17453,
+        "engine_calls": 162,
+        "fit_calls": 3,
+        "inference_calls": 9,
+        "peak_rss_bytes": 85536768
+      }
+    ],
+    "pilot_supervisor_peaks": {
+      "peak_rss_bytes": [
+        97366016,
+        98934784,
+        101306368
+      ],
+      "peak_tree_commit_bytes": [
+        70467584,
+        72318976,
+        73904128
+      ],
+      "peak_registry_bytes": [
+        3072000,
+        5828608,
+        8593408
+      ],
+      "peak_journal_bytes": [
+        16928,
+        16928,
+        29240
+      ],
+      "peak_scratch_bytes": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "optimized": {
+    "revision": "5e5cdeabbcd7a6fcff9d9b4d2f4a64b87bb3e9fd",
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "standalone_inference_seconds": [
+      2.7659999999887077,
+      2.7180000000080327,
+      2.625
+    ],
+    "standalone_inference_compute_seconds": [
+      0.906091099997866,
+      0.9954816999961622,
+      0.9414598000003025
+    ],
+    "standalone_inference_sha256": [
+      "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+      "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+      "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2"
+    ],
+    "pilot_engineering_seed": 20261229,
+    "pilot_total_seconds": [
+      15.171999999991385,
+      15.531000000002678,
+      15.35899999999674
+    ],
+    "pilot_inference_seconds": [
+      7.483150200016098,
+      7.763323000006494,
+      7.633853099992848
+    ],
+    "pilot_terminal_seconds": [
+      2.0831910999986576,
+      2.298865000004298,
+      2.0025224999990314
+    ],
+    "pilot_registry_bytes": [
+      3072000,
+      5828608,
+      8593408
+    ],
+    "pilot_usage": [
+      {
+        "artifact_bytes": 2744516,
+        "elapsed_ms": 12937,
+        "engine_calls": 162,
+        "fit_calls": 3,
+        "inference_calls": 9,
+        "peak_rss_bytes": 84250624
+      },
+      {
+        "artifact_bytes": 2744516,
+        "elapsed_ms": 13360,
+        "engine_calls": 162,
+        "fit_calls": 3,
+        "inference_calls": 9,
+        "peak_rss_bytes": 83955712
+      },
+      {
+        "artifact_bytes": 2744516,
+        "elapsed_ms": 13031,
+        "engine_calls": 162,
+        "fit_calls": 3,
+        "inference_calls": 9,
+        "peak_rss_bytes": 83660800
+      }
+    ],
+    "pilot_supervisor_peaks": {
+      "peak_rss_bytes": [
+        96940032,
+        97386496,
+        101068800
+      ],
+      "peak_tree_commit_bytes": [
+        69922816,
+        69828608,
+        73912320
+      ],
+      "peak_registry_bytes": [
+        3072000,
+        5828608,
+        8593408
+      ],
+      "peak_journal_bytes": [
+        41552,
+        29240,
+        41552
+      ],
+      "peak_scratch_bytes": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "speedup": {
+    "standalone_inference_seconds": 1.1096394407631884,
+    "standalone_inference_compute_seconds": 1.580965113964598,
+    "pilot_inference_seconds": 1.6175099177679968,
+    "pilot_total_seconds": 1.272608893808597
+  },
+  "projected_600_times_slowest_pilot_seconds": 9318.600000001607,
+  "margin_under_14400_seconds": 5081.3999999983935,
+  "runtime_pin_changes": {
+    "commitments/[]/decisions_sha256": 27,
+    "dataset_sha256": 9,
+    "fold_plan/registration_sha256": 9,
+    "proof": 9,
+    "runtime_sha256": 9
+  },
+  "canonical_artifact_sha256": {
+    "baseline": {
+      "cash-base": "05deacbd1b16e35f26d5b77aabbf750c8735b4337322d86f2d47dd0c2ac83ba3",
+      "cash-stress": "b5b0da7e79e32499b17ca41f99873cd285290a894f3831dec38c1e74b13c2a7c",
+      "ema-base": "afa5c87157b4ef99cfe307d09391ffa5c769e4105c620bf7a46e401d85933d15",
+      "ema-stress": "0d9c16a38db9cacd1649426139af94cc7f068a3515ae83b3de8b79c7e28fc6e2",
+      "permuted-label": "91bb740465d4fac7a0a54f289a99b336a972fd0ac335d17b57b3cb33520a0daa",
+      "random-entry": "9808730765c2ea7ed4a761df76b856862c0b611b8d2dd3ae98353c266752f99b",
+      "synthetic-null": "36f8c276c5c5d752751233f69de3b49dc7e3587c5615f3d74b51528ef99ef6ee",
+      "take-all-base": "325854405307072a4cddc4090f3aa4e2c5b9520fab68384669bf417d4511193e",
+      "take-all-stress": "cf79a5ae42600042250ca080d5ce3b1ccced0595a743fce2c3f57df0b16fbf4d"
+    },
+    "optimized": {
+      "cash-base": "6e95b9103a18c6a16d88c6268e06cec2c8ea549699640dee9b99e3bffed9e8a6",
+      "cash-stress": "f0ac5c55ab366b1af2adaee9d6264c4c6f200e0d1cae4884ece20d68dbe7db8f",
+      "ema-base": "a73426f09968792ce8d69bb4216b0c48aa47540e01d5b180f097999d61e33807",
+      "ema-stress": "27f19e910a4088efe417681f35e6ae4f86aa61266f21f3b2289d6205c9e67532",
+      "permuted-label": "6f8f9da96d7c0812065bc046502bd5a1ff92f67346d5d1dd13d0451cec108792",
+      "random-entry": "50b4316cab262abf2156c73242a29c11c7742b1d5fffe7eb80c5afa408eecdcf",
+      "synthetic-null": "2fd3b8d6b71b94d9293520e33b60c0efdea5c133bd3e38dbb04522d150be3e93",
+      "take-all-base": "57c16b263556f5ad518eb63449dfafb50af49f8ad366fa8a85eec2908ebc8839",
+      "take-all-stress": "12375b1adf9572ee7e2ff16050d10431c1ce85434c0e34d2b4ab15bea64957f7"
+    }
+  },
+  "runs_per_revision": 3,
+  "index_sha256": {
+    "cash-base": [
+      "94e23605f5dbf3e5f98aaa706683659f6c70e22d7dcaad90c6c1ef33d6d43c36",
+      "55d0b4811e8ef428d1fda9c75b1ad370c2e67f6b1c499fd11de05dd1a2ce31be",
+      "6b17fa9925990c27d08fe8dffa3cd16a57c6a129c2efb368dcec4dea64a06222"
+    ],
+    "cash-stress": [
+      "3526ae9e3f43357306d202202d776d57d1e2e887305e634efef9b038226abc70",
+      "e3a35f7a23005a1fc08627601fc7d27d6d622991993beed88d7cc9df96fa99d2",
+      "383d4f61b349ba9230239fb4d7d663503c3775c9da473e8761efe5c706948c72"
+    ],
+    "ema-base": [
+      "f850bf954fab60cd836251b5cd803c3dde51b3e3ebc05472652c8c304c5b067c",
+      "f3a500f574638cbd56eb8ea799f49867149746f67c1efa371f695cd3b82f6ebe",
+      "5cb062c6765d02d4eaa5f2500291b6908e1b0ee09ba25af3a04dc1651412f858"
+    ],
+    "ema-stress": [
+      "92b1aa9833d61d9a7f8439d7d970314ab3ef53bcfb8f4729d1926d90afba0c88",
+      "1dd8ec5ab1b46fe10e9d9c461b4ce0758d0a188120e8f661114029b04937f738",
+      "35c5bd59a18e8849faf226cfc4a684c86282f280a3acc0c20ab99943fd8edce4"
+    ],
+    "permuted-label": [
+      "f4a0ef9ccff5b0f09fdb6d279dc5a909f3ffa0c13b0901095c7e6c705b1b93b6",
+      "0418157ed5eea1b8883e58473691a575444979a835833f032b00f9e808bfba31",
+      "402479b5ef69afc7752e3051e266ed0ba302e441ad280e314da6625d7fdcdf1e"
+    ],
+    "random-entry": [
+      "d654e099f7714cf9752484db2cd5de8b946e3aeaf2a03ef06ada8226cc82eaa2",
+      "c8ef36fb2bfd04afc0af7ca510c0f018ca7d143879d2deceba299f48fa8531f3",
+      "3102199a16aa43963f160f15250dfd8ddc06a6ad6653c6c661a3dc4d8f59074c"
+    ],
+    "synthetic-null": [
+      "70d3741c997c4938797036140ba6c76d60888c62d553a29c75238d4e7b72ca99",
+      "f905fc7999a2716eff9ec37990b2015d589449840e4c14491798fd64fc2d6e79",
+      "003e6c23578053ef4c043ab317fd21ff2f1da13a66c2904827cd8c316b23671e"
+    ],
+    "take-all-base": [
+      "e6e11f2680234cc78217e9a6824a915fdfbc87de0f78e7ba785d7974a26f624d",
+      "b9d87c6750627697be058fe0ed2181dcd98a0635d7dcdb0b125973feec6e932d",
+      "6f1e1dd2e6b0a748b30f12ab0a8f287915eacee56f6c11be92c4f706c82499a2"
+    ],
+    "take-all-stress": [
+      "870a479a921a906410f6dd71d1e84555ca091faacf11b96038ce036d5308851d",
+      "b4fa0eec0040a13d8359c03c4ae405687e44e3f1abd98f12c6c5658036142d03",
+      "d9e37cc00a8d745d580ee8619b9a03d738dfe673cc00daa4a0c1190e6d5dd881"
+    ]
+  },
+  "centered_distributions": [
+    {
+      "seed": 0,
+      "width": 1,
+      "length": 4,
+      "draws": 999,
+      "centered_sha256": "8619a68d0f4e33a34a80c1440bebd32b6c6450808531c97735614aebd139d40f",
+      "index_sha256": "d9785ad589c248d04f653d094f0c79ea5d5053a6a07454da5bc2fef60a3c3819",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 0,
+      "width": 1,
+      "length": 6,
+      "draws": 999,
+      "centered_sha256": "bc807643b443e81ad8b51cb2ba76ac9101884b9cbe92be28ac5ae6c80d8b6fa7",
+      "index_sha256": "784f912a5a481a72c7d7cbebbfb6cb86bd22e94ebba9eda2498670a604442ba5",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 0,
+      "width": 1,
+      "length": 8,
+      "draws": 999,
+      "centered_sha256": "73e31dfadf1f4f98dd122c9551ecd5c63e501639e4c760582c87e3f484f713fb",
+      "index_sha256": "8c51d009f780556714b61da3bebd2a8fb56112db898b6c8bb25642f2f6a70039",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 2417,
+      "width": 6,
+      "length": 4,
+      "draws": 4999,
+      "centered_sha256": "8badc1d3ccfab7172a4598f4ee8d539b8fcb63974fb346d7e2ffc98d89e5863c",
+      "index_sha256": "c72bf736fb1ceeded1c23f4dd35c08dda2a108e9e3d4507d20578f547914279f",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 2417,
+      "width": 6,
+      "length": 6,
+      "draws": 4999,
+      "centered_sha256": "70aaba6490c5dd51cbce28615ae3feeb4920439e7860a52d71d929c7eff88108",
+      "index_sha256": "ad0fb8f95a346798455b090a237c12fd68473e702622794932a11a014ef2bf83",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 2417,
+      "width": 6,
+      "length": 8,
+      "draws": 4999,
+      "centered_sha256": "3ab24dff7260168511d2e104dd1399ac81e3ddcada18f44fb536cebc9d025b99",
+      "index_sha256": "d3f7dd0a6013bc5b2b6d854004de59c424dd98b8a764812c3d7fff8233a0da7a",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 9223372036854775807,
+      "width": 48,
+      "length": 4,
+      "draws": 999,
+      "centered_sha256": "c747a0127299bae6676b7a2eecb39cd83aa4642805c44aada049661cefe43f1f",
+      "index_sha256": "4dc13899bb4a6f3066e676ee07586b9e6a6f7a95e5c62879964e4a974228543b",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 9223372036854775807,
+      "width": 48,
+      "length": 6,
+      "draws": 999,
+      "centered_sha256": "ccbf6ea1cb0e041ad7bf06c7b08fa036baaf4c5ae958270f1f26f516be5fdd7a",
+      "index_sha256": "407e66148adbaf8ab05d66fb0a8b18a6326337a832e360fbe6458a3e80ce4f5d",
+      "maximum_absolute_delta": 0.0
+    },
+    {
+      "seed": 9223372036854775807,
+      "width": 48,
+      "length": 8,
+      "draws": 999,
+      "centered_sha256": "097538a704d20537c7e1a2ac7a49f487ed5ebe2f5d7ce75ad8f2134d593a770b",
+      "index_sha256": "27115473935526d9a9b05046ebb0826bb05615b53fc81eb8d79a3b0aea3ccd1d",
+      "maximum_absolute_delta": 0.0
+    }
+  ],
+  "matched_inference_artifacts_across_revisions": 9,
+  "official_replications": 0
+}

@@ -1,0 +1,55 @@
+{
+  "io_faults": {
+    "shard_append": {
+      "states": [
+        "STARTED",
+        "ERROR"
+      ],
+      "partial_visible": false,
+      "replacement_new_id": true
+    },
+    "shard_flush": {
+      "states": [
+        "STARTED",
+        "ERROR"
+      ],
+      "partial_visible": false,
+      "replacement_new_id": true
+    },
+    "coverage_flush": {
+      "states": [
+        "STARTED",
+        "ERROR"
+      ],
+      "partial_visible": false,
+      "replacement_new_id": true
+    },
+    "manifest_flush": {
+      "states": [
+        "STARTED",
+        "ERROR"
+      ],
+      "partial_visible": false,
+      "replacement_new_id": true
+    }
+  },
+  "post_hash": {
+    "private_copy_close": 101,
+    "changed_close": 102,
+    "second_consumer": "snapshot_integrity"
+  },
+  "independent_grants": {
+    "same_content": true,
+    "independent_acquisitions": true,
+    "other_grant_recovery": "scope_denied"
+  },
+  "legacy_collision": {
+    "states": [
+      "STARTED",
+      "PREPARED",
+      "ERROR"
+    ],
+    "staged_bytes_preserved": true,
+    "unexplained_destination_preserved": true
+  }
+}

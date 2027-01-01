@@ -1,0 +1,54 @@
+{
+  "socket": "source_binding_mismatch",
+  "inputs": {
+    "original_content": "0528b442b58d5958808f33c623fc50616dbfa3b7cb8a42cc14f415355c19417a",
+    "individual_mutations": {
+      "trade": "53172fb89bdbbdd7a634706ee595b8d4823ed8dae14cc116872ea28113796b82",
+      "mark": "d6068150b1efc4d2ed6e36213c71a4447575a878404fe31a962ba3e60581d053",
+      "funding": "7da43ffb960c6fec470d497ac764f6e870c2c2b2f2ed6950bb4adefc9e34fe59",
+      "lifetime": "b465c21191bd6c83b8dce1951b1e0c31fa1ea823ad22516ccb1f2037b02c324b",
+      "quality": "fd5badd186490199d1165070b3c9056af13d331a74b17ff5970263d7c2f3a451",
+      "metadata": "6cf946b007f44d93e86b40bfb8a7cdd89b885fbe11d94939b2f5cac0f0360d82",
+      "labels": "546fab77880f96d18b39616d9fe56d66dccfc9c41407080ccc3a77bd78ee0b58",
+      "availability": "f1ace8c973a2ce474df9e6ef124fd8428a3fb70f42e00b4c7c998a786292bd98"
+    },
+    "corruption": {
+      "families": [
+        "funding",
+        "labels",
+        "lifetime",
+        "mark",
+        "metadata",
+        "quality",
+        "trade"
+      ],
+      "shard_failures_before_consumption": 28,
+      "descriptor_count": "denied",
+      "same_bytes_outside_symlink": "unavailable",
+      "original_reopened": true
+    }
+  },
+  "offline_replay": {
+    "hash_seeds": [
+      17,
+      999
+    ],
+    "runs": [
+      {
+        "semantic": "a3cc7aa02f5fbe2bc6e66f01bf5cec5fee6aea5e6c38ebbc1a978039ac81904b",
+        "operation": "682cc707b777a332a5d5567ccfd05990c7c55a25d7bf05d1377680d799a4f57c",
+        "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+        "inputs": "d7fb00e3275a268ca53a6777d169a058ea12f426aca219f432b407a8713cb0ff",
+        "artifacts": "a36df611ce0f99215314c6aeb58fc53cbaf884f3ae5047f96fc466d774f96c0b"
+      },
+      {
+        "semantic": "a3cc7aa02f5fbe2bc6e66f01bf5cec5fee6aea5e6c38ebbc1a978039ac81904b",
+        "operation": "5931677aec64a8fe93073cc386177ff2c8e071c123494f16a30b4d1ae7dd7367",
+        "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+        "inputs": "d7fb00e3275a268ca53a6777d169a058ea12f426aca219f432b407a8713cb0ff",
+        "artifacts": "a36df611ce0f99215314c6aeb58fc53cbaf884f3ae5047f96fc466d774f96c0b"
+      }
+    ],
+    "raw_source_attempts": 0
+  }
+}

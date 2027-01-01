@@ -1,0 +1,421 @@
+{
+  "application_revision": "5ff43942b6269492286f2e650582d99ca5a05d60",
+  "numerical": {
+    "paired_returns": [
+      0.030000000000000027,
+      0.0,
+      -0.01951637471439449
+    ],
+    "rejected_alignment_cases": 9,
+    "flat_returns": 240,
+    "flat_sharpe": null,
+    "power": {
+      "comparisons": [
+        [
+          "cash",
+          1,
+          {
+            "effective_periods": 288,
+            "mde": 0.0007325846813027784,
+            "required_periods": 155,
+            "gamma0": 2.5e-05,
+            "variance": 2.5e-05
+          }
+        ],
+        [
+          "cash",
+          4,
+          {
+            "effective_periods": 185.55704697986573,
+            "mde": 0.0009126733110337897,
+            "required_periods": 240,
+            "gamma0": 2.5e-05,
+            "variance": 3.880208333333334e-05
+          }
+        ]
+      ],
+      "required_periods": 240,
+      "earliest_end_ms": 10080000000,
+      "meets_deadline": false
+    },
+    "screen_oracles": [
+      [
+        "null",
+        30,
+        {
+          "accepted": true,
+          "detections": 30,
+          "count": 600,
+          "lower": 0.03621602525507869,
+          "upper": 0.06720973469662236,
+          "systematic_evidence": false
+        }
+      ],
+      [
+        "null",
+        45,
+        {
+          "accepted": false,
+          "detections": 45,
+          "count": 600,
+          "lower": 0.0580697601169782,
+          "upper": 0.09512950449178212,
+          "systematic_evidence": false
+        }
+      ],
+      [
+        "null",
+        120,
+        {
+          "accepted": false,
+          "detections": 120,
+          "count": 600,
+          "lower": 0.17344562308865244,
+          "upper": 0.22877037033494516,
+          "systematic_evidence": true
+        }
+      ],
+      [
+        "alternative",
+        480,
+        {
+          "accepted": true,
+          "detections": 480,
+          "count": 600,
+          "lower": 0.7712296296650554,
+          "upper": 0.8265543769113468,
+          "systematic_evidence": false
+        }
+      ],
+      [
+        "alternative",
+        453,
+        {
+          "accepted": false,
+          "detections": 453,
+          "count": 600,
+          "lower": 0.7243853034310948,
+          "upper": 0.7837359890190081,
+          "systematic_evidence": false
+        }
+      ],
+      [
+        "alternative",
+        300,
+        {
+          "accepted": false,
+          "detections": 300,
+          "count": 600,
+          "lower": 0.4656460002741656,
+          "upper": 0.5343539997258344,
+          "systematic_evidence": true
+        }
+      ]
+    ],
+    "normal_power_grid": [
+      [
+        0.008333333333333304,
+        0.0004290603331968401
+      ],
+      [
+        0.6074530345062338,
+        0.25249253754692297
+      ],
+      [
+        0.7999999999999743,
+        0.46107243333967846
+      ],
+      [
+        0.8262253691898906,
+        0.5
+      ],
+      [
+        0.9884774716785267,
+        0.9087887802741321
+      ]
+    ]
+  },
+  "offline": {
+    "hash_seeds": [
+      17,
+      999
+    ],
+    "runs": [
+      {
+        "semantic": "74f1d178666ad8943f023e16bbd45b184bd734cebfa5c7aae6aa01470b3b83fb",
+        "operation": "1311b32821ebc16d72f970c4b9c1696bc37d6dec1302e9891b39ef5d6e04c4fe",
+        "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+        "inputs": "02ec734bed797686d8b17c52dde682a4025c6fbabfba8326e11c8c20b483f657",
+        "artifacts": "44159e52a437eb717d9dfb836b3e391f67294d6405cf7c3eb074dbd2696e3c6d"
+      },
+      {
+        "semantic": "74f1d178666ad8943f023e16bbd45b184bd734cebfa5c7aae6aa01470b3b83fb",
+        "operation": "ec432f0acf67e9bad6f3cd2e11b243153670d47f7f79d2503c4e782ab2230f88",
+        "feature_projection": "81e0bb7f0c1ae40155ed4ba07cb578e68ae7a4d405ff0eabc9aeecfe03afde1e",
+        "inputs": "02ec734bed797686d8b17c52dde682a4025c6fbabfba8326e11c8c20b483f657",
+        "artifacts": "44159e52a437eb717d9dfb836b3e391f67294d6405cf7c3eb074dbd2696e3c6d"
+      }
+    ],
+    "raw_source_attempts": 0
+  },
+  "lag_queue": [
+    {
+      "outcome_variant": "TARGET",
+      "lag_ms": 0,
+      "opening_cutoff": 28800000,
+      "opening_release": 28800000,
+      "opening_reason": "fold_start_warmup_only",
+      "fills": [
+        [
+          72000000,
+          "END"
+        ]
+      ]
+    },
+    {
+      "outcome_variant": "TARGET",
+      "lag_ms": 1,
+      "opening_cutoff": 28800001,
+      "opening_release": 43200000,
+      "opening_reason": null,
+      "fills": [
+        [
+          43200000,
+          "TARGET"
+        ]
+      ]
+    },
+    {
+      "outcome_variant": "STOP",
+      "lag_ms": 0,
+      "opening_cutoff": 28800000,
+      "opening_release": 28800000,
+      "opening_reason": "fold_start_warmup_only",
+      "fills": [
+        [
+          72000000,
+          "END"
+        ]
+      ]
+    },
+    {
+      "outcome_variant": "STOP",
+      "lag_ms": 1,
+      "opening_cutoff": 28800001,
+      "opening_release": 43200000,
+      "opening_reason": null,
+      "fills": [
+        [
+          43200000,
+          "STOP"
+        ]
+      ]
+    }
+  ],
+  "funding_price": [
+    {
+      "factor": 1.0,
+      "price_basis": "SETTLEMENT_MARK",
+      "fixed_net": 18.34004,
+      "sized_trade": {
+        "symbol": "A",
+        "direction": "LONG",
+        "entry_time_ms": 14400000,
+        "exit_time_ms": 86400000,
+        "entry_price": 100.1,
+        "exit_price": 109.89,
+        "quantity": 19.607843137254925,
+        "gross_pnl": 191.96078431372584,
+        "fees": 8.234901960784324,
+        "funding": 4.3137254901960835,
+        "net_pnl": 179.41215686274543,
+        "risk_amount": 100.0,
+        "r_multiple": 1.7941215686274543,
+        "bars_held": 5,
+        "exit_reason": "END",
+        "rationale": "",
+        "liquidation_source": "mark",
+        "trigger_source": "trade",
+        "trigger_kind": "bar_close",
+        "trigger_price": 110.0,
+        "execution_reference": 110.0,
+        "execution_convention": "trade_close",
+        "exit_boundary_ms": 86400000,
+        "exit_interval_start_ms": null,
+        "exit_interval_end_ms": null,
+        "competing_exits": [],
+        "confirming_mark_extreme": null,
+        "mark_to_trade_delta": null,
+        "mark_to_trade_bps": null,
+        "proxy_price_pnl": null,
+        "positive_proxy_price_pnl": null,
+        "positive_simulated_liquidation_net": null,
+        "stress_price": null,
+        "stress_price_only_net": null,
+        "stress_cost_only_net": null,
+        "stress_joint_net": null
+      },
+      "price_counts": {
+        "SETTLEMENT_MARK": 3,
+        "ESTIMATED_BAR_CLOSE": 0
+      },
+      "price_amounts": {
+        "SETTLEMENT_MARK": 4.3137254901960835,
+        "ESTIMATED_BAR_CLOSE": 0.0
+      }
+    },
+    {
+      "factor": 1.0,
+      "price_basis": "ESTIMATED_BAR_CLOSE",
+      "fixed_net": 18.34004,
+      "sized_trade": {
+        "symbol": "A",
+        "direction": "LONG",
+        "entry_time_ms": 14400000,
+        "exit_time_ms": 86400000,
+        "entry_price": 100.1,
+        "exit_price": 109.89,
+        "quantity": 19.607843137254925,
+        "gross_pnl": 191.96078431372584,
+        "fees": 8.234901960784324,
+        "funding": 3.921568627450985,
+        "net_pnl": 179.80431372549052,
+        "risk_amount": 100.0,
+        "r_multiple": 1.798043137254905,
+        "bars_held": 5,
+        "exit_reason": "END",
+        "rationale": "",
+        "liquidation_source": "mark",
+        "trigger_source": "trade",
+        "trigger_kind": "bar_close",
+        "trigger_price": 110.0,
+        "execution_reference": 110.0,
+        "execution_convention": "trade_close",
+        "exit_boundary_ms": 86400000,
+        "exit_interval_start_ms": null,
+        "exit_interval_end_ms": null,
+        "competing_exits": [],
+        "confirming_mark_extreme": null,
+        "mark_to_trade_delta": null,
+        "mark_to_trade_bps": null,
+        "proxy_price_pnl": null,
+        "positive_proxy_price_pnl": null,
+        "positive_simulated_liquidation_net": null,
+        "stress_price": null,
+        "stress_price_only_net": null,
+        "stress_cost_only_net": null,
+        "stress_joint_net": null
+      },
+      "price_counts": {
+        "SETTLEMENT_MARK": 2,
+        "ESTIMATED_BAR_CLOSE": 1
+      },
+      "price_amounts": {
+        "SETTLEMENT_MARK": 0.0,
+        "ESTIMATED_BAR_CLOSE": 3.921568627450985
+      }
+    },
+    {
+      "factor": 1.5,
+      "price_basis": "SETTLEMENT_MARK",
+      "fixed_net": 17.71009,
+      "sized_trade": {
+        "symbol": "A",
+        "direction": "LONG",
+        "entry_time_ms": 14400000,
+        "exit_time_ms": 86400000,
+        "entry_price": 100.15,
+        "exit_price": 109.83500000000001,
+        "quantity": 19.417475728155317,
+        "gross_pnl": 188.0582524271843,
+        "fees": 12.232135922330084,
+        "funding": 4.27184466019417,
+        "net_pnl": 171.55427184466004,
+        "risk_amount": 100.0,
+        "r_multiple": 1.7155427184466003,
+        "bars_held": 5,
+        "exit_reason": "END",
+        "rationale": "",
+        "liquidation_source": "mark",
+        "trigger_source": "trade",
+        "trigger_kind": "bar_close",
+        "trigger_price": 110.0,
+        "execution_reference": 110.0,
+        "execution_convention": "trade_close",
+        "exit_boundary_ms": 86400000,
+        "exit_interval_start_ms": null,
+        "exit_interval_end_ms": null,
+        "competing_exits": [],
+        "confirming_mark_extreme": null,
+        "mark_to_trade_delta": null,
+        "mark_to_trade_bps": null,
+        "proxy_price_pnl": null,
+        "positive_proxy_price_pnl": null,
+        "positive_simulated_liquidation_net": null,
+        "stress_price": null,
+        "stress_price_only_net": null,
+        "stress_cost_only_net": null,
+        "stress_joint_net": null
+      },
+      "price_counts": {
+        "SETTLEMENT_MARK": 3,
+        "ESTIMATED_BAR_CLOSE": 0
+      },
+      "price_amounts": {
+        "SETTLEMENT_MARK": 4.27184466019417,
+        "ESTIMATED_BAR_CLOSE": 0.0
+      }
+    },
+    {
+      "factor": 1.5,
+      "price_basis": "ESTIMATED_BAR_CLOSE",
+      "fixed_net": 17.71009,
+      "sized_trade": {
+        "symbol": "A",
+        "direction": "LONG",
+        "entry_time_ms": 14400000,
+        "exit_time_ms": 86400000,
+        "entry_price": 100.15,
+        "exit_price": 109.83500000000001,
+        "quantity": 19.417475728155317,
+        "gross_pnl": 188.0582524271843,
+        "fees": 12.232135922330084,
+        "funding": 3.8834951456310636,
+        "net_pnl": 171.94262135922315,
+        "risk_amount": 100.0,
+        "r_multiple": 1.7194262135922316,
+        "bars_held": 5,
+        "exit_reason": "END",
+        "rationale": "",
+        "liquidation_source": "mark",
+        "trigger_source": "trade",
+        "trigger_kind": "bar_close",
+        "trigger_price": 110.0,
+        "execution_reference": 110.0,
+        "execution_convention": "trade_close",
+        "exit_boundary_ms": 86400000,
+        "exit_interval_start_ms": null,
+        "exit_interval_end_ms": null,
+        "competing_exits": [],
+        "confirming_mark_extreme": null,
+        "mark_to_trade_delta": null,
+        "mark_to_trade_bps": null,
+        "proxy_price_pnl": null,
+        "positive_proxy_price_pnl": null,
+        "positive_simulated_liquidation_net": null,
+        "stress_price": null,
+        "stress_price_only_net": null,
+        "stress_cost_only_net": null,
+        "stress_joint_net": null
+      },
+      "price_counts": {
+        "SETTLEMENT_MARK": 2,
+        "ESTIMATED_BAR_CLOSE": 1
+      },
+      "price_amounts": {
+        "SETTLEMENT_MARK": 0.0,
+        "ESTIMATED_BAR_CLOSE": 3.8834951456310636
+      }
+    }
+  ]
+}

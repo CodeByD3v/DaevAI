@@ -147,6 +147,40 @@ and [traceability](P1D_WALK_FORWARD_ROBUSTNESS_TRACEABILITY.md) propose a persis
 bound to F12 retained inputs, bounded read authorization and 4h replay. F07 and F12 remain open
 pending accepted evidence. Independent review and explicit owner approval are required before coding.
 
+**Implementation checkpoint.** The reviewed specification merged in PR #26 at
+`36cc63f08977904231fa20e8ab5689dd532b64f9`, and the owner subsequently approved D1–D7.
+The engineering implementation and evidence are in draft PR #27. The control design
+still requires a qualified host and an approved aggregate execution budget. At
+`5e5cdea` the local synthetic inference batches retain the exact random-schedule
+commitments and reduce the pilot runtime. F07/F12 closure and any real
+experiment approvals are separate milestones. [W10 acceptance](P1D_WALK_FORWARD_ROBUSTNESS_ACCEPTANCE.md)
+
+**2026-12-30 implementation checkpoint.** Draft PR #27 now has local
+fresh-process recovery, as-of coverage and funding-price qualification
+checks, and a restricted synthetic release over disposable PostgreSQL.
+On application `f4cc8c4` the full standard and PostgreSQL suites passed.
+W10-12 and W10-48 passed within the tested scope. Real frozen deployment,
+exact native host admission, aggregate compute approval, official screens
+and F07/F12 owner sign-off remain open. [Executed W10 matrix](P1D_WALK_FORWARD_ROBUSTNESS_RESULTS.md)
+
+**Final mandate, local no-push checkpoint.** The local candidate adds
+report custody and legacy accounting plus synthetic cutoff and retained
+ordering witnesses. W10 remains open pending complete acceptance,
+qualified native supervision, independent audit, F07/F12 sign-offs and
+official programme results. [Local verification](evidence/p1d_nopush_acceptance_9c5cf53.md)
+
+**2026-12-31 PR #27 follow-up.**
+Registered synthetic fitting, joined funding and coverage, and authorized process-level
+report recovery have local evidence. W10, F07/F12 sign-off and prospective/economic
+qualification remain open. The official programme requires a qualified supervisor,
+independent preflight and separate owner authorization. [Evidence](evidence/p1d_mandatory_acceptance_38bb119.md)
+
+**Later 2026-12-30 closure checkpoint.** Exact application `376819d`
+adds the owner-bound registry and restricted SCRAM CLI, records interrupted
+reports without reopening data, and preserves precise fold exclusions.
+Official host enforcement and the remaining engineering cases are open.
+[Closure evidence](evidence/p1d_closure_376819d.md)
+
 **P1-E  Three candidates (W10; M each).** Donchian breakout, regime-filtered trend, cross-sectional momentum, each with a pre-registered hypothesis and parameter range; EMA control unchanged. A rejection is a valid result. Report on both the whole universe and liquid subset; include no-trade and take-every-trade baselines.
 
 #### Full-universe replay prerequisite for P1-E

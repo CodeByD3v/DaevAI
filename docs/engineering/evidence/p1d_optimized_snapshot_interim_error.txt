@@ -1,0 +1,29 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "<worktree>\tools\benchmark_p1d.py", line 306, in <module>
+    print(json.dumps(run_worker(args.worker, args.pilot_ledger, args.pilot_id), allow_nan=False))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>\tools\benchmark_p1d.py", line 243, in run_worker
+    return asyncio.run(_snapshot(workload))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\LENOVO\AppData\Local\Programs\Python\Python311\Lib\asyncio\runners.py", line 190, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "C:\Users\LENOVO\AppData\Local\Programs\Python\Python311\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\LENOVO\AppData\Local\Programs\Python\Python311\Lib\asyncio\base_events.py", line 654, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "<worktree>\tools\benchmark_p1d.py", line 131, in _snapshot
+    reference = await store.extract(_lease(source), source, root / "bundle")
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>\research\datasets.py", line 587, in extract
+    manifest = await self._build(lease, source, staging, key, limit, started, parent, tracker)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>\research\datasets.py", line 632, in _build
+    await writer.consume(lease, session, segment, original, ids,
+  File "<worktree>\research\datasets.py", line 390, in consume
+    raise ResearchError("snapshot_timeout")
+research.contracts.ResearchError: snapshot_timeout

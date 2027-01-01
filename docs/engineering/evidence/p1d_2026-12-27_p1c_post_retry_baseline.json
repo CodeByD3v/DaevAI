@@ -1,0 +1,29 @@
+[
+  {
+    "revision": "e4c39afb41fead829a39d82d731c6df253eae58a",
+    "shape": "representative",
+    "variant": "encoded",
+    "sample": {
+      "decisions": 1136610,
+      "stream_sha256": "98332eb8d204ed829d6c2bf0b31c1348a78cac5f8ff153556eb8b62f7fd89d4c",
+      "seconds": 201.6585711000953,
+      "setup_seconds": 0.0030434998916462064,
+      "decisions_per_second": 5636.308904697296,
+      "records_read": 1220169,
+      "peak_rss_mib": 41.58984375
+    }
+  },
+  {
+    "revision": "e4c39afb41fead829a39d82d731c6df253eae58a",
+    "shape": "representative",
+    "variant": "compute",
+    "sample": {
+      "decisions": 1136610,
+      "seconds": 101.51822269998956,
+      "setup_seconds": 0.0026268999790772796,
+      "decisions_per_second": 11196.117995081062,
+      "records_read": 1220169,
+      "peak_rss_mib": 41.01953125
+    }
+  }
+]

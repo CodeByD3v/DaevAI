@@ -1,0 +1,62 @@
+{
+  "flush": {
+    "shard": {
+      "last_inventory": [
+        "shard-000000.jsonl"
+      ],
+      "journal": "ERROR",
+      "source_completeness": "incomplete",
+      "successor_published": true
+    },
+    "coverage": {
+      "last_inventory": [
+        "coverage.json",
+        "shard-000000.jsonl"
+      ],
+      "journal": "ERROR",
+      "source_completeness": "complete",
+      "successor_published": true
+    },
+    "manifest": {
+      "last_inventory": [
+        "coverage.json",
+        "shard-000000.jsonl",
+        "snapshot-manifest.json"
+      ],
+      "journal": "ERROR",
+      "source_completeness": "complete",
+      "successor_published": true
+    }
+  },
+  "rename": {
+    "journal_at_restart": "PREPARED",
+    "unpublished_read_denied": true,
+    "recovery_with_empty_destination": "snapshot_integrity",
+    "fresh_acquisition": "acquisition_in_progress"
+  },
+  "registry": {
+    "uncommitted_publish_write_rolled_back": true,
+    "journal_at_restart": "PREPARED",
+    "finished": "PUBLISHED",
+    "source_opens": 1
+  },
+  "post_hash": {
+    "consumer_close": 101,
+    "mutated_source_close": 102,
+    "next_verification": "snapshot_integrity"
+  },
+  "restart": {
+    "before_prepare": {
+      "child_exit": "91",
+      "journal": "STARTED",
+      "restart": "no_sealed_reference",
+      "fresh_acquisition": "acquisition_in_progress"
+    },
+    "before_rename": {
+      "child_exit": "91",
+      "journal": "PREPARED",
+      "restart": "snapshot_integrity",
+      "fresh_acquisition": "acquisition_in_progress"
+    }
+  }
+}

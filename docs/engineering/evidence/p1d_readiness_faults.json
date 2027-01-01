@@ -1,0 +1,27 @@
+{
+  "frozen_exit": 1,
+  "frozen_events": [
+    "STARTED",
+    "INTERRUPTED",
+    "DENIED"
+  ],
+  "accounting": {
+    "families": {},
+    "completeness": "unknown",
+    "contamination": "unknown",
+    "received_bytes": null,
+    "reason": "worker_interrupted"
+  },
+  "pilot_exit": 1,
+  "pilot": {
+    "state": "INTERRUPTED",
+    "reason": "control_interrupted",
+    "started": 1,
+    "completed": 0,
+    "invalid": 0,
+    "scheduled": 9,
+    "unfinished": 1,
+    "consumed": true
+  },
+  "asymmetric_boundary": 249888
+}

@@ -81,6 +81,15 @@ At the registered budget/deadline, stop and write PASS / FAIL / INSUFFICIENT. Pa
 
 ## 5A. Power, placebo controls and holdout enforcement
 
+**P1-D implementation authorization.** The owner approved the count-gate amendment
+below in §1 of the P1-D implementation directive, following the independent review
+of `e4c39afb41fead829a39d82d731c6df253eae58a`. The new policy identifier is
+`p1d-exact-binomial.v1`. New programmes must pin the coordinator registry's
+immutable policy activation and approved specification. The legacy rule is
+retained below for historical or unactivated registrations. Approval of the
+statistical design is separate from aggregate compute-budget approval and
+authorization to execute an experiment or use protected data.
+
 These are design requirements for the P1-D runner and for each registration. They are not implemented, and their numerical values stay unfilled until chosen with the data.
 
 **Power and minimum detectable effect.** Before freezing, estimate the effective number of independent observations (aligned fixed-period portfolio returns, chosen block length, overlapping positions, cross-asset dependence) and the smallest mean net return per period that the registered alpha, multiplicity method and power can detect, using only development-period variance. Register the earliest date the prospective window can reach that sample. If the registered deadline cannot reach adequate power for an economically material effect, record the experiment as underpowered at registration; the owner then extends the deadline before the freeze or does not run it. Never extend the window after seeing prospective results. At a 4h horizon the number of independent periods is small, so a result below the minimum detectable effect is INSUFFICIENT, not FAIL.
@@ -92,6 +101,9 @@ These are design requirements for the P1-D runner and for each registration. The
 **Dependencies for a valid prospective interval.** Candles must be verified `COMPLETE` (P0-A) and settled funding history must exist (P0-C) for that interval; otherwise delay the freeze or report INSUFFICIENT. Forward paper evaluation of a candidate needs an account isolated from the 1h EMA control (see 11 §5).
 
 ### Proposed P1-D placebo amendment (awaiting owner approval)
+
+This is the historical proposal and decision basis. The later owner authorization
+and conditions are recorded at the start of §5A.
 
 Review finding R02 concerns the three acceptance and failure sentences in §5A beginning
 “Over a registered number of replications”. At the nominal .05 false-positive rate, a 400-replication exact

@@ -1,0 +1,629 @@
+{
+  "description": "Pre-fix timing attempts and final compatibility projection. RSS from both timing attempts sampled the Windows launcher and is not evidence of worker RSS.",
+  "harness": "tools/benchmark_p1d.py",
+  "matrices": [
+    {
+      "platform": "Windows-10-10.0.26300-SP0",
+      "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+      "repeats": 2,
+      "revision": "cc2b7062f953ab0f9dd96fd86a25050117f63aba",
+      "seed": 20261227,
+      "workers": [
+        {
+          "elapsed_seconds": 1.4690000000409782,
+          "exit_code": 0,
+          "measurements": {
+            "bundle_bytes": 114522,
+            "content_id": "2a9b7589a3217875ff7e7ddb35f49e3b982b16f5569cc843428e748f4d388834",
+            "export_gate": true,
+            "export_seconds": 0.1328310000244528,
+            "markets": 6,
+            "periods": 64,
+            "rows": 774,
+            "rows_per_second": 5826.953044526614,
+            "shards": 5,
+            "verify_seconds": 0.05440200003795326
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "small-snapshot"
+        },
+        {
+          "elapsed_seconds": 1.4059999999590218,
+          "exit_code": 0,
+          "measurements": {
+            "bundle_bytes": 114522,
+            "content_id": "2a9b7589a3217875ff7e7ddb35f49e3b982b16f5569cc843428e748f4d388834",
+            "export_gate": true,
+            "export_seconds": 0.12113290000706911,
+            "markets": 6,
+            "periods": 64,
+            "rows": 774,
+            "rows_per_second": 6389.676132205459,
+            "shards": 5,
+            "verify_seconds": 0.045019299956038594
+          },
+          "peak_rss_bytes": 4403200,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "small-snapshot"
+        },
+        {
+          "elapsed_seconds": 2.390999999945052,
+          "exit_code": 0,
+          "measurements": {
+            "candles": 249660,
+            "candles_per_second": 299588.3090578785,
+            "equity_sha256": "5ba62c05dbe51a22f150dce10c28bd35992e3ad0e6c379811472e2a45e0b8b18",
+            "replay_seconds": 0.8333436000393704
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "joint-arm"
+        },
+        {
+          "elapsed_seconds": 2.4679999999934807,
+          "exit_code": 0,
+          "measurements": {
+            "candles": 249660,
+            "candles_per_second": 282911.87779987254,
+            "equity_sha256": "5ba62c05dbe51a22f150dce10c28bd35992e3ad0e6c379811472e2a45e0b8b18",
+            "replay_seconds": 0.8824656000360847
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "joint-arm"
+        },
+        {
+          "elapsed_seconds": 2.719000000040978,
+          "exit_code": 0,
+          "measurements": {
+            "inference_seconds": 1.605743799940683,
+            "inference_sha256": "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+            "periods": 960,
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "inference"
+        },
+        {
+          "elapsed_seconds": 2.60999999998603,
+          "exit_code": 0,
+          "measurements": {
+            "inference_seconds": 1.521747500053607,
+            "inference_sha256": "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+            "periods": 960,
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "inference"
+        },
+        {
+          "elapsed_seconds": 2.5,
+          "exit_code": 0,
+          "measurements": {
+            "engine_sample_ms": [
+              3.1124999513849616,
+              2.5764000602066517,
+              2.539200009778142,
+              2.689699991606176,
+              2.7412999188527465,
+              2.5046999799087644,
+              2.5568000273779035,
+              2.481900039128959,
+              2.4082999443635345,
+              2.7320999652147293,
+              2.466700039803982,
+              2.6593999937176704,
+              2.496300032362342,
+              2.526999916881323,
+              2.435700036585331,
+              3.0605000210925937,
+              2.917399979196489,
+              2.5723999133333564
+            ],
+            "inference_seconds": 1.387682699947618,
+            "inference_sha256": "2e3e4e744bb3027ab08d4af502402ee4c5a4551d5a6c7090d2e2b2bbb5bdccb2",
+            "periods": 192,
+            "pilot_engine_calls": 18,
+            "planned_replicates": 5400,
+            "programme_replicates_executed": 0,
+            "projected_seconds": 7796.021574991755,
+            "projection_basis": "max pilot engine time and full six-comparison inference pilot",
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4423680,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "controls-pilot"
+        },
+        {
+          "elapsed_seconds": 2.655999999959022,
+          "exit_code": 0,
+          "measurements": {
+            "engine_sample_ms": [
+              3.1018999870866537,
+              2.983099897392094,
+              2.4846000596880913,
+              2.81929993070662,
+              2.5267000310122967,
+              2.421200042590499,
+              2.4671999271959066,
+              2.5360999861732125,
+              3.528999979607761,
+              2.5139000499621034,
+              4.348799935542047,
+              3.446200047619641,
+              2.785300021059811,
+              3.7479999009519815,
+              3.0850000912323594,
+              3.388899960555136,
+              2.5469999527558684,
+              3.1701000407338142
+            ],
+            "inference_seconds": 1.4766480000689626,
+            "inference_sha256": "2e3e4e744bb3027ab08d4af502402ee4c5a4551d5a6c7090d2e2b2bbb5bdccb2",
+            "periods": 192,
+            "pilot_engine_calls": 18,
+            "planned_replicates": 5400,
+            "programme_replicates_executed": 0,
+            "projected_seconds": 8396.602554107085,
+            "projection_basis": "max pilot engine time and full six-comparison inference pilot",
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4419584,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "controls-pilot"
+        },
+        {
+          "elapsed_seconds": 1.109000000054948,
+          "exit_code": 0,
+          "measurements": {
+            "blocked_rows": 2538948,
+            "reported_reason": "replay_candle_limit"
+          },
+          "peak_rss_bytes": 4407296,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "overflow"
+        },
+        {
+          "elapsed_seconds": 1.125,
+          "exit_code": 0,
+          "measurements": {
+            "blocked_rows": 2538948,
+            "reported_reason": "replay_candle_limit"
+          },
+          "peak_rss_bytes": 4419584,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "overflow"
+        },
+        {
+          "elapsed_seconds": 181.4529999999795,
+          "exit_code": 1,
+          "measurements": null,
+          "peak_rss_bytes": 4460544,
+          "repeat": 0,
+          "state": "error",
+          "workload": "representative"
+        },
+        {
+          "elapsed_seconds": 181.9220000000205,
+          "exit_code": 1,
+          "measurements": null,
+          "peak_rss_bytes": 4411392,
+          "repeat": 1,
+          "state": "error",
+          "workload": "representative"
+        }
+      ]
+    },
+    {
+      "platform": "Windows-10-10.0.26300-SP0",
+      "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+      "repeats": 2,
+      "revision": "b5e675923aa146f5125385c1911c51e2caa7948a",
+      "seed": 20261227,
+      "workers": [
+        {
+          "elapsed_seconds": 3.0459999999729916,
+          "exit_code": 0,
+          "measurements": {
+            "engine_sample_ms": [
+              4.636600031517446,
+              3.971799975261092,
+              4.30270005017519,
+              3.357799956575036,
+              3.6485999589785933,
+              2.8159000212326646,
+              3.374099964275956,
+              2.6078000664711,
+              2.7323999674990773,
+              2.57210002746433,
+              2.939899917691946,
+              2.829000004567206,
+              2.8934000292792916,
+              2.919199992902577,
+              2.6654000394046307,
+              2.6328000240027905,
+              2.9322999762371182,
+              4.263200098648667
+            ],
+            "inference_seconds": 1.7742543999338523,
+            "inference_sha256": "2e3e4e744bb3027ab08d4af502402ee4c5a4551d5a6c7090d2e2b2bbb5bdccb2",
+            "periods": 192,
+            "pilot_engine_calls": 18,
+            "planned_replicates": 5400,
+            "programme_replicates_executed": 0,
+            "projected_seconds": 10031.651282706298,
+            "projection_basis": "max pilot engine time and full six-comparison inference pilot",
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4403200,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "controls-pilot"
+        },
+        {
+          "elapsed_seconds": 3.2820000000065193,
+          "exit_code": 0,
+          "measurements": {
+            "engine_sample_ms": [
+              6.533799925819039,
+              5.383800016716123,
+              5.949999904260039,
+              4.6319999964907765,
+              4.786600009538233,
+              5.063400021754205,
+              3.5542999394237995,
+              3.4431000240147114,
+              3.150800010189414,
+              3.239199984818697,
+              4.092199960723519,
+              2.6931000174954534,
+              3.2122000120580196,
+              2.964799990877509,
+              4.063599975779653,
+              4.1603000136092305,
+              3.52759996894747,
+              2.910899929702282
+            ],
+            "inference_seconds": 1.6345001000445336,
+            "inference_sha256": "2e3e4e744bb3027ab08d4af502402ee4c5a4551d5a6c7090d2e2b2bbb5bdccb2",
+            "periods": 192,
+            "pilot_engine_calls": 18,
+            "planned_replicates": 5400,
+            "programme_replicates_executed": 0,
+            "projected_seconds": 9461.385893030092,
+            "projection_basis": "max pilot engine time and full six-comparison inference pilot",
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4407296,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "controls-pilot"
+        },
+        {
+          "elapsed_seconds": 1.297000000020489,
+          "exit_code": 0,
+          "measurements": {
+            "blocked_rows": 2538948,
+            "reported_reason": "replay_candle_limit"
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "overflow"
+        },
+        {
+          "elapsed_seconds": 1.2959999999729916,
+          "exit_code": 0,
+          "measurements": {
+            "blocked_rows": 2538948,
+            "reported_reason": "replay_candle_limit"
+          },
+          "peak_rss_bytes": 4403200,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "overflow"
+        },
+        {
+          "elapsed_seconds": 1.7820000000065193,
+          "exit_code": 0,
+          "measurements": {
+            "bundle_bytes": 114522,
+            "content_id": "2a9b7589a3217875ff7e7ddb35f49e3b982b16f5569cc843428e748f4d388834",
+            "export_gate": true,
+            "export_seconds": 0.10281830001622438,
+            "index_bytes": 28672,
+            "index_seconds": 0.03395259997341782,
+            "markets": 6,
+            "periods": 64,
+            "rows": 774,
+            "rows_per_second": 7527.8428050051925,
+            "shards": 5,
+            "verify_seconds": 0.08350659999996424
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "small-snapshot"
+        },
+        {
+          "elapsed_seconds": 2.031000000075437,
+          "exit_code": 0,
+          "measurements": {
+            "bundle_bytes": 114522,
+            "content_id": "2a9b7589a3217875ff7e7ddb35f49e3b982b16f5569cc843428e748f4d388834",
+            "export_gate": true,
+            "export_seconds": 0.1473697000183165,
+            "index_bytes": 28672,
+            "index_seconds": 0.04627739998977631,
+            "markets": 6,
+            "periods": 64,
+            "rows": 774,
+            "rows_per_second": 5252.097275788713,
+            "shards": 5,
+            "verify_seconds": 0.08915909996721894
+          },
+          "peak_rss_bytes": 4415488,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "small-snapshot"
+        },
+        {
+          "elapsed_seconds": 4.155999999959022,
+          "exit_code": 0,
+          "measurements": {
+            "candles": 249660,
+            "candles_per_second": 161067.1125247587,
+            "equity_sha256": "5ba62c05dbe51a22f150dce10c28bd35992e3ad0e6c379811472e2a45e0b8b18",
+            "replay_seconds": 1.5500370999798179
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "joint-arm"
+        },
+        {
+          "elapsed_seconds": 4.219000000040978,
+          "exit_code": 0,
+          "measurements": {
+            "candles": 249660,
+            "candles_per_second": 178775.0109319638,
+            "equity_sha256": "5ba62c05dbe51a22f150dce10c28bd35992e3ad0e6c379811472e2a45e0b8b18",
+            "replay_seconds": 1.3965039000613615
+          },
+          "peak_rss_bytes": 4456448,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "joint-arm"
+        },
+        {
+          "elapsed_seconds": 3.8119999999180436,
+          "exit_code": 0,
+          "measurements": {
+            "inference_seconds": 2.2910370000172406,
+            "inference_sha256": "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+            "periods": 960,
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "inference"
+        },
+        {
+          "elapsed_seconds": 3.48499999998603,
+          "exit_code": 0,
+          "measurements": {
+            "inference_seconds": 2.2858234000159428,
+            "inference_sha256": "afeaa291945c78fc40e3e03371f442e648ecf97a6a4e06262524e6d8641185f2",
+            "periods": 960,
+            "resamples": 4999
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "inference"
+        },
+        {
+          "elapsed_seconds": 226.4220000000205,
+          "exit_code": 0,
+          "measurements": {
+            "bundle_bytes": 349333709,
+            "content_id": "e41edce55722d4071c47c7eec5a822ffbf0a802d712de084d57b5558ebfda3c0",
+            "export_gate": true,
+            "export_seconds": 102.99996559997089,
+            "index_bytes": 61845504,
+            "index_seconds": 62.457983599975705,
+            "markets": 519,
+            "periods": 2190,
+            "rows": 2273739,
+            "rows_per_second": 22075.143295005553,
+            "shards": 107,
+            "verify_seconds": 59.217482100008056
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 0,
+          "state": "completed",
+          "workload": "representative"
+        },
+        {
+          "elapsed_seconds": 242.9529999999795,
+          "exit_code": 0,
+          "measurements": {
+            "bundle_bytes": 349333709,
+            "content_id": "e41edce55722d4071c47c7eec5a822ffbf0a802d712de084d57b5558ebfda3c0",
+            "export_gate": true,
+            "export_seconds": 114.27060799999163,
+            "index_bytes": 61845504,
+            "index_seconds": 66.59083070000634,
+            "markets": 519,
+            "periods": 2190,
+            "rows": 2273739,
+            "rows_per_second": 19897.846347331648,
+            "shards": 107,
+            "verify_seconds": 60.441744700074196
+          },
+          "peak_rss_bytes": 4411392,
+          "repeat": 1,
+          "state": "completed",
+          "workload": "representative"
+        }
+      ]
+    }
+  ],
+  "comparison": {
+    "baseline": "d076cceb6ab38268f739bb61ca225272976d398e",
+    "candidate": "ff603ea570338b55e29f8d671f6a52ea463bd914",
+    "cases": {
+      "trade-False": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "equity.csv": {
+            "sha256": "6b6dbc43028b1f8accc09e505aeb63ad998584fcbbe99fd59029208cd0de3229",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "93e5734e48dccbe6f34db194a07ea552663a1196b78d52923a89755800a63e1e",
+            "size_bytes": 3513
+          },
+          "trades.csv": {
+            "sha256": "e3491a0dc45c091188f074db28124822a37ba843bf851617d50f4ceaa1bf6e72",
+            "size_bytes": 712
+          }
+        },
+        "inputs_sha256": "f7fd9ac6db643797d4202c7f19c2b37c159b38d3b9c4ea6e5a8284a103c0ffec",
+        "configuration_sha256": "a89daa301ebbf6a561c0f7fea3afa10ccebd8abf3daad30264045cce73f42f7f",
+        "research_scope_sha256": "e6aadae5eb1025f600111f846eb334cb207e022d6b8a37083bd060941d9f925f"
+      },
+      "trade-True": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "diagnostics.json": {
+            "sha256": "74d88f75f69a6ad6e7c98c99dbac0f2a5b702cfe631820037c23c783ee88963d",
+            "size_bytes": 9942
+          },
+          "equity.csv": {
+            "sha256": "6b6dbc43028b1f8accc09e505aeb63ad998584fcbbe99fd59029208cd0de3229",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "93e5734e48dccbe6f34db194a07ea552663a1196b78d52923a89755800a63e1e",
+            "size_bytes": 3513
+          },
+          "trade_diagnostics.csv": {
+            "sha256": "c59eab7e4f1f633c14baa146d79ac079dd7979cbb09ae55a7619e9fb8b457d26",
+            "size_bytes": 2580
+          },
+          "trades.csv": {
+            "sha256": "e3491a0dc45c091188f074db28124822a37ba843bf851617d50f4ceaa1bf6e72",
+            "size_bytes": 712
+          }
+        },
+        "inputs_sha256": "f7fd9ac6db643797d4202c7f19c2b37c159b38d3b9c4ea6e5a8284a103c0ffec",
+        "configuration_sha256": "a89daa301ebbf6a561c0f7fea3afa10ccebd8abf3daad30264045cce73f42f7f",
+        "research_scope_sha256": "e6aadae5eb1025f600111f846eb334cb207e022d6b8a37083bd060941d9f925f"
+      },
+      "mark-False": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "equity.csv": {
+            "sha256": "2d12f46cdd9f6e46933fe0960c96b3bc448d920780c08529cd459087a8c16da4",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "b7c697e7476c60cd1ec9bbffc51702f3e88ddadd0109523339548a227147b51d",
+            "size_bytes": 3545
+          },
+          "trades.csv": {
+            "sha256": "f6e5de91a79f01c36b65c9edccedb4f44a812866058fa056a3e2178d44631505",
+            "size_bytes": 846
+          }
+        },
+        "inputs_sha256": "28200fd13cb42eabb94a77326d6508df749118fe51d27a135484b66ee9fe20c8",
+        "configuration_sha256": "99d12c1ef00ae08f0c67b48ffbc505cf08aa1ac401181156618a259336183e57",
+        "research_scope_sha256": "ff868155d4355174bb0d847fa3a4af61d29ea1568f732a756120355440de3827"
+      },
+      "mark-True": {
+        "schema_version": 3,
+        "artifacts": {
+          "coverage.json": {
+            "sha256": "46d1418182361cf819d6533d1c51c57ba8f443e40ecd57c3caaf6b4973bd7cfc",
+            "size_bytes": 723
+          },
+          "diagnostics.json": {
+            "sha256": "87b9d1d6ba6cd6ae256cf784fd1724e9810c4717ce76c2f9617fbf2b253581e3",
+            "size_bytes": 9881
+          },
+          "equity.csv": {
+            "sha256": "2d12f46cdd9f6e46933fe0960c96b3bc448d920780c08529cd459087a8c16da4",
+            "size_bytes": 155
+          },
+          "metrics.json": {
+            "sha256": "b7c697e7476c60cd1ec9bbffc51702f3e88ddadd0109523339548a227147b51d",
+            "size_bytes": 3545
+          },
+          "trade_diagnostics.csv": {
+            "sha256": "30a904451fd54d2527c1e76d80a5b2fa50107322ad03beb0c3c6453b353693b1",
+            "size_bytes": 2576
+          },
+          "trades.csv": {
+            "sha256": "f6e5de91a79f01c36b65c9edccedb4f44a812866058fa056a3e2178d44631505",
+            "size_bytes": 846
+          }
+        },
+        "inputs_sha256": "28200fd13cb42eabb94a77326d6508df749118fe51d27a135484b66ee9fe20c8",
+        "configuration_sha256": "99d12c1ef00ae08f0c67b48ffbc505cf08aa1ac401181156618a259336183e57",
+        "research_scope_sha256": "ff868155d4355174bb0d847fa3a4af61d29ea1568f732a756120355440de3827"
+      }
+    },
+    "artifact_count": 20,
+    "runtime": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]"
+  },
+  "retained_failures": [
+    {
+      "revision": "cc2b7062f953ab0f9dd96fd86a25050117f63aba",
+      "workload": "representative",
+      "repeat": 0,
+      "source": "research/datasets.py:_build coverage reread",
+      "error": "snapshot_timeout"
+    },
+    {
+      "revision": "cc2b7062f953ab0f9dd96fd86a25050117f63aba",
+      "workload": "representative",
+      "repeat": 1,
+      "source": "research/datasets.py:_build coverage reread",
+      "error": "snapshot_timeout"
+    },
+    {
+      "revision": "d3394e97832e21d84ca7abdcaad9a3c64ff7ece8",
+      "probe": "test_supervisor_counts_python_worker_memory",
+      "observed_peak_bytes": 4407296,
+      "required_minimum_bytes": 16777216,
+      "error": "sample contained launcher only"
+    }
+  ]
+}
