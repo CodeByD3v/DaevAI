@@ -67,11 +67,16 @@ checks independently validate the fixture arithmetic without executing these acc
 | W10-12 · F12 · D2/D3 | `test_corruption_missing_bytes_and_publish_faults` | Remove, truncate or mutate each required family, change descriptor counts, point an availability index outside its lease, and tamper after hash. Reject before invoking downstream callbacks. Fault at source, flush, append, and manifest/rename boundaries. A partial cannot appear as a valid retained dataset or overwrite an approved ID. No secrets in files. |
 | W10-13 · F12 · D2/D7 | `test_deterministic_rerun_from_retained_scope_without_db` | Poison every database/fallback path during replay; rerun under a second process/hash seed with pinned code/runtime/data. Compare semantic report bytes, ordered memberships, seed/provenance hashes, P1-C bytes and normalized commitments. Exact manifest pin matches for one acquired bundle; across equal-content acquisitions compare the semantic projection while requiring distinct immutable manifest digests. Each relevant trade/mark/rate/lifetime/quality/availability mutation changes its appropriate commitment. |
 
+The [local checkpoint](evidence/p1d_host_independent_ae02bcb.md) connects W10-06 and W10-49 to
+descriptor and physical ledger checks, W10-08 to invalid-volume admission
+and retained coverage diagnostics, and W10-09/W10-11 to the independent
+cross-acquisition and seven-family SCRAM oracles.
+
 ## Registration, chronology and financial parity
 
 | ID and source | Proposed committed executable evidence | Acceptance assertion |
 | --- | --- | --- |
-| W10-14 · 12 §3 · D3/D5 | `tests/test_p1d_registry.py::test_registration_immutable_and_complete` | Missing endpoint/risk, family, power, cost, ownership, seeds, budget/freeze or cutoff fields fail at the appropriate stage. Register and amend with lineage. Reuse the ID with altered bytes and reject. Distinguish exploratory, engineering and frozen confirmation. |
+| W10-14 · 12 §3 · D3/D5 | `tests/test_p1d_registry.py::test_registration_immutable_and_canonical` | Missing endpoint/risk, family, power, cost, ownership, seeds, budget/freeze or cutoff fields fail at the appropriate stage. Register and amend with lineage. Reuse the ID with altered bytes and reject. Distinguish exploratory, engineering and frozen confirmation. |
 | W10-15 · 12 §§3/7 · D5 | `test_all_trials_and_failures_count_under_concurrency` | Two processes compete for the remaining budget. Maintain exact candidate/fit/eval, seed-selection, control and retry accounting for manual variants, pre-result infrastructure failure, exposed error, cancellation and crash. Reopen registry without dropping ledger entries or refunding exposed attempts. |
 | W10-16 · 02 §6, 12 §4 · D4 | `tests/test_p1d_folds.py::test_three_ordered_disjoint_validation_folds` | Independent set oracle verifies expanding/rolling fold membership. Reject fewer than three folds, validation overlap, phase reversal, wrong grid, holdout contamination and duplicate validation returns. All decisions at a timestamp co-partition. |
 | W10-17 · 02 §6, 12 §4 · D4 | [Registered causal fit and calibration](../../tests/test_p1d_study_fit.py) and tests/test_p1d_folds.py | Use the half-open fixture below. Exercise holding overlap, delayed label, exact cutoffs, ambiguous stop/target, timeout convention, terminal/unknown tail, and post-validation embargo when a prior fold joins later training. Fit/calibrate hooks receive no future/split-excluded tuple. |

@@ -217,3 +217,141 @@ native admission and enforcement path on the provisioned guest.
 No Linux guest or official seeds were used for this checkpoint.
 Official execution also requires the exact candidate, final
 independent preflight and separate explicit owner authorization.
+
+## Render and inspect the pinned official service
+
+The local application checkpoint is `ae02bcb39ec456d3f3052fd64d02669c20d144c7`.
+It provides the pinned launcher, registry recovery lock, hard programme
+budget ceiling and terminal artifact commitment. The live native admission
+function currently refuses all hosts. Treat the service template as a
+staging preview. Activation requires an implemented hard-limit boundary,
+successful native qualification, independent preflight and separate
+explicit owner compute authorization.
+
+The Windows verification used CPython 3.11.9, NumPy 2.4.6, pandas 3.0.6,
+Pydantic 2.14.1 and psutil 7.2.2. Disposable checks also used SQLAlchemy
+2.1.5, asyncpg 0.32.0, Alembic 1.20.0 and PostgreSQL 18.6. Record the
+Ubuntu kernel, interpreter, resolved distributions and runtime hash
+before comparing any result. Linux dependency and ABI parity remain
+qualification requirements.
+
+An owner initializes the local SQLite ledger with the reviewed revision
+before binding the deployment. The constructor creates the additive
+research-ledger tables. Keep an independently controlled deployment record
+and pin. The worker needs only read access to that record and access to the
+bound ledger directory for SQLite. The directory's sticky bit, ledger
+ownership, root-owned input configuration and read-only checkout are part
+of custody.
+
+```bash
+cd /opt/daevai
+test "$(git rev-parse HEAD)" = ae02bcb39ec456d3f3052fd64d02669c20d144c7 || exit 1
+sudo install -d -o root -g root -m 0755 /etc/daevai
+sudo /opt/daevai/.venv/bin/python -B - <<'PY'
+from pathlib import Path
+from research.registry import Registry
+from research.deployment import deployment_record
+
+ledger = Path('/mnt/w10/ledger/official.sqlite')
+Registry(ledger, max_bytes=3 << 30)
+pin = Path('/etc/daevai/w10-deployment.json')
+with pin.open('xb') as output:
+    output.write(deployment_record(ledger, ledger.parent, 'official-controls', 3 << 30))
+PY
+sudo chown w10-registry:w10-worker /mnt/w10/ledger/official.sqlite
+sudo chmod 0660 /mnt/w10/ledger/official.sqlite
+sudo chmod 0644 /etc/daevai/w10-deployment.json
+sha256sum /etc/daevai/w10-deployment.json
+
+programme='<exact-enrolled-official-programme-id>'
+programme_sha256='<independently-reviewed-programme-sha256>'
+deployment_sha256='<independently-pinned-deployment-record-sha256>'
+.venv/bin/python -B -m tools.p1d_linux_supervisor render-official \
+  --checkout /opt/daevai --python /opt/daevai/.venv/bin/python --volume /mnt/w10 \
+  --programme "$programme" --programme-sha256 "$programme_sha256" \
+  --deployment-sha256 "$deployment_sha256" > /tmp/daevai-w10-official.service
+sudo systemd-analyze verify /tmp/daevai-w10-official.service
+```
+
+On a synthetic candidate ledger, the installed worker should first match
+the exact programme and deployment pins through `status`. `preflight`
+has no reservation effect. On this checkpoint an otherwise valid ledger
+reaches `control_supervisor_unqualified`. A copied registry fails
+`deployment_identity_mismatch`, and a mismatched programme fails
+`control_programme_unregistered`. The disposable tests verify these
+results without opening official seeds.
+
+```bash
+binding=(--registry /mnt/w10/ledger/official.sqlite
+         --deployment /etc/daevai/w10-deployment.json
+         --deployment-sha256 "$deployment_sha256"
+         --programme "$programme" --programme-sha256 "$programme_sha256")
+sudo -u w10-worker .venv/bin/python -B -m tools.p1d_official_controls status "${binding[@]}"
+sudo -u w10-worker .venv/bin/python -B -m tools.p1d_official_controls preflight "${binding[@]}"
+```
+
+Rehearse installation, timeout, quota, identity checks and recovery on
+an unrelated disposable ledger before admitting the real one. Run the
+engineering workloads using distinct enrolled engineering ledgers and
+an empty output directory.
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 \
+  .venv/bin/python -B -m tools.benchmark_p1d --out '/mnt/w10/scratch/<fresh-engineering-directory>' \
+  --workloads small-snapshot joint-arm inference controls-pilot overflow stochastic-controls-pilot representative \
+  --repeats 2
+```
+
+Run the full matrix in separately provisioned engineering storage with
+the workload-specific caps. The representative bundle and its verified
+copy need independent engineering storage. The official service's 512 MiB
+transient envelope is for the enrolled control programme.
+
+After native admission and specific owner compute authorization, a future
+qualified candidate uses the reviewed installed unit and one start. The
+following commands describe the conditional handoff. No such execution
+has occurred. Never restart a reserved or interrupted programme.
+
+```bash
+sudo install -o root -g root -m 0644 /tmp/daevai-w10-official.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start --wait daevai-w10-official.service
+sudo systemctl show daevai-w10-official.service -p Result -p ExecMainStatus -p MainPID
+sudo -u w10-worker .venv/bin/python -B -m tools.p1d_official_controls status "${binding[@]}"
+sudo -u w10-worker .venv/bin/python -B -m tools.p1d_official_controls adjudicate "${binding[@]}"
+```
+
+Completion requires 5,400 started and completed attempts, zero invalid or
+unfinished attempts, a durable terminal artifact proof, and nine passing
+screens. Interrupted execution preserves the one-shot reservation. Once the
+enrolled worker has exited and the OS has released its lock, run
+`sudo -u w10-worker .venv/bin/python -B -m tools.p1d_official_controls recover "${binding[@]}"`.
+While the worker is live, expect `control_worker_busy`. Recovery never
+makes the programme reusable.
+
+## Decision needed for exact native enforcement
+
+The accepted transient limit measures logical bytes while XFS hard quotas
+charge allocated blocks. A sparse SQLite journal or scratch file can have
+logical bytes beyond its charge. `RLIMIT_FSIZE` bounds one file per
+process and also applies to the registry file. A shared limit low enough
+to prove the entire transient envelope would constrain the allowed 3 GiB
+registry. `RLIMIT_RSS` is ineffective on modern Linux. The provisional
+`RLIMIT_AS` and `TasksMax=1` are conservative candidates for a combined
+memory proof. Both the initial mappings and the runnable cold workload
+must fit the approved exact resident cap, and the private-commit metric
+must be witnessed on the pinned kernel.
+
+Preserving the existing storage contract calls for an independently
+reviewed native enforcement layer that mediates file growth for the
+registry journal and the entire writable scratch namespace. Its admissible
+operations must cover writes, truncation, sparse extents, temporary files,
+renames and rollback. The supervisor must bind the proof to the mounted
+device, boot, unit invocation, executable, approved deployment ledger,
+runtime and programme, and enforce the same nonextendable monotonic
+deadline through rollback and cleanup. An alternative based on physical
+charges would change the measured quantity and would require separate
+owner approval before implementation. No replacement limits are selected.
+[XFS quota semantics](https://man7.org/linux/man-pages/man8/xfs_quota.8.html) ·
+[SQLite journal limit](https://sqlite.org/pragma.html#pragma_journal_size_limit) ·
+[Linux resource limits](https://man7.org/linux/man-pages/man2/getrlimit.2.html)

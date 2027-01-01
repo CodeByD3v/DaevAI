@@ -6,6 +6,15 @@ Acceptance remains open for the scenarios and qualification dependencies listed 
 
 ## Baseline and authorization
 
+### 2027-01-01 · Host-independent remediation
+
+Application ae02bcb39ec456d3f3052fd64d02669c20d144c7 passed 1,250
+standard tests with 27 PostgreSQL-only skips and 1,277 disposable SCRAM
+tests with zero skips. The four frozen P1-B projections and 20
+audited-main artifact comparisons matched. Independently verified W10-09, W10-11, W10-32 and W10-33 move the matrix to 27 passed, 19 partial, 2 blocked and 1
+downstream. Native admission, official execution, F07/F12 sign-off and
+remaining joined acceptance work stay open. [Consolidated evidence](evidence/p1d_host_independent_ae02bcb.md)
+
 ### Local final mandate and no-push gate
 
 Local candidate `9c5cf53` adds checked publication and legacy accounting,
