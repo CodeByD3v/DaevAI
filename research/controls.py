@@ -297,6 +297,11 @@ def control_schedule_sha256(programme: ControlProgramme) -> str:
 
 def run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple[str, Screen], ...]:
     """Run only after durable enrollment and host qualification have admitted the programme."""
+    with registry.control_worker():
+        return _run_controls(programme, registry)
+
+
+def _run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple[str, Screen], ...]:
     from research.control_generator import generate
 
     key = programme.programme_id
@@ -309,8 +314,7 @@ def run_controls(programme: ControlProgramme, registry: Registry) -> tuple[tuple
             name = scenario.scenario_id
             for index in range(REPLICATIONS):
                 work.check()
-                seed = seed_for(programme.seed, f"control-{name}", index)
-                registry.log_control_attempt(key, name, index, seed)
+                seed = registry.start_official_control_attempt(key, name, index)
                 try:
                     result = generate(scenario, programme.folds, seed, work, replication=index)
                     artifact = work.retain(result.payload)

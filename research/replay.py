@@ -32,6 +32,7 @@ from features.registry import (
 )
 from research.availability import AvailabilityIndex
 from research.contracts import BAR_MS, MAX_ARM_CANDLES, MAX_MARKETS, ResearchError, Span
+from research.coverage import has_valid_trade_volume
 from research.datasets import SourceRow, VerifiedSnapshot
 from research.limits import REPLAY_RSS, REPLAY_SECONDS, WorkerGuard
 from research.revisions import RevisionChain
@@ -276,7 +277,8 @@ def execution_projection(
                 if selected_evidence is not None:
                     selected_evidence(selected)
             continue
-        if (family == "trade" and payload[9] != "COMPLETE" or family == "mark" and payload[4] != "native"):
+        if (family == "trade" and (payload[9] != "COMPLETE" or not has_valid_trade_volume(payload))
+                or family == "mark" and payload[4] != "native"):
             if unavailable is None:
                 raise ResearchError("execution_coverage")
             unavailable(symbol, "execution_coverage")

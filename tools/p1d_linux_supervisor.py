@@ -1,4 +1,4 @@
-"""Render a synthetic-only Linux resource preflight service and verify its live boundary."""
+"""Render isolated W10 services and verify the synthetic preflight boundary."""
 
 from __future__ import annotations
 
@@ -15,10 +15,24 @@ from pathlib import Path, PurePosixPath
 _WORKING_SET = 128 << 20
 _DEADLINE_SECONDS = 14_400
 _SAFE_PATH = re.compile(r"^/[A-Za-z0-9_./-]+$")
+_PROGRAMME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _SYSTEMD_UNIT = "daevai-w10-synthetic-preflight.service"
 
 
 def service_unit(checkout: str, python: str, volume: str) -> str:
+    return _service_unit(checkout, python, volume, programme=None)
+
+
+def official_service_unit(checkout: str, python: str, volume: str, programme: str, pin: str) -> str:
+    if not _PROGRAMME.fullmatch(programme) or programme.startswith("pilot-") or not _SHA256.fullmatch(pin):
+        raise ValueError("use an exact official programme identifier and SHA-256")
+    return _service_unit(checkout, python, volume, programme=(programme, pin))
+
+
+def _service_unit(
+    checkout: str, python: str, volume: str, *, programme: tuple[str, str] | None,
+) -> str:
     paths = (checkout, python, volume)
     if any(not _SAFE_PATH.fullmatch(value) or str(PurePosixPath(value)) != value
            or PurePosixPath(value).anchor != "/" or ".." in PurePosixPath(value).parts or value == "/"
@@ -27,17 +41,34 @@ def service_unit(checkout: str, python: str, volume: str) -> str:
     if any(value == hidden or value.startswith(hidden + "/")
            for value in paths for hidden in ("/home", "/root", "/run/user")):
         raise ValueError("choose paths outside home directories for the protected service")
+    if programme is None:
+        description = "synthetic resource preflight"
+        entrypoint = "tools.p1d_linux_supervisor check"
+        writable = volume
+    else:
+        description = "pinned official controls"
+        key, pin = programme
+        entrypoint = (f"tools.p1d_official_controls run --registry {volume}/ledger/official.sqlite "
+                      f"--programme {key} --programme-sha256 {pin}")
+        writable = f"{volume}/ledger {volume}/scratch"
+        checkout_root = PurePosixPath(checkout)
+        write_root = PurePosixPath(volume)
+        if (checkout_root.is_relative_to(write_root) or write_root.is_relative_to(checkout_root)
+                or PurePosixPath(python).is_relative_to(write_root)):
+            raise ValueError("keep the official executable and checkout outside the writable volume")
     return f"""[Unit]
-Description=DaevAI W10 synthetic resource preflight
+Description=DaevAI W10 {description}
+RequiresMountsFor={volume}
 
 [Service]
 Type=exec
 User=w10-worker
 Group=w10-worker
 WorkingDirectory={checkout}
-ExecStart={python} -B -m tools.p1d_linux_supervisor check
+ExecStart={python} -B -m {entrypoint}
 Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-Environment=TMPDIR={volume}/scratch
+Environment=TMPDIR={volume}/scratch SQLITE_TMPDIR={volume}/scratch
+LimitCORE=0
 LimitAS={_WORKING_SET}
 TasksMax=1
 RuntimeMaxSec={_DEADLINE_SECONDS}s
@@ -54,7 +85,7 @@ ProtectKernelLogs=yes
 PrivateDevices=yes
 PrivateNetwork=yes
 RestrictNamespaces=yes
-ReadWritePaths={volume}
+ReadWritePaths={writable}
 UMask=0077
 Restart=no
 """
@@ -119,15 +150,24 @@ def main(argv: list[str] | None = None) -> int:
     template.add_argument("--checkout", required=True)
     template.add_argument("--python", required=True)
     template.add_argument("--volume", required=True)
+    official = actions.add_parser("render-official")
+    official.add_argument("--checkout", required=True)
+    official.add_argument("--python", required=True)
+    official.add_argument("--volume", required=True)
+    official.add_argument("--programme", required=True)
+    official.add_argument("--programme-sha256", required=True)
     actions.add_parser("check")
     args = parser.parse_args(argv)
     try:
         if args.action == "render":
             print(service_unit(args.checkout, args.python, args.volume), end="")
+        elif args.action == "render-official":
+            print(official_service_unit(args.checkout, args.python, args.volume,
+                                        args.programme, args.programme_sha256), end="")
         else:
             print(json.dumps(check(), sort_keys=True))
     except (OSError, ImportError, MemoryError, ValueError, KeyError) as error:
-        print(f"preflight denied ({type(error).__name__}): {error}", file=sys.stderr)
+        print(f"{args.action} denied ({type(error).__name__}): {error}", file=sys.stderr)
         return 1
     return 0
 

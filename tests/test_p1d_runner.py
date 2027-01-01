@@ -387,7 +387,7 @@ coordinator.evaluate_frozen("full-run", root / "full-release")
 @pytest.mark.parametrize("inference_fault", (
     None, "worker_timeout", "worker_rss_limit", "inference_work_limit", "binding-sensitivity", "funding_coverage",
     "funding-ledger-integrity", "prior-coverage-ineligible", "terminal-journal",
-    "multi-missing-mark", "multi-revision-conflict", "hard-release-crash",
+    "multi-missing-mark", "multi-revision-conflict", "multi-invalid-volume", "hard-release-crash",
     "optional-diagnostics", "optional-aggregation", "publication-revocation",
 ))
 async def test_synthetic_lifecycle_reproduces_without_source_fallback(
@@ -395,7 +395,12 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
 ) -> None:
     registry = Registry(tmp_path / "registry.sqlite", clock=lambda: 3 * W)
     source = SourceIdentity(name="staged", venue="synthetic", network="testnet", retained_root="owner-root")
-    coverage_fault = inference_fault in ("multi-missing-mark", "multi-revision-conflict")
+    expected_coverage_failure = {
+        "multi-missing-mark": "mark_coverage",
+        "multi-revision-conflict": "execution_conflict",
+        "multi-invalid-volume": "execution_coverage",
+    }.get(inference_fault)
+    coverage_fault = expected_coverage_failure is not None
     markets = ("AAA", "BBB") if coverage_fault else ("AAA",)
     if coverage_fault:
         source_rows = _SyntheticSource.rows
@@ -405,6 +410,8 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
                 damaged = row.symbol == "BBB" and row.event_ms == 7 * W
                 if damaged and row.family == "mark" and inference_fault == "multi-missing-mark":
                     continue
+                if damaged and row.family == "trade" and inference_fault == "multi-invalid-volume":
+                    row = replace(row, payload=(*row.payload[:5], -1000, *row.payload[6:]))
                 yield row
                 if damaged and row.family == "trade" and inference_fault == "multi-revision-conflict":
                     payload = (*row.payload[:3], float(row.payload[3]) + .25, *row.payload[4:])
@@ -488,7 +495,7 @@ async def test_synthetic_lifecycle_reproduces_without_source_fallback(
         monkeypatch.setattr("research.runner.decisions", lambda *_: pytest.fail("unsupported fold reached strategy"))
         run = coordinator.run_development("fixture", "trial0", snapshot.acquisition_id, tmp_path / "run0")
         events = registry.trials("fixture")
-        expected = "mark_coverage" if inference_fault == "multi-missing-mark" else "execution_conflict"
+        expected = expected_coverage_failure
         assert events[-1].state == "INSUFFICIENT" and events[-1].reason == expected
         manifest = coordinator.verify("fixture", run.run_id)
         assert "financial.json" not in manifest["artifacts"]

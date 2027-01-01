@@ -390,6 +390,12 @@ class Registry:
             yield
 
     @contextmanager
+    def control_worker(self) -> Iterator[None]:
+        """Keep official recovery mutually exclusive with the running worker."""
+        with self._worker_lock(".control-lock", "control_worker_busy"):
+            yield
+
+    @contextmanager
     def acquisition_worker(self) -> Iterator[None]:
         """Serialize acquisition and recovery; the OS releases the lock on exit."""
         with self._worker_lock(".acquisition-lock", "acquisition_in_progress"):
@@ -1155,6 +1161,20 @@ class Registry:
             if enrolled != (programme.sha256, programme.canonical_bytes):
                 raise ResearchError("control_programme_unregistered")
 
+    def enrolled_control_programme(self, programme_id: str, programme_sha256: str) -> ControlProgramme:
+        from research.controls import ControlProgramme
+
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT programme_sha, body FROM control_enrollments_v1 WHERE id=?", (programme_id,),
+            ).fetchone()
+        if row is None or row[0] != programme_sha256 or digest(row[1]) != programme_sha256:
+            raise ResearchError("control_programme_unregistered")
+        programme = decode(ControlProgramme, row[1])
+        if programme.programme_id != programme_id or programme.programme_id.startswith("pilot-"):
+            raise ResearchError("control_programme_unregistered")
+        return programme
+
     @staticmethod
     def _control_budget(connection: sqlite3.Connection, plan: ControlProgramme) -> ProgrammeBudget:
         from research.controls import (
@@ -1212,64 +1232,84 @@ class Registry:
         ).fetchone():
             raise ResearchError("control_programme_busy")
 
+    def preflight_controls(self, programme: ControlProgramme) -> None:
+        """Check official admission without reserving the schedule."""
+        from research.controls import ControlProgramme
+
+        plan = decode(ControlProgramme, programme.canonical_bytes)
+        with self._connection() as connection, connection:
+            connection.execute("BEGIN")
+            self._official_admission(connection, plan)
+
     def begin_controls(self, programme: ControlProgramme) -> ProgrammeBudget:
         """Authoritative official admission. An engineering worker cannot reserve this schedule."""
-        from research.control_generator import runtime_identity
-        from research.controls import (
-            REPLICATIONS,
-            ControlProgramme,
-            OfficialHostEnvelope,
-            _verify_generators,
-            control_schedule_sha256,
-        )
-        from research.limits import (
-            OFFICIAL_PRIVATE_COMMIT_BYTES,
-            OFFICIAL_REGISTRY_BYTES,
-            OFFICIAL_TRANSIENT_BYTES,
-            OFFICIAL_WORKING_SET_BYTES,
-        )
+        from research.controls import ControlProgramme
 
         plan = decode(ControlProgramme, programme.canonical_bytes)
         with self._write() as connection:
-            if plan.programme_id.startswith("pilot-"):
-                raise ResearchError("control_pilot_unapproved")
-            self._control_idle(connection, plan)
-            budget = self._control_budget(connection, plan)
-            _verify_generators(plan)
-            if budget.fit_calls < plan.folds * REPLICATIONS:
-                raise ResearchError("control_budget_exhausted")
-            enrolled = connection.execute("SELECT programme_sha, body FROM control_enrollments_v1 WHERE id=?",
-                                          (plan.programme_id,)).fetchone()
-            if enrolled != (plan.sha256, plan.canonical_bytes):
-                raise ResearchError("control_programme_unregistered")
-            saved = connection.execute("SELECT body FROM control_host_envelopes_v1 WHERE programme_id=?",
-                                       (plan.programme_id,)).fetchone()
-            if saved is None:
-                raise ResearchError("control_host_unqualified")
-            host = decode(OfficialHostEnvelope, saved[0])
-            if (host.programme_id != plan.programme_id or host.programme_sha256 != plan.sha256
-                    or host.budget_sha256 != budget.sha256 or host.owner_approval_ref != budget.approval_ref
-                    or host.generator_proofs != tuple(item.proof_sha256 for item in plan.scenarios)
-                    or host.runtime_sha256 != runtime_identity()
-                    or host.schedule_sha256 != control_schedule_sha256(plan)
-                    or (budget.peak_rss_bytes, host.private_commit_bytes, host.registry_bytes, host.transient_bytes)
-                    != (OFFICIAL_WORKING_SET_BYTES, OFFICIAL_PRIVATE_COMMIT_BYTES,
-                        OFFICIAL_REGISTRY_BYTES, OFFICIAL_TRANSIENT_BYTES)):
-                raise ResearchError("control_host_mismatch")
-            if (plan.folds != 3 or host.projected_elapsed_ms > budget.elapsed_ms
-                    or host.projected_artifact_bytes > budget.artifact_bytes
-                    or budget.artifact_bytes > min(2 << 30, host.registry_bytes)):
-                raise ResearchError("control_budget_exhausted")
-            self._require_live_control_host(host, budget)
+            budget, host = self._official_admission(connection, plan)
             connection.execute("INSERT INTO control_programmes VALUES (?, ?, ?, ?)",
                                (plan.programme_id, plan.sha256, plan.canonical_bytes, self._clock()))
             connection.execute("INSERT INTO control_official_admissions_v1 VALUES (?, ?, ?)",
                                (plan.programme_id, host.sha256, host.schedule_sha256))
         return budget
 
-    def _require_live_control_host(self, host: OfficialHostEnvelope, budget: ProgrammeBudget) -> None:
-        from research.limits import require_official_host
+    def _official_admission(
+        self, connection: sqlite3.Connection, plan: ControlProgramme,
+    ) -> tuple[ProgrammeBudget, OfficialHostEnvelope]:
+        from research.control_generator import runtime_identity
+        from research.controls import (
+            REPLICATIONS,
+            OfficialHostEnvelope,
+            _verify_generators,
+            control_schedule_sha256,
+        )
+        from research.limits import (
+            OFFICIAL_ELAPSED_MS,
+            OFFICIAL_PRIVATE_COMMIT_BYTES,
+            OFFICIAL_REGISTRY_BYTES,
+            OFFICIAL_TRANSIENT_BYTES,
+            OFFICIAL_WORKING_SET_BYTES,
+        )
 
+        if plan.programme_id.startswith("pilot-"):
+            raise ResearchError("control_pilot_unapproved")
+        self._control_idle(connection, plan)
+        budget = self._control_budget(connection, plan)
+        _verify_generators(plan)
+        if budget.fit_calls < plan.folds * REPLICATIONS:
+            raise ResearchError("control_budget_exhausted")
+        enrolled = connection.execute("SELECT programme_sha, body FROM control_enrollments_v1 WHERE id=?",
+                                      (plan.programme_id,)).fetchone()
+        if enrolled != (plan.sha256, plan.canonical_bytes):
+            raise ResearchError("control_programme_unregistered")
+        saved = connection.execute("SELECT body FROM control_host_envelopes_v1 WHERE programme_id=?",
+                                   (plan.programme_id,)).fetchone()
+        if saved is None:
+            raise ResearchError("control_host_unqualified")
+        host = decode(OfficialHostEnvelope, saved[0])
+        if (host.programme_id != plan.programme_id or host.programme_sha256 != plan.sha256
+                or host.budget_sha256 != budget.sha256 or host.owner_approval_ref != budget.approval_ref
+                or host.generator_proofs != tuple(item.proof_sha256 for item in plan.scenarios)
+                or host.runtime_sha256 != runtime_identity()
+                or host.schedule_sha256 != control_schedule_sha256(plan)
+                or (budget.peak_rss_bytes, host.private_commit_bytes, host.registry_bytes, host.transient_bytes)
+                != (OFFICIAL_WORKING_SET_BYTES, OFFICIAL_PRIVATE_COMMIT_BYTES,
+                    OFFICIAL_REGISTRY_BYTES, OFFICIAL_TRANSIENT_BYTES)):
+            raise ResearchError("control_host_mismatch")
+        if (plan.folds != 3 or not 0 < budget.elapsed_ms <= OFFICIAL_ELAPSED_MS
+                or host.projected_elapsed_ms > budget.elapsed_ms
+                or host.projected_artifact_bytes > budget.artifact_bytes
+                or budget.artifact_bytes > min(2 << 30, host.registry_bytes)):
+            raise ResearchError("control_budget_exhausted")
+        self._require_live_control_host(host, budget)
+        return budget, host
+
+    def _require_live_control_host(self, host: OfficialHostEnvelope, budget: ProgrammeBudget) -> None:
+        from research.limits import OFFICIAL_ELAPSED_MS, require_official_host
+
+        if not 0 < budget.elapsed_ms <= OFFICIAL_ELAPSED_MS:
+            raise ResearchError("control_budget_exhausted")
         observed = require_official_host(self.path)
         if (self._max_bytes != host.registry_bytes
                 or (observed.execution_identity, observed.supervisor_sha256, observed.working_set_bytes,
@@ -1524,6 +1564,17 @@ class Registry:
                 raise ResearchError("control_programme_unregistered")
 
     def log_control_attempt(self, programme_id: str, scenario: str, index: int, seed: int) -> None:
+        if type(seed) is not int:
+            raise ResearchError("control_attempt_mismatch")
+        self._reserve_control_attempt(programme_id, scenario, index, supplied_seed=seed)
+
+    def start_official_control_attempt(self, programme_id: str, scenario: str, index: int) -> int:
+        """Return a seed only after checking the live host and committing its attempt."""
+        return self._reserve_control_attempt(programme_id, scenario, index)
+
+    def _reserve_control_attempt(
+        self, programme_id: str, scenario: str, index: int, *, supplied_seed: int | None = None,
+    ) -> int:
         from research.controls import ControlProgramme
         from research.robustness import seed_for
 
@@ -1536,8 +1587,8 @@ class Registry:
                 raise ResearchError("control_programme_consumed")
             domain, repetitions = self._control_schedule(connection, plan, live=True)
             scenario_position = next((i for i, row in enumerate(plan.scenarios) if row.scenario_id == scenario), None)
-            if (scenario_position is None or not 0 <= index < repetitions
-                    or seed != seed_for(plan.seed, f"{domain}-{scenario}", index)):
+            if (scenario_position is None or type(index) is not int or not 0 <= index < repetitions
+                    or supplied_seed is None and domain != "control"):
                 raise ResearchError("control_attempt_mismatch")
             position = scenario_position * repetitions + index
             attempted, = connection.execute("SELECT COUNT(*) FROM control_attempts WHERE programme_id=?",
@@ -1548,10 +1599,14 @@ class Registry:
                 raise ResearchError("control_attempt_consumed")
             if position != attempted or completed != attempted:
                 raise ResearchError("control_incomplete")
+            seed = seed_for(plan.seed, f"{domain}-{scenario}", index)
+            if supplied_seed is not None and supplied_seed != seed:
+                raise ResearchError("control_attempt_mismatch")
             outcome = connection.execute("INSERT OR IGNORE INTO control_attempts VALUES (?, ?, ?, ?, ?)",
                                          (programme_id, scenario, index, f"{seed:064x}", self._clock()))
             if not outcome.rowcount:
                 raise ResearchError("control_attempt_consumed")
+        return seed
 
     def complete_control_attempt(
         self, programme_id: str, scenario: str, index: int, detected: bool | None,

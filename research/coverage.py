@@ -35,6 +35,15 @@ def _single_proof(record_id: str) -> str:
     return digest(canonical_json((record_id,)))
 
 
+def has_valid_trade_volume(payload: tuple[object, ...]) -> bool:
+    """Required total volumes must be finite and nonnegative."""
+    try:
+        base, quote = (float(cast(str | int | float, value)) for value in payload[4:6])
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return 0 <= base < float("inf") and 0 <= quote < float("inf")
+
+
 class _CandleCoverage:
     def __init__(self, window: ReadWindow, life: tuple[tuple[int, int], ...] | None) -> None:
         self.window = window
@@ -96,6 +105,8 @@ class _CandleCoverage:
             return "incomplete"
         if self.window.family == "mark":
             return "verified_complete" if selected.payload[4] == "native" else "unknown_quality"
+        if not has_valid_trade_volume(selected.payload):
+            return "incomplete"
         quality = selected.payload[9]
         if quality == "COMPLETE" and selected.payload[12] not in ("unknown", "UNKNOWN", None):
             return "verified_complete"

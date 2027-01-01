@@ -612,6 +612,7 @@ def test_replication_dataset_exists_before_fold_specific_fit() -> None:
     ("fit-budget", "control_budget_exhausted"),
     ("replay-budget", "control_budget_exhausted"),
     ("inference-budget", "control_budget_exhausted"),
+    ("hard-deadline", "control_budget_exhausted"),
     ("supervisor", "control_supervisor_unqualified"),
     ("consumed", "control_programme_consumed"),
     ("competing", "control_programme_busy"),
@@ -633,9 +634,11 @@ def test_direct_official_reservation_denies_unqualified_host(tmp_path: Path, mon
     approval = budget(plan, fit_calls=1799 if case == "fit-budget" else 1800, peak_rss_bytes=128 << 20,
                       engine_calls=97_199 if case == "replay-budget" else 97_200,
                       inference_calls=5399 if case == "inference-budget" else 5400)
+    if case == "hard-deadline":
+        approval = approval.model_copy(update={"elapsed_ms": 14_400_001})
     if case not in ("policy", "owner"):
         registry.approve_control_budget(approval)
-    if case in ("supervisor", "another-host", "host-runtime", "host-limits", "host-approval"):
+    if case in ("supervisor", "another-host", "host-runtime", "host-limits", "host-approval", "hard-deadline"):
         other = plan.model_copy(update={"programme_id": "other-fixture"}) if case == "another-host" else plan
         if other != plan:
             registry.register_controls(other)
@@ -680,8 +683,9 @@ def test_direct_official_reservation_denies_unqualified_host(tmp_path: Path, mon
         assert db.execute("SELECT COUNT(*) FROM control_attempts").fetchone() == (0,)
 
 
-def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, monkeypatch) -> None:
+def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, monkeypatch, capsys) -> None:
     """Exercise the authorized write transaction without opening the official seed schedule."""
+    from tools.p1d_official_controls import main
     registry = Registry(tmp_path / "isolated-reservation.sqlite", max_bytes=3 << 30)
     policy, _ = programme()
     plan = pilot_programme(7, "isolated-reservation-fixture").model_copy(
@@ -701,6 +705,8 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
     registry.activate_control_policy(policy)
     registry.approve_control_budget(approval)
     registry.register_control_host(host)
+    arguments = ["--registry", str(registry.path), "--programme", plan.programme_id,
+                 "--programme-sha256", plan.sha256]
 
     def forbidden(*args, **kwargs):
         pytest.fail("The reservation fixture must never open a seed or execute a replication")
@@ -708,6 +714,19 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
     monkeypatch.setattr("research.robustness.seed_for", forbidden)
     monkeypatch.setattr("research.controls.seed_for", forbidden)
     monkeypatch.setattr(control_generator, "generate", forbidden)
+    assert main(["status", *arguments]) == 0
+    assert '"state": "APPROVED"' in capsys.readouterr().out
+    assert main(["status", *arguments[:-1], "0" * 64]) == 1
+    assert "control_programme_unregistered" in capsys.readouterr().err
+    for action, reason in (
+        ("preflight", "control_supervisor_unqualified"),
+        ("run", "control_supervisor_unqualified"),
+        ("recover", "control_programme_unregistered"),
+        ("adjudicate", "control_screens_unavailable"),
+    ):
+        assert main([action, *arguments]) == 1
+        assert reason in capsys.readouterr().err
+    assert registry.control_progress(plan.programme_id) == {"state": "APPROVED", "consumed": False}
     observation = OfficialHostQualification(host.execution_identity, host.supervisor_sha256, approval.peak_rss_bytes,
                                             host.private_commit_bytes, host.registry_bytes, host.transient_bytes,
                                             approval.elapsed_ms)
@@ -717,6 +736,9 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
         registry.begin_controls(plan)
     assert registry.control_progress(plan.programme_id) == {"state": "APPROVED", "consumed": False}
     monkeypatch.setattr("research.limits.require_official_host", lambda _path: observation)
+    assert main(["preflight", *arguments]) == 0
+    assert "PREFLIGHT_PASSED" in capsys.readouterr().out
+    assert registry.control_progress(plan.programme_id) == {"state": "APPROVED", "consumed": False}
     assert registry.begin_controls(plan) == approval
     with sqlite3.connect(registry.path) as db:
         assert db.execute("SELECT programme_id, host_sha, schedule_sha FROM control_official_admissions_v1").fetchone() == (
@@ -730,6 +752,8 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
     with pytest.raises(ResearchError, match="control_host_mismatch"):
         registry.log_control_attempt(plan.programme_id, plan.scenarios[0].scenario_id, 0, 0)
     with pytest.raises(ResearchError, match="control_host_mismatch"):
+        registry.start_official_control_attempt(plan.programme_id, plan.scenarios[0].scenario_id, 0)
+    with pytest.raises(ResearchError, match="control_host_mismatch"):
         registry.finish_controls(plan.programme_id)
     assert registry.control_progress(plan.programme_id)["started"] == 0
     stale = Registry(tmp_path / "isolated-stale-screen.sqlite", max_bytes=3 << 30)
@@ -740,8 +764,29 @@ def test_exact_official_reservation_in_isolated_host_fixture(tmp_path: Path, mon
         copied.execute("INSERT INTO control_terminals_v1 VALUES (?, 'COMPLETED', 0, NULL)", (plan.programme_id,))
         copied.commit()
     assert stale.verified_control_screens(plan.programme_id, plan.sha256, "f" * 64) is None
-    registry.interrupt_controls(plan.programme_id)
+    with registry.control_worker():
+        assert main(["recover", *arguments]) == 1
+        assert "control_worker_busy" in capsys.readouterr().err
+        assert registry.control_progress(plan.programme_id)["state"] == "RESERVED"
+    for _ in range(2):
+        assert main(["recover", *arguments]) == 0
+        assert '"state": "INTERRUPTED"' in capsys.readouterr().out
     assert registry.control_progress(plan.programme_id)["state"] == "INTERRUPTED"
+
+
+def test_official_launcher_cannot_create_or_rebind_ledger(tmp_path: Path) -> None:
+    from tools.p1d_official_controls import existing_registry
+
+    path = tmp_path / "ledger.sqlite"
+    with pytest.raises(ResearchError, match="control_registry_binding"):
+        existing_registry(path)
+    assert not path.exists()
+    Registry(path)
+    launcher = existing_registry(path)
+    path.rename(path.with_suffix(".old"))
+    Registry(path)
+    with pytest.raises(ResearchError, match="control_registry_binding"):
+        launcher.control_progress("unopened")
 
 
 def test_bad_artifact_cannot_complete_a_pilot(tmp_path: Path) -> None:
